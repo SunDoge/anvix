@@ -1,0 +1,43 @@
+Created build.ts, anvix.d.ts and tsconfig.json. Add .anvix/ to .gitignore.
+PASS   196 ms  existing Cargo package
+PASS           init refuses to overwrite
+PASS 12150 ms  video: clean
+  Frame 0 | brightness 79/255
+  Frame 1 | brightness 77/255
+  Frame 2 | brightness 77/255
+PASS    63 ms  video: unchanged
+  Frame 0 | brightness 79/255
+  Frame 1 | brightness 77/255
+  Frame 2 | brightness 77/255
+PASS   153 ms  JS change
+  Frame 0 | mean 79/255
+  Frame 1 | mean 77/255
+  Frame 2 | mean 77/255
+PASS   226 ms  shared TS changes filter
+  Frame 0 | mean 81/255
+  Frame 1 | mean 78/255
+  Frame 2 | mean 78/255
+PASS    37 ms  invalid TS stops build
+  build.ts(4,3): error TS2322: Type 'number' is not assignable to type 'string'.
+PASS    60 ms  valid plan restored
+  Frame 0 | mean 81/255
+  Frame 1 | mean 78/255
+  Frame 2 | mean 78/255
+PASS   197 ms  corrupt output repaired
+  Frame 0 | mean 81/255
+  Frame 1 | mean 78/255
+  Frame 2 | mean 78/255
+PASS   481 ms  FFmpeg + libplacebo via Vulkan
+  Frame 0 | mean 107/255
+  Frame 1 | mean 103/255
+  Frame 2 | mean 103/255
+PASS  3390 ms  score: clean
+  C# -> Rust -> C++ | score = 14
+PASS   168 ms  score: unchanged
+  C# -> Rust -> C++ | score = 14
+PASS   282 ms  header change relinks Rust
+  C# -> Rust -> C++ | score = 15
+PASS  1391 ms  C# edit
+  C# -> Rust -> C++ | score = 17
+PASS   282 ms  Rust edit
+  C# -> Rust -> C++ | score = 19

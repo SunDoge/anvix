@@ -1,0 +1,10 @@
+using System;
+using System.IO;
+using System.Net.Sockets;
+using var client = new TcpClient("127.0.0.1", int.Parse(args[0]));
+using var stream = client.GetStream();
+using var writer = new StreamWriter(stream) { AutoFlush = true };
+using var reader = new StreamReader(stream);
+writer.WriteLine("1 2 3");
+var result = reader.ReadLine() ?? throw new IOException("empty response");
+Console.WriteLine($"C# -> Rust -> C++ | score = {result}");

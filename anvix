@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if ! command -v cargo >/dev/null; then export PATH="$HOME/.cargo/bin:$PATH"; fi
+if [ -z "${TSRS:-}" ]; then
+    if [ ! -x "$root/node_modules/@tsrs/linux-x64-gnu/tsrs" ]; then
+        (cd "$root" && npm ci --ignore-scripts --no-audit --no-fund >&2)
+    fi
+    export TSRS="$root/node_modules/@tsrs/linux-x64-gnu/tsrs"
+fi
+(cd "$root" && cargo build --quiet --locked --release --target-dir target)
+exec "$root/target/release/anvix" "$@"
