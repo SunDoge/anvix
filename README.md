@@ -7,11 +7,11 @@ Anvix 是一个 Linux 本地构建系统。用 TypeScript 声明目标，tsrs �
 [GitHub Releases](https://github.com/SunDoge/anvix/releases) 提供 Linux x86_64 GNU 预编译包，包含原生 tsrs 和 TypeScript 标准库。首版需要 glibc 2.35 或更高版本及 libgcc_s。
 
 ```sh
-mise use -g github:SunDoge/anvix@latest
+mise use -g github:SunDoge/anvix@0.1.0
 anvix --version
 ```
 
-项目内固定版本可用 `mise use github:SunDoge/anvix@0.1.0`。手动安装时解压整个包，将同时包含 `anvix` 和 `libexec` 的目录加入 PATH。构建项目还需安装项目使用的工具链。
+若使用 `@latest`，mise 的 `minimum_release_age` 设置可能会暂时过滤新版本。项目内固定版本可用 `mise use github:SunDoge/anvix@0.1.0`。手动安装时解压整个包，将同时包含 `anvix` 和 `libexec` 的目录加入 PATH。构建项目还需安装项目使用的工具链。
 
 ## 用 Anvix 开发 Anvix
 
