@@ -1,0 +1,69 @@
+use super::*;
+use glob::{MatchOptions, Pattern};
+
+pub fn ignored(path: &Path) -> bool {
+    path.components().any(|part| {
+        matches!(
+            part.as_os_str().to_str(),
+            Some(".git" | ".anvix" | "target" | "node_modules")
+        )
+    })
+}
+
+// Walk real directories only. A glob is local to a package, even for **.
+pub fn glob(pkg: &Path, include: Vec<String>, exclude: Vec<String>) -> Result<Vec<String>> {
+    fn patterns(raw: Vec<String>) -> Result<Vec<Pattern>> {
+        raw.into_iter()
+            .map(|s| {
+                safe(&s)?;
+                Ok(Pattern::new(&s)?)
+            })
+            .collect()
+    }
+    fn visit(
+        root: &Path,
+        dir: &Path,
+        inc: &[Pattern],
+        exc: &[Pattern],
+        result: &mut Vec<String>,
+    ) -> Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let p = entry.path();
+            let rel = p.strip_prefix(root)?;
+            if ignored(rel) {
+                continue;
+            }
+            let ty = entry.file_type()?;
+            if ty.is_dir() && !p.join("BUILD.ts").exists() && !p.join(".anvixroot").exists() {
+                visit(root, &p, inc, exc, result)?;
+            } else if ty.is_file() {
+                let matches = |pat: &Pattern| {
+                    pat.matches_path_with(
+                        rel,
+                        MatchOptions {
+                            require_literal_separator: true,
+                            require_literal_leading_dot: true,
+                            case_sensitive: true,
+                        },
+                    )
+                };
+                if inc.iter().any(matches) && !exc.iter().any(matches) {
+                    result.push(rel.to_str().context("non-UTF8 source path")?.into());
+                }
+            }
+        }
+        Ok(())
+    }
+    let root = Path::new(".").join(pkg);
+    let mut files = vec![];
+    visit(
+        &root,
+        &root,
+        &patterns(include)?,
+        &patterns(exclude)?,
+        &mut files,
+    )?;
+    files.sort();
+    Ok(files)
+}

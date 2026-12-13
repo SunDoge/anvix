@@ -1,5 +1,6 @@
 node_modules/
 target/
+compile_commands.json
 .anvix/
 obj/
 bin/

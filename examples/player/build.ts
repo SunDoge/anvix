@@ -1,10 +1,12 @@
-import { filters, device } from "./rules/video.js";
+import { filters, device } from "./rules/video.ts";
 
 build({
   bin: "player",
   cpp: [{src: "native/frame.cpp", flags: ["-O2"]}],
   assets: {
-    SCRIPT: { file: "overlay.js" },
+    SCRIPT: { tool: "tsrs", inputs: ["overlay.ts"], output: "overlay.js",
+      args: ["--ignoreConfig", "--strict", "--target", "ES2022", "--lib", "ES2022",
+             "--outDir", "{dir}", "overlay.ts"] },
     FRAMES: {
       tool: "ffmpeg", inputs: ["clip.mkv"], output: "preview.gray",
       args: ["-v", "error", ...device, "-i", "clip.mkv", "-vf", filters,

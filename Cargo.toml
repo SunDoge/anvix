@@ -7,6 +7,18 @@ rquickjs={version="=0.11.0",features=["loader"]}
 serde={version="1",features=["derive"]}
 serde_json="1"
 anyhow="1"
-sha2="0.10"
+blake3 = "1.8"
+rusqlite = "0.40"
+rustix = { version = "1.1", features = ["fs"] }
+notify = "8.2"
+glob = "0.3"
+rayon = "1.11"
+tempfile = "3"
+dice = { git = "https://github.com/facebook/buck2", rev = "7e13feff11289c4564c0d6b23649c09227af1bd0" }
+pagable = { git = "https://github.com/facebook/buck2", rev = "7e13feff11289c4564c0d6b23649c09227af1bd0" }
+allocative = { git = "https://github.com/facebook/buck2", rev = "7e13feff11289c4564c0d6b23649c09227af1bd0" }
+tokio = { version="1", features=["rt-multi-thread","macros"] }
+async-trait = "0.1"
+derive_more = {version="2", features=["display"]}
 [profile.release]
 opt-level=2

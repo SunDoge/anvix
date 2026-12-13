@@ -8,5 +8,9 @@ if [ -z "${TSRS:-}" ]; then
     fi
     export TSRS="$root/node_modules/@tsrs/linux-x64-gnu/tsrs"
 fi
-(cd "$root" && cargo build --quiet --locked --release --target-dir target)
+# Cargo provides the first executable only. Subsequent builds are targets
+# declared in BUILD.ts. Re-bootstrap explicitly after incompatible SDK edits.
+if [ ! -x "$root/target/release/anvix" ] || [ "${ANVIX_BOOTSTRAP:-0}" = 1 ]; then
+    (cd "$root" && cargo build --quiet --locked --release --target-dir target)
+fi
 exec "$root/target/release/anvix" "$@"
