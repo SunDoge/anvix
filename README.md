@@ -170,7 +170,7 @@ env -i PATH=/missing "$PWD/target/anvix-linux-x86_64/anvix" check examples/graph
 
 ### 发布
 
-[release-plz.toml](release-plz.toml) 使用 Git 标签管理版本，仅发布到 GitHub。维护者在 main 运行 `release-plz update`，审核并提交版本、锁文件与变更日志。推送后在同一干净提交上运行 `ANVIX_BOOTSTRAP=1 ./anvix test` 和 `./anvix build --no-daemon //release:archive`，检查压缩包中的 CLI 版本和离线类型检查。用 `GIT_TOKEN="$(gh auth token)" release-plz release` 创建标签和草稿。用 `gh release upload` 上传压缩包和 SHA256SUMS，确认后用 `gh release edit <tag> --draft=false --latest` 公开发布。
+[release-plz.toml](release-plz.toml) 使用 Git 标签管理版本，仅发布到 GitHub。维护者在 main 运行 `release-plz update`，审核并提交版本、锁文件与变更日志。发布提交标题以 `chore: release v` 开头，例如 `chore: release v0.1.0`。推送到 main 后，[Release 工作流](.github/workflows/release.yml) 在 Linux 上构建 `//release:archive`，验证版本和离线类型检查，通过 release-plz 创建标签和草稿，上传压缩包与 SHA256SUMS 后公开发布。也可以在 main 手动运行工作流。
 
 ## 系统工具链
 

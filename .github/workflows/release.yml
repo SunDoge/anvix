@@ -1,0 +1,53 @@
+name: Release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+concurrency: anvix-release
+
+jobs:
+  publish:
+    if: >-
+      github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'chore: release v'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build the distribution with Anvix
+        run: |
+          ./anvix build --no-daemon //release:archive | tee "$RUNNER_TEMP/build.log"
+          archive=$(awk '$1=="//release:archive" {print $2}' "$RUNNER_TEMP/build.log")
+          cp "$archive" "$RUNNER_TEMP/"
+          echo "ARCHIVE=$(basename "$archive")" >> "$GITHUB_ENV"
+      - name: Verify the extracted CLI without Node or a local compiler
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[0].version')
+          echo "TAG=v$version" >> "$GITHUB_ENV"
+          mkdir "$RUNNER_TEMP/dist"
+          tar xzf "$RUNNER_TEMP/$ARCHIVE" -C "$RUNNER_TEMP/dist"
+          cli="$RUNNER_TEMP/dist/anvix"
+          test "$("$cli" --version)" = "anvix $version"
+          env -i PATH=/missing "$cli" check examples/graph
+          cd "$RUNNER_TEMP"
+          sha256sum "$ARCHIVE" > SHA256SUMS
+      - name: Create release tag and draft
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release
+          version: 0.3.172
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Upload and publish only the draft for this commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          gh release upload "$TAG" "$RUNNER_TEMP/$ARCHIVE" "$RUNNER_TEMP/SHA256SUMS" --clobber
+          gh release edit "$TAG" --draft=false --latest
