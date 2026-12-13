@@ -1,0 +1,259 @@
+//! One local build worker per Linux workspace. An abstract socket disappears
+//! with the worker, even after a crash. Only the owning uid can submit builds.
+use super::*;
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    net::*,
+    process::geteuid,
+    stdio::*,
+};
+use std::{
+    io::{self, IoSlice, IoSliceMut, Read, Write},
+    mem::MaybeUninit,
+    net::Shutdown,
+    os::{
+        fd::AsFd,
+        linux::net::SocketAddrExt,
+        unix::{
+            fs::MetadataExt,
+            net::{SocketAddr, UnixListener, UnixStream},
+            process::CommandExt,
+        },
+    },
+    process::Stdio,
+    time::Duration,
+};
+
+type Outputs = Vec<(String, PathBuf)>;
+#[derive(Serialize, Deserialize)]
+struct Request {
+    targets: Vec<String>,
+    release: bool,
+    native: bool,
+    run: bool,
+}
+
+fn address() -> Result<SocketAddr> {
+    let dir = fs::metadata(".")?;
+    let name = format!(
+        "anvix-v1-{}-{}-{}",
+        geteuid().as_raw(),
+        dir.dev(),
+        dir.ino()
+    );
+    Ok(SocketAddr::from_abstract_name(name)?)
+}
+
+// A worker never mutates process-wide environment variables between builds.
+// Restart when the executable, cwd or client environment changes.
+fn identity() -> Result<String> {
+    let mut h = blake3::Hasher::new();
+    let exe = env::current_exe()?;
+    h.update(&fingerprint::stamp(&exe.metadata()?));
+    h.update(exe.as_os_str().as_encoded_bytes());
+    h.update(&[0]);
+    h.update(env::current_dir()?.as_os_str().as_encoded_bytes());
+    for (k, v) in env::vars_os().collect::<BTreeMap<_, _>>() {
+        h.update(&[0])
+            .update(k.as_encoded_bytes())
+            .update(b"=")
+            .update(v.as_encoded_bytes());
+    }
+    Ok(h.finalize().to_string())
+}
+
+fn connect() -> Result<Option<(UnixStream, String)>> {
+    let mut stream = match UnixStream::connect_addr(&address()?) {
+        Ok(s) => s,
+        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    ensure!(
+        sockopt::socket_peercred(&stream)?.uid == geteuid(),
+        "unexpected daemon owner"
+    );
+    let mut id = [0; 64];
+    stream.read_exact(&mut id)?;
+    Ok(Some((stream, String::from_utf8(id.to_vec())?)))
+}
+
+fn stop(mut stream: UnixStream) -> Result<()> {
+    stream.write_all(b"X")?;
+    stream.read_exact(&mut [0])?;
+    Ok(())
+}
+
+pub fn control(sub: &str) -> Result<()> {
+    ensure!(
+        matches!(sub, "status" | "stop"),
+        "usage: anvix daemon status|stop"
+    );
+    if let Some((stream, _)) = connect()? {
+        let pid = sockopt::socket_peercred(&stream)?.pid.as_raw_nonzero();
+        if sub == "stop" {
+            stop(stream)?;
+            println!("stopped {pid}");
+        } else {
+            println!("running {pid}");
+        }
+    } else {
+        println!("stopped");
+    }
+    Ok(())
+}
+
+fn worker() -> Result<UnixStream> {
+    // Serialize startup and replacement, independently of the build lock.
+    let lock = fs::File::create(".anvix/daemon.lock")?;
+    lock.lock()?;
+    let expected = identity()?;
+    if let Some((stream, id)) = connect()? {
+        if expected == id {
+            return Ok(stream);
+        }
+        stop(stream)?;
+    }
+    let mut child = Command::new(env::current_exe()?)
+        .arg("__daemon")
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    for _ in 0..500 {
+        if let Some((stream, id)) = connect()? {
+            ensure!(expected == id, "daemon environment changed during startup");
+            return Ok(stream);
+        }
+        if let Some(status) = child.try_wait()? {
+            bail!("daemon exited during startup: {status}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    bail!("daemon startup timed out")
+}
+
+pub fn request(targets: Vec<String>, release: bool, native: bool, run: bool) -> Result<Outputs> {
+    let mut stream = worker()?;
+    // Transfer the client's actual streams, keeping tool diagnostics live and
+    // separate from the JSON protocol, including when output is redirected.
+    let (stdout, stderr) = (io::stdout(), io::stderr());
+    let fds = [stdout.as_fd(), stderr.as_fd()];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
+    let mut msg = SendAncillaryBuffer::new(&mut space);
+    ensure!(
+        msg.push(SendAncillaryMessage::ScmRights(&fds)),
+        "cannot attach output streams"
+    );
+    sendmsg(
+        &stream,
+        &[IoSlice::new(b"B")],
+        &mut msg,
+        SendFlags::NOSIGNAL,
+    )?;
+    stream.write_all(&serde_json::to_vec(&Request {
+        targets,
+        release,
+        native,
+        run,
+    })?)?;
+    stream.shutdown(Shutdown::Write)?;
+    let result: Result<Outputs, String> =
+        serde_json::from_reader(stream).context("lost daemon reply")?;
+    result.map_err(anyhow::Error::msg)
+}
+
+async fn build(engine: &engine::Engine, req: Request) -> Result<Outputs> {
+    let session = trace::Session::start(
+        if req.run { "run" } else { "build" },
+        &req.targets,
+        req.release,
+        req.native,
+        true,
+    );
+    let (ts, _lock, _index) = workspace()?;
+    let mut graph = graph::Graph::load(&ts, &req.targets, if req.run { "run" } else { "build" })?;
+    if req.native {
+        graph.direct_output()?;
+    }
+    if req.run {
+        ensure!(
+            graph.roots.len() == 1
+                && matches!(
+                    graph.nodes[&graph.roots[0]].kind,
+                    graph::Kind::CargoBinary(_)
+                ),
+            "daemon run requires a single Cargo binary"
+        );
+    }
+    let paths = engine.build(&graph, req.release, &ts, false).await?;
+    session.finish();
+    Ok(graph
+        .roots
+        .into_iter()
+        .zip(paths.into_iter().map(|p| p.path))
+        .collect())
+}
+
+async fn handle(
+    mut stream: UnixStream,
+    id: &str,
+    engine: &engine::Engine,
+) -> Result<Option<UnixStream>> {
+    ensure!(
+        sockopt::socket_peercred(&stream)?.uid == geteuid(),
+        "unexpected client"
+    );
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.write_all(id.as_bytes())?;
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
+    let mut msg = RecvAncillaryBuffer::new(&mut space);
+    let mut op = [0];
+    recvmsg(
+        &stream,
+        &mut [IoSliceMut::new(&mut op)],
+        &mut msg,
+        RecvFlags::CMSG_CLOEXEC,
+    )?;
+    if op == *b"X" {
+        return Ok(Some(stream));
+    }
+    if op != *b"B" {
+        return Ok(None);
+    }
+    let Some(RecvAncillaryMessage::ScmRights(mut fds)) = msg.drain().next() else {
+        bail!("missing streams")
+    };
+    let out = fds.next().context("missing stdout")?;
+    let err = fds.next().context("missing stderr")?;
+    let req: Request = serde_json::from_reader((&stream).take(4 * 1024 * 1024))?;
+    let null = fs::File::options().write(true).open("/dev/null")?;
+    dup2_stdout(out)?;
+    dup2_stderr(err)?;
+    let result = build(engine, req).await.map_err(|e| format!("{e:#}"));
+    let _ = io::stdout().flush();
+    dup2_stdout(&null)?;
+    dup2_stderr(&null)?;
+    serde_json::to_writer(&stream, &result)?;
+    Ok(None)
+}
+
+pub async fn serve() -> Result<()> {
+    let listener = UnixListener::bind_addr(&address()?)?;
+    let id = identity()?;
+    fingerprint::enable_memory_index();
+    let engine = engine::Engine::new().await;
+    let timeout = Timespec {
+        tv_sec: 600,
+        tv_nsec: 0,
+    };
+    while poll(&mut [PollFd::new(&listener, PollFlags::IN)], Some(&timeout))? != 0 {
+        let (stream, _) = listener.accept()?;
+        if let Ok(Some(mut stream)) = handle(stream, &id, &engine).await {
+            drop(listener);
+            stream.write_all(b"X")?;
+            break;
+        }
+    }
+    Ok(())
+}

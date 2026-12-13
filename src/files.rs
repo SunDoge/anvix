@@ -8,6 +8,10 @@ pub fn ignored(path: &Path) -> bool {
             Some(
                 ".git"
                     | ".venv"
+                    | ".zig-cache"
+                    | "zig-out"
+                    | ".dart_tool"
+                    | ".gradle"
                     | "__pycache__"
                     | ".pytest_cache"
                     | ".anvix"

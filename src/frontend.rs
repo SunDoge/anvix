@@ -30,6 +30,10 @@ fn evaluate(path: &Path, package: &Path, graph: bool) -> Result<String> {
             Ok::<_, rquickjs::Error>(())
         })?;
         if graph {
+            let host = Object::new(ctx.clone())?;
+            host.set("os", std::env::consts::OS)?;
+            host.set("arch", std::env::consts::ARCH)?;
+            ctx.globals().set("__host", host)?;
             ctx.globals().set("__emit", callback)?;
             let pkg = package.to_owned();
             let glob = Function::new(
@@ -67,20 +71,32 @@ fn compile<T: serde::de::DeserializeOwned>(
     ts: &Path,
     compiler_hash: &str,
 ) -> Result<Vec<T>> {
+    let _ts = trace::span("frontend", entry);
     let graph = entry == "BUILD.ts";
     let (sdk_name, sdk) = if graph {
         ("anvix.ts", include_str!("../rules.ts"))
     } else {
         ("anvix.d.ts", include_str!("../sdk.d.ts"))
     };
+    let generated = if graph && projects::implicit(package) {
+        Some(projects::script(package)?)
+    } else {
+        None
+    };
     let rules = package.join("rules");
-    let mut files = if rules.is_dir() {
+    let mut files = if generated.is_none() && rules.is_dir() {
         tree(&rules)?
     } else {
         BTreeMap::new()
     };
     let script = package.join(entry);
-    files.insert(script.clone(), hash(&script)?);
+    files.insert(
+        script.clone(),
+        match &generated {
+            Some(text) => key(("implicit", text))?,
+            None => hash(&script)?,
+        },
+    );
     let mut config: serde_json::Value = serde_json::from_str(include_str!("../template.json"))?;
     config.as_object_mut().unwrap().remove("include");
     let mut sources = vec![PathBuf::from(sdk_name)];
@@ -98,7 +114,10 @@ fn compile<T: serde::de::DeserializeOwned>(
     let path = action(&format!("tsrs {}", script.display()), &id, &js, |dir| {
         let src = dir.join("src");
         for file in files.keys() {
-            let mut text = fs::read_to_string(file)?;
+            let mut text = match &generated {
+                Some(text) => text.clone(),
+                None => fs::read_to_string(file)?,
+            };
             let lower = text.to_ascii_lowercase();
             for directive in ["@ts-nocheck", "@ts-ignore", "@ts-expect-error"] {
                 ensure!(

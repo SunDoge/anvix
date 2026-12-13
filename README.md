@@ -96,6 +96,64 @@ env -i PATH=/missing "$PWD/target/anvix-linux-x86_64/anvix" check examples/graph
 
 把整个目录复制到架构和系统库兼容的 Linux 主机，保留执行权限。运行包包含 CLI、QuickJS、DICE、原生 tsrs 和标准库声明。纯 C/C++ 项目可直接运行其中的 `anvix` 离线执行 check、plan 和 query，无需 Rust、Node 或 npm。含 Cargo 规则的项目还需 Cargo 读取元数据。设置 `TSRS` 会覆盖随包提供的编译器。该目录不含项目编译器、SDK 和第三方依赖，实际构建仍需准备对应工具。当前构建在 x86_64 Linux 上依赖 glibc 和 libgcc_s。
 
+## 系统工具链
+
+```sh
+./anvix toolchains
+./anvix toolchains --json
+./anvix test :toolchains
+```
+
+前两个命令探测当前目录和 PATH 下可用的工具，返回名称、执行路径和版本。通过 mise shim 调用时显示 shim 路径和实际命令报告的版本。未激活或版本探测失败的工具会被跳过。tsrs 也会查找随包提供的版本。Anvix 不修改全局配置，不自动安装这些 SDK。最后一条命令运行依赖本机 SDK 的集成测试，包含 .NET 10、JDK、Go、Zig、Dart 和多个脚本运行时。
+
+已有 BUILD.ts 或 build.ts 时优先使用项目声明。没有构建脚本时，先检查 Cargo.toml、pyproject.toml，再按下表顺序识别常用布局。下表的自动规则和 `anvix init` 生成的构建脚本都经过 tsrs 严格类型检查。使用 `anvix query` 查看目标，`anvix plan` 查看具体命令。混合项目可以直接在 BUILD.ts 中组合规则。
+
+| 工具链 | 自动识别和默认行为 | BUILD.ts 规则 |
+|---|---|---|
+| Go | go.mod，使用 go list 查找 main 包，根程序为 :app，cmd/server 为 :cmd.server，测试运行 go test ./... | go_binary、go_test |
+| Zig | build.zig 使用 zig build、zig build run 和 zig build test，后两者需要项目定义对应步骤。也可直接使用 main.zig 或 src/main.zig | zig_binary、zig_test |
+| Dart | pubspec.yaml 或 main.dart，编译 bin/*.dart 和 main.dart，有 test/ 时启用测试 | dart_binary、dart_test |
+| .NET | 根目录的 .csproj、.fsproj、.vbproj 文件，分别调用 dotnet build、run、test。运行需要可执行项目 | dotnet_binary、dotnet_test |
+| Java | Main.java 或 src/Main.java，默认入口为无包名的 Main | java_binary 支持完整类名 |
+| Node、Bun、Deno | deno.json 的 tasks 或 package.json 的 scripts，映射 build、start、test。根据 packageManager 或锁文件选择 npm、pnpm、Bun | package_script、script_run、script_test |
+| Protobuf | buf.yaml 生成镜像并提供 lint 测试 | proto_descriptor 调用 protoc 生成描述符 |
+| 单文件脚本 | main.ts、main.py、main.pl、main.tcl、main.sh 依次使用 Node、Python 3、Perl、Tcl、Bash | script_run、script_test |
+| C/C++ | 使用已有 cc 规则，默认 GCC，可设置 clang: true 同时切换编译器和链接驱动 | cc_binary、cc_library、cc_shared、cc_test |
+
+例如，在同一工作区编译 Go 命令、Java 程序和 C++ 程序，并用 Bun 测试 Go 的产物。
+
+```ts
+const server = go_binary({name: "server", pkg: "./cmd/server"});
+go_test({name: "go.test"});
+java_binary({name: "client", mainClass: "app.Main", srcs: glob(["client/**/*.java"])});
+cc_binary({name: "native", clang: true, srcs: ["native.cpp"]});
+script_test({name: "integration", runtime: "bun", entry: "tests/client.ts", args: [server]});
+```
+
+- 外部编译器自行追踪其依赖。每次构建都会调用 `tool_build` 的工具，声明 out 时将主文件和同目录的配套文件按内容存入缓存，并返回可供下游使用的 Artifact。Java 的 .class 和 .NET 的 .dll 由对应运行时启动。dotnet_binary 在程序集名称与项目文件名不一致时可指定 assembly。
+- 无 out 的任务由外部工具管理输出，build 会打印工作目录。这类任务和 command_run 都不能作为产物依赖。command_run、script_run 支持在 `--` 后追加参数。脚本入口运行时的类型检查由项目自行配置。
+- 普通包管理器脚本假定依赖已安装。自动发现只识别表中约定的文件和脚本，不解析 Gradle、Maven 或整个前端 monorepo 的依赖图。
+
+## 构建性能追踪
+
+每次构建默认在工作区 `.anvix/traces/` 保存一份 Chrome Trace Event JSON。无需提前加参数。在运行构建的项目根目录执行以下命令。
+
+```sh
+anvix trace                       # 最近一次记录的耗时、慢任务和缓存统计
+anvix trace list                  # 按完成时间倒序列出记录和 ID
+anvix trace show <id>             # 查看指定记录
+anvix trace diff                  # 对比最近两次记录
+anvix trace diff <old> <new>      # 对比两个指定 ID
+anvix trace json > build.json     # 导出最近一份记录，也可以在 json 后传 ID
+```
+
+用 [Perfetto](https://ui.perfetto.dev/) 的 Open trace file 打开 JSON。每个轨道对应一个 Anvix 工作线程。耗时包含子任务，多个线程可以同时工作。diff 按类别和名称汇总时间，不能把各行相加当作总耗时。原始 JSON 的 `traceEvents` 中 `ts` 和 `dur` 单位为微秒。`anvix` 包含命令、目标、模式、成功状态、总时长和文件摘要统计。
+
+- `phase` 分解工作区锁等待、构建图分析、输入检查和执行。`target` 从依赖就绪后开始计时。`cargo` 区分 metadata、输出锁和编译调用，fresh 表示 Cargo 复用了产物。外部命令按整体耗时记录，不拆解 rustc 内部阶段。
+- `cache` 记录动作命中、恢复、执行或失败。`verify` 表示常驻进程重新检查上次生成的清单。`snapshot`、`hash` 和 `io` 可用于定位快照、BLAKE3 和复制成本。文件大小为逻辑字节数，写时复制不一定产生等量物理写入。
+- build、check、plan、query、compdb、test 和每轮 watch 均单独记录，包括返回错误的构建。test 包含测试执行。run 只统计程序启动前的构建。daemon 记录服务端处理时间，不含客户端启动和排队。计时不含追踪文件写入。被强制终止的进程可能没有记录。
+- 最近 100 份记录保存在本地，clean 不删除追踪历史。每次最多记录 100000 个事件，超过时用 `anvix.dropped` 标记省略数量。写入失败只打印警告。追踪不保存完整命令行、环境变量或工具输出，分享前仍应检查目标名与文件名。设置 `ANVIX_TRACE=0` 可以关闭。
+
 ## 工具版本与缓存
 
 - Anvix 本身使用 [固定的 nightly](rust-toolchain.toml)，DICE 使用 [Cargo.toml](Cargo.toml) 中固定的 Buck2 Git 提交。提交 Cargo.lock 和 package-lock.json 以便 CI 重现 Rust 依赖和 tsrs 版本。
@@ -104,6 +162,32 @@ env -i PATH=/missing "$PWD/target/anvix-linux-x86_64/anvix" check examples/graph
 - 文件摘要和动作键使用 BLAKE3。SQLite 在项目的 `.anvix` 下记录设备号、inode、长度和纳秒级 mtime、ctime。只复用时间戳早于本轮构建且元数据一致的记录。`ANVIX_STATS=1` 输出文件摘要复用和重算次数。时间戳不可靠的文件系统可用 `ANVIX_REHASH=1` 强制重算磁盘文件摘要。
 - `.anvix/cache/blake3-v1` 保存动作清单与可执行产物。该目录与旧 SHA-256 缓存分开，升级后首次构建会重新生成产物。`.anvix/cas/blake3` 按内容去重存储文件，优先使用写时复制，不支持时回退到普通复制。缺失的产物从 CAS 校验恢复并保留权限。已改动的产物、异常清单或无法恢复的文件会触发动作重跑。当前不自动回收历史缓存。
 - 请声明所有文件输入并保证生成过程确定。仅用于可信工程，工具能运行任意命令。当前没有操作系统沙箱、远程执行或远程缓存。
+
+### 为 Cargo 提供原生 SDK
+
+构建规则可以通过 `__host.os` 和 `__host.arch` 选择宿主平台的依赖，例如 Linux x86_64 对应 `linux` 和 `x86_64`。操作系统和架构参与 genrule 缓存键。参数和环境变量未使用 `{profile}` 或 `{configuration}` 时，genrule 在 Debug 和 Release 之间共享结果。
+
+Cargo 规则和命令规则都支持 env。使用 `{dep:0}` 引用第一个依赖的文件，`{depdir:0}` 引用该文件所在目录。例如，假设 `:sdk` 声明的主产物为 sdk/ready，安装目录中还有 lib/pkgconfig，可以写成以下形式。
+
+```ts
+const deps = [":sdk"] as const;
+const env = {
+  PKG_CONFIG_PATH: "{depdir:0}/lib/pkgconfig",
+  LD_LIBRARY_PATH: "{depdir:0}/lib",
+  CARGO_TARGET_DIR: ".anvix/cargo",
+};
+cargo_binary({name: "app", deps, env, locked: true});
+cargo_test({name: "unit", deps, env, locked: true});
+command_run({name: "cargo", tool: "cargo", args: [], deps, env});
+```
+
+env 只传给相应子进程。若程序离开构建环境后仍需要动态库，应在构建时写入运行时搜索路径，或通过 command_run 指定启动环境。
+
+如果 SDK 脚本会生成日志或临时标记，可以在 genrule 上指定 `publish: ["include", "lib"]`。这些路径相对于主产物所在目录，例如主产物为 `sdk/ready` 时，会发布 `sdk/ready`、`sdk/include` 和 `sdk/lib`。声明的路径必须有文件，记得包含运行或打包所需的许可证等配套文件。未指定 publish 或传入空数组时，保持原有行为。
+
+Anvix 仍按输入变化重跑脚本。发布目录的路径只取决于标签、主产物路径及对外文件的相对路径、内容和权限。修改未发布的日志不会改变下游的 PKG_CONFIG_PATH，修改已发布的头文件或库会生成新目录。第一次开启 publish 会切换路径，可能触发一次下游重建。
+
+Cargo 可执行文件和库、uv wheel 以及文件资源生成快照时优先使用写时复制，不支持时回退到普通复制。在 Btrfs 上，本轮构建期间更新且至少 64 MiB 的文件使用 1 MiB 缓冲区复制，避免克隆时等待脏数据落盘，代价是可能增加写入量和磁盘占用。用源文件摘要生成快照清单，并检查复制前后的文件元数据。后续缓存命中时仍会核对产物，避免复用被改动的文件。
 
 ## 接入 uv 项目
 
@@ -147,6 +231,23 @@ anvix test :all             # 所有成员
 ```
 
 二进制使用 `:bin名`，重名时使用 `:包名.bin名`。每个包有 `:包名.test`，包含库时还有 `:包名.lib`。在工作区根目录省略目标时，build 和 test 遵循 default-members，run 结合 default-run 选择唯一程序。可以用 query 查找具体标签。默认使用 release，传入 `--debug` 选择 dev。
+
+### 本地增量开发
+
+```sh
+anvix build --debug --cargo-native :serve
+anvix run --debug --daemon --cargo-native :serve -- --help
+anvix daemon status
+anvix daemon stop
+```
+
+两个选项可以独立使用。默认仍生成独立快照，每条命令使用独立进程。
+
+- `--cargo-native` 适用于单个 Cargo 二进制或库的 build，以及单个 Cargo 二进制的 run。直接使用 Cargo JSON 报告的路径，跳过该顶层产物的哈希、快照和 CAS 写入。依赖仍使用独立快照。后续构建可能覆盖原生产物，执行 cargo clean 可能删除它。如需保留多个版本、并发运行同名产物或分发，请使用默认模式。
+- `--daemon` 在 Linux 上自动启动当前工作区的后台进程，支持 build 和单个 Cargo 二进制的 run。客户端负责运行最终程序。后台进程在请求间保留 DICE 状态，串行处理构建，空闲 10 分钟后退出。可在工作区根目录查看或停止它。命令行环境或 CLI 可执行文件发生变化时会替换进程。
+- 每次请求仍检查 TypeScript 输入、重新求值构建声明、读取 Cargo 元数据并让 Cargo 验证动态依赖。复用生成规则时仍校验缓存清单。后台构建没有交互式标准输入。需要输入的构建工具请使用普通模式。
+
+### Cargo 元数据与产物
 
 分析阶段调用 `cargo metadata --format-version 1 --no-deps`。plan 的 `cargoPackages` 按 Cargo package ID 索引，包含 manifest、targets、features 和成员间声明的路径依赖 localDependencies，保留依赖别名、用途、可选标记和平台条件。它不含完整的第三方解析图。check 校验构建声明和元数据，检查 Rust 源码仍用 `cargo check`。Cargo 负责解析依赖和增量编译，Anvix 从 Cargo JSON 消息按包和目标提取产物并保存快照。
 

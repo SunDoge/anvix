@@ -1,0 +1,206 @@
+use std::{fs, path::Path, process::Command};
+use tempfile::tempdir;
+
+fn cli(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_anvix"))
+        .current_dir(dir)
+        .args(args)
+        .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+        .env("DART_SUPPRESS_ANALYTICS", "true")
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{args:?}: {text}");
+    text
+}
+
+#[test]
+fn tool_commands_and_snapshots() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(d.join("data"), "one").unwrap();
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"
+        const file=tool_build({name:"copy",tool:"cp",args:["data","{out}"],out:"data"});
+        command_run({name:"print",tool:"cat",args:[file]});
+    "#,
+    )
+    .unwrap();
+    assert!(cli(d, &["run"]).contains("one"));
+    fs::write(d.join("data"), "two").unwrap();
+    assert!(cli(d, &["run"]).contains("two"));
+    fs::write(d.join("BUILD.ts"), r#"go_binary({name:"bad",pkg:12});"#).unwrap();
+    let cmd = Command::new(env!("CARGO_BIN_EXE_anvix"))
+        .current_dir(d)
+        .arg("check")
+        .output()
+        .unwrap();
+    assert!(!cmd.status.success());
+    assert!(
+        String::from_utf8_lossy(&cmd.stdout).contains("TS2322")
+            || String::from_utf8_lossy(&cmd.stderr).contains("TS2322")
+    );
+}
+
+#[test]
+#[ignore = "requires all native SDKs"]
+fn native_projects() {
+    for (entry, source) in [
+        (
+            "main.zig",
+            r#"pub fn main() void { @import("std").debug.print("native-ok\n", .{}); } test "smoke" {}"#,
+        ),
+        ("main.dart", r#"void main(){print('native-ok');}"#),
+        (
+            "Main.java",
+            r#"class Main { public static void main(String[] args){System.out.println(new Other().value());} } class Other {String value(){return "native-ok";}}"#,
+        ),
+        (
+            "main.go",
+            "package main\nimport \"fmt\"\nfunc main(){fmt.Println(\"native-ok\")}",
+        ),
+    ] {
+        let tmp = tempdir().unwrap();
+        let d = tmp.path();
+        fs::write(d.join(entry), source).unwrap();
+        if entry == "main.go" {
+            fs::write(d.join("go.mod"), "module example.test/app\ngo 1.22\n").unwrap();
+        }
+        eprintln!("Testing {entry}");
+        let output = cli(d, &["run"]);
+        assert!(output.contains("native-ok"), "{output}");
+        if matches!(entry, "main.zig" | "main.go") {
+            cli(d, &["test"]);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires .NET 10, Clang and protoc"]
+fn mixed_outputs() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(d.join("Program.cs"), "System.Console.WriteLine(args[0]);").unwrap();
+    fs::write(d.join("Hello.csproj"),r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>"#).unwrap();
+    assert!(cli(d, &["run", "--", "native-ok"]).contains("native-ok"));
+    fs::write(
+        d.join("test.proto"),
+        "syntax = \"proto3\"; message T { string s = 1; }",
+    )
+    .unwrap();
+    fs::write(
+        d.join("hello.c"),
+        "#include <stdio.h>\nint main(void){puts(\"clang-ok\");}",
+    )
+    .unwrap();
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"
+        dotnet_binary({name:"hello",project:"Hello.csproj"});
+        cc_binary({name:"c",clang:true,srcs:["hello.c"]});
+        const pb=proto_descriptor({name:"desc",srcs:["test.proto"]});
+        command_test({name:"valid",tool:"test",args:["-s",pb]});
+    "#,
+    )
+    .unwrap();
+    assert!(cli(d, &["build", ":hello"]).contains("Hello.dll"));
+    assert!(cli(d, &["run", ":hello", "--", "snapshot-ok"]).contains("snapshot-ok"));
+    assert!(cli(d, &["run", ":c"]).contains("clang-ok"));
+    cli(d, &["test"]);
+}
+
+#[test]
+#[ignore = "requires npm, pnpm, Node, Bun, Deno, Python, Perl, Bash and Tcl"]
+fn scripts() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(
+        d.join("main.ts"),
+        "const value: string = 'typed-ok'; console.log(value);",
+    )
+    .unwrap();
+    for manager in ["npm", "pnpm", "bun", "deno"] {
+        let (file, key) = if manager == "deno" {
+            ("deno.json", "tasks")
+        } else {
+            ("package.json", "scripts")
+        };
+        let data = serde_json::json!({key:{"start":"node main.ts","test":"node main.ts","build":"node main.ts"}});
+        if manager == "pnpm" {
+            fs::write(d.join("pnpm-lock.yaml"), "lockfileVersion: '9.0'").unwrap();
+        }
+        if manager == "bun" {
+            fs::remove_file(d.join("pnpm-lock.yaml")).unwrap();
+            fs::write(d.join("bun.lock"), "").unwrap();
+        }
+        fs::write(d.join(file), data.to_string()).unwrap();
+        eprintln!("Testing {manager}");
+        let plan = cli(d, &["plan"]);
+        assert!(plan.contains(&format!("\"tool\": \"{manager}\"")), "{plan}");
+        for op in ["run", "build", "test"] {
+            assert!(cli(d, &[op]).contains("typed-ok"));
+        }
+    }
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"
+        for (const runtime of ["bun","deno","node"] as const)
+          script_test({name:runtime,runtime,entry:"main.ts"});
+        script_test({name:"tcl",runtime:"tclsh",entry:"main.tcl"});
+        script_test({name:"perl",runtime:"perl",entry:"main.pl"});
+        script_test({name:"bash",runtime:"bash",entry:"main.sh"});
+        script_test({name:"python",runtime:"python3",entry:"main.py"});
+    "#,
+    )
+    .unwrap();
+    for (file, src) in [
+        ("main.tcl", "puts ok"),
+        ("main.pl", "print 'ok';"),
+        ("main.sh", "echo ok"),
+        ("main.py", "print('ok')"),
+    ] {
+        fs::write(d.join(file), src).unwrap();
+    }
+    assert_eq!(cli(d, &["test"]).matches("PASS //:").count(), 7);
+}
+
+#[test]
+fn cargo_consumes_generated_sdk_environment() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::create_dir(d.join("src")).unwrap();
+    fs::write(
+        d.join("Cargo.toml"),
+        "[package]\nname='consumer'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    fs::write(d.join("src/main.rs"),r#"
+fn main() { println!("{}", include_str!(env!("SDK_INPUT"))); }
+#[test] fn check_sdk() {
+    assert_eq!(std::fs::read_to_string(std::env::var("SDK_INPUT").unwrap()).unwrap(), "native-data");
+}
+"#).unwrap();
+    fs::write(d.join("input"), "native-data").unwrap();
+    fs::write(d.join("BUILD.ts"),r#"
+        const sdk = genrule({name:"sdk",tool:"cp",srcs:["input"],args:["{src:0}","{out}"],out:"sdk/input"});
+        const env = {SDK_INPUT:"{depdir:0}/input"};
+        cargo_binary({name:"consumer",deps:[sdk],env});
+        cargo_test({name:"check",deps:[sdk],env});
+        command_test({name:"direct",tool:"printenv",deps:[sdk],env,args:["SDK_INPUT"]});
+        command_run({name:"host",tool:"echo",args:[__host.os,__host.arch]});
+    "#).unwrap();
+    cli(d, &["build", ":sdk"]);
+    let output = cli(d, &["run", "--debug", ":consumer"]);
+    assert!(
+        output.contains("native-data") && output.contains("HIT  //:sdk"),
+        "{output}"
+    );
+    let tests = cli(d, &["test", "--debug"]);
+    assert!(tests.contains("PASS //:check") && tests.contains("PASS //:direct"));
+    assert!(cli(d, &["run", ":host"]).contains(std::env::consts::ARCH));
+}

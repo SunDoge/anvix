@@ -103,11 +103,14 @@ fn units(
             "{name}: unsupported source {}",
             file.display()
         );
-        let compiler = find(if file.extension().is_some_and(|v| v == "c") {
-            "gcc"
-        } else {
-            "g++"
-        })?;
+        let compiler = find(
+            match (cfg.clang, file.extension().is_some_and(|v| v == "c")) {
+                (true, true) => "clang",
+                (true, false) => "clang++",
+                (false, true) => "gcc",
+                (false, false) => "g++",
+            },
+        )?;
         let mut arguments = vec![compiler.display().to_string()];
         arguments.extend(flags.clone());
         arguments.extend(["-c".into(), file.display().to_string()]);
@@ -125,6 +128,7 @@ impl Unit {
     fn compile(&self, name: &str) -> Result<PathBuf> {
         let exe = &self.arguments[0];
         let flags = &self.arguments[1..self.arguments.len() - 2];
+        let preprocess = trace::span("cc", "preprocess");
         let pp = Command::new(exe)
             .current_dir(&self.directory)
             .args(flags)
@@ -137,6 +141,7 @@ impl Unit {
             "preprocess failed for {}",
             self.file.display()
         );
+        drop(preprocess);
         let id = key((
             "object-v1",
             name,
@@ -150,6 +155,7 @@ impl Unit {
             &id,
             "unit.o",
             |dir| {
+                let _compile = trace::span("cc", "compile");
                 let dir = dir.canonicalize()?;
                 let src = dir.join(if self.file.extension().is_some_and(|e| e == "c") {
                     "unit.i"
@@ -186,8 +192,14 @@ pub fn build(
         .collect::<Result<Vec<_>>>()?;
     let (exe, out) = match rule.kind {
         Kind::CcLibrary(_) => (find("ar")?, format!("lib{}.a", rule.name)),
-        Kind::CcShared(_) => (find("g++")?, format!("lib{}.so", rule.name)),
-        _ => (find("g++")?, rule.name.clone()),
+        Kind::CcShared(_) => (
+            find(if cfg.clang { "clang++" } else { "g++" })?,
+            format!("lib{}.so", rule.name),
+        ),
+        _ => (
+            find(if cfg.clang { "clang++" } else { "g++" })?,
+            rule.name.clone(),
+        ),
     };
     let libraries = deps
         .iter()
@@ -208,6 +220,7 @@ pub fn build(
         hash(&exe)?,
     ))?;
     action(name, &id, &out, |dir| {
+        let _link = trace::span("cc", "link or archive");
         let dest = dir.canonicalize()?.join(&out);
         let mut cmd = Command::new(exe);
         cmd.current_dir(Path::new(".").join(package(name)));

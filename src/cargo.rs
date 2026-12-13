@@ -10,6 +10,8 @@ use std::sync::Mutex;
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Options {
     pub manifest: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
     pub package: Option<String>,
     pub bin: Option<String>,
     pub test: Option<String>,
@@ -27,6 +29,8 @@ pub struct Options {
     pub skip_run: bool,
     #[serde(skip)]
     pub gated: bool,
+    #[serde(skip)]
+    pub direct: bool,
 }
 
 #[derive(Serialize)]
@@ -48,6 +52,7 @@ struct LocalDependency {
 }
 
 pub fn metadata(manifest: &Path, locked: bool) -> Result<Metadata> {
+    let _meta = trace::span("cargo", "metadata");
     let mut cmd = MetadataCommand::new();
     cmd.manifest_path(manifest).no_deps();
     if locked {
@@ -354,7 +359,9 @@ pub fn build(
     mut cmd: Command,
     links: &[&PathBuf],
 ) -> Result<PathBuf> {
+    let waiting = trace::span("cargo", "output lock");
     let _guard = CARGO_OUTPUT.lock().unwrap();
+    drop(waiting);
     let native = !links.is_empty();
     cmd.args(opts.args(if native { "rustc" } else { "build" }, release))
         .arg("--message-format=json-render-diagnostics");
@@ -369,18 +376,19 @@ pub fn build(
         cmd.args(["-C", "link-arg=-lstdc++"]);
     }
     let binary = artifact(&mut cmd, Some(&opts.package_id), opts.bin.as_deref())?;
+    if opts.direct {
+        return Ok(binary);
+    }
     let file = binary
         .file_name()
         .and_then(|s| s.to_str())
         .context("invalid Cargo output")?;
-    let id = key(("cargo-v2", name, opts, release, file, hash(&binary)?))?;
-    action(name, &id, file, |dir| {
-        fs::copy(&binary, dir.join(file))?;
-        Ok(())
-    })
+    cache::snapshot_file(name, &binary, file)
 }
 
 pub fn artifact(cmd: &mut Command, package_id: Option<&str>, bin: Option<&str>) -> Result<PathBuf> {
+    let mut event = trace::span("cargo", "compile");
+    event.outcome = "failed";
     eprintln!(" CARGO  {cmd:?}");
     let out = cmd.stderr(std::process::Stdio::inherit()).output()?;
     ensure!(out.status.success(), "Cargo build failed");
@@ -402,6 +410,7 @@ pub fn artifact(cmd: &mut Command, package_id: Option<&str>, bin: Option<&str>) 
             _ => None,
         };
         if let Some(p) = path {
+            event.outcome = if a.fresh { "fresh" } else { "built" };
             eprintln!(" {}  {p}", if a.fresh { "HIT" } else { "BUILT" });
             return Ok(p.into_std_path_buf());
         }

@@ -74,6 +74,7 @@ fn has_tests(dir: &Path, inside_tests: bool, pytest: bool) -> Result<bool> {
 }
 
 fn members(root: &Path) -> Result<Vec<Member>> {
+    let _meta = trace::span("uv", "workspace");
     let output = Command::new("uv")
         .current_dir(root)
         .args(["workspace", "list", "--paths", "--offline"])
@@ -309,11 +310,13 @@ pub fn expand(
 }
 
 pub fn sync(mut cmd: Command, opts: &Options) -> Result<PathBuf> {
+    let _sync = trace::span("uv", "sync");
     run(cmd.args(opts.command("sync")).arg("--inexact"))?;
     Ok(opts.directory.clone())
 }
 
 pub fn wheel(name: &str, mut cmd: Command, opts: &Options) -> Result<PathBuf> {
+    let _wheel = trace::span("uv", "wheel");
     let temp = tempfile::tempdir()?;
     run(cmd
         .current_dir(&opts.directory)
@@ -333,9 +336,5 @@ pub fn wheel(name: &str, mut cmd: Command, opts: &Options) -> Result<PathBuf> {
         .unwrap()
         .to_str()
         .context("non-UTF8 wheel")?;
-    let id = key(("uv-wheel-v1", name, filename, hash(file)?))?;
-    action(name, &id, filename, |dir| {
-        fs::copy(file, dir.join(filename))?;
-        Ok(())
-    })
+    cache::snapshot_file(name, file, filename)
 }

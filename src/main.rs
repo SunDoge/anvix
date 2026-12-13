@@ -1,10 +1,13 @@
 mod cargo;
 mod cc;
+mod daemon;
 mod engine;
 mod files;
 mod frontend;
 mod graph;
+mod projects;
 mod toolchain;
+mod trace;
 mod uv;
 use anyhow::{Context as _, Result, bail, ensure};
 use rquickjs::{
@@ -108,6 +111,7 @@ fn find(tool: &str) -> Result<PathBuf> {
     bail!("missing tool {tool} on PATH")
 }
 fn run(cmd: &mut Command) -> Result<()> {
+    let _process = trace::span("process", "tool");
     let status = cmd.status().with_context(|| format!("starting {cmd:?}"))?;
     ensure!(status.success(), "{cmd:?} exited with {status}");
     Ok(())
@@ -147,11 +151,7 @@ fn asset(a: &Asset, ts: &Path) -> Result<PathBuf> {
         Asset::File { file } => {
             safe(file)?;
             let p = Path::new(file);
-            let id = key(("file", file, hash(p)?))?;
-            action(file, &id, "asset", |dir| {
-                fs::copy(p, dir.join("asset"))?;
-                Ok(())
-            })
+            cache::snapshot_file(file, p, "asset")
         }
         Asset::Gen {
             tool,
@@ -210,6 +210,9 @@ fn init_graph(script: &str) -> Result<()> {
     ])
 }
 fn init() -> Result<()> {
+    if projects::implicit(Path::new(".")) {
+        return init_graph(&projects::script(Path::new("."))?);
+    }
     if uv::implicit(Path::new(".")) {
         return init_graph("uv_workspace();\n");
     }
@@ -279,15 +282,31 @@ fn create_files(files: [(&str, &str); 3]) -> Result<()> {
 async fn main() -> Result<()> {
     let mut args = env::args().skip(1).peekable();
     let op = args.next().unwrap_or_default();
+    if op == "trace" {
+        return trace::cli(args.collect());
+    }
+    if op == "__daemon" {
+        return daemon::serve().await;
+    }
+    if op == "daemon" {
+        let sub = args.next().unwrap_or_default();
+        ensure!(args.next().is_none(), "usage: anvix daemon status|stop");
+        return daemon::control(&sub);
+    }
     if matches!(op.as_str(), "-V" | "--version" | "version") {
         println!("anvix {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     if matches!(op.as_str(), "-h" | "--help" | "help") {
         println!(
-            "anvix init|clean|check|plan|query|build|test|run|watch|compdb [project-directory] [--debug|--release] [target ...] [-- args...]\nanvix bundle <new-directory>"
+            "anvix init|clean|check|plan|query|build|test|run|watch|compdb [project-directory] [--debug|--release] [target ...] [-- args...]\nanvix build|run [--cargo-native] [--daemon] [target]\nanvix trace [list|show [id]|json [id]|diff [before after]]\nanvix daemon status|stop\nanvix bundle <new-directory>\nanvix toolchains [--json]"
         );
         return Ok(());
+    }
+    if op == "toolchains" {
+        let json = args.next_if(|a| a == "--json").is_some();
+        ensure!(args.next().is_none(), "usage: anvix toolchains [--json]");
+        return toolchain::list(json);
     }
     if op == "bundle" {
         let dest = args.next().context("usage: anvix bundle <new-directory>")?;
@@ -318,6 +337,7 @@ async fn main() -> Result<()> {
             && Path::new(s).is_dir()
             && (op == "clean"
                 || !Path::new("BUILD.ts").is_file()
+                || projects::implicit(Path::new(s))
                 || ["BUILD.ts", "build.ts", "Cargo.toml", "pyproject.toml"]
                     .iter()
                     .any(|f| Path::new(s).join(f).is_file()))
@@ -329,17 +349,9 @@ async fn main() -> Result<()> {
         return clean();
     }
     let implicit = cargo::implicit(Path::new(".")) || uv::implicit(Path::new("."));
-    let ts = if implicit {
-        PathBuf::new()
-    } else {
-        toolchain::compiler()?
-    };
     fs::create_dir_all(".anvix")?;
-    let lock = fs::File::create(".anvix/lock")?;
-    lock.lock()?;
-    fingerprint::begin(&lock)?;
-    let index = fingerprint::Index::open()?;
     if implicit
+        || projects::implicit(Path::new("."))
         || Path::new("BUILD.ts").is_file()
         || args
             .peek()
@@ -347,8 +359,12 @@ async fn main() -> Result<()> {
     {
         let mut targets = vec![];
         let mut release = true;
+        let mut native = false;
+        let mut resident = false;
         while let Some(s) = args.next_if(|s| s != "--") {
             match s.as_str() {
+                "--cargo-native" => native = true,
+                "--daemon" => resident = true,
                 "--debug" => release = false,
                 "--release" => release = true,
                 _ if s.starts_with("//") || s.starts_with(':') => targets.push(s),
@@ -364,23 +380,51 @@ async fn main() -> Result<()> {
             op == "run" || args.peek().is_none(),
             "expected target labels"
         );
+        if native || resident {
+            ensure!(
+                matches!(op.as_str(), "build" | "run"),
+                "--cargo-native and --daemon support build and run"
+            );
+        }
+        if resident {
+            let outputs = daemon::request(targets, release, native, op == "run")?;
+            if op == "run" {
+                run(Command::new(&outputs[0].1).args(args))?;
+            } else {
+                for (name, path) in outputs {
+                    println!("{name} {}", path.display());
+                }
+            }
+            return Ok(());
+        }
         if op == "watch" {
+            let (ts, lock, _index) = workspace()?;
             let engine = engine::Engine::new().await;
             return watch(&engine, &ts, &targets, &lock, release).await;
         }
-        let graph = graph::Graph::load(&ts, &targets, &op)?;
+        let session = trace::Session::start(&op, &targets, release, native, false);
+        let (ts, lock, index) = workspace()?;
+        let mut graph = graph::Graph::load(&ts, &targets, &op)?;
+        if native {
+            graph.direct_output()?;
+        }
         match op.as_str() {
             "plan" => {
                 println!("{}", serde_json::to_string_pretty(&graph)?);
+                session.finish();
                 return Ok(());
             }
             "query" => {
                 for name in graph.nodes.keys() {
                     println!("{name}");
                 }
+                session.finish();
                 return Ok(());
             }
-            "check" => return Ok(()),
+            "check" => {
+                session.finish();
+                return Ok(());
+            }
             "run" => {
                 ensure!(graph.roots.len() == 1, "run requires exactly one target");
                 ensure!(
@@ -391,6 +435,10 @@ async fn main() -> Result<()> {
                             | graph::Kind::CargoLibrary(_)
                             | graph::Kind::UvTest(_)
                             | graph::Kind::UvWheel(_)
+                            | graph::Kind::ToolBuild {
+                                executable: false,
+                                ..
+                            }
                             | graph::Kind::UvSync(_)
                             | graph::Kind::CcLibrary(_)
                             | graph::Kind::CcShared(_)
@@ -412,15 +460,38 @@ async fn main() -> Result<()> {
         drop(index);
         drop(lock);
         if op == "test" {
-            for (name, path) in graph.roots.iter().zip(paths) {
+            for (name, path) in graph.roots.iter().zip(&paths) {
+                let _test = trace::span("test", name);
                 path.invoke(name, std::iter::empty())?;
                 println!("PASS {name}");
             }
-        } else if op == "run" {
-            if matches!(graph.nodes[&graph.roots[0]].kind, graph::Kind::UvRun(_)) {
-                paths[0].invoke(&graph.roots[0], args)?;
-            } else {
-                run(Command::new(&paths[0].path).args(args))?;
+        }
+        session.finish();
+        if op == "run" {
+            match &graph.nodes[&graph.roots[0]].kind {
+                graph::Kind::UvRun(_) | graph::Kind::CommandRun { .. } => {
+                    paths[0].invoke(&graph.roots[0], args)?
+                }
+                graph::Kind::ToolBuild {
+                    launcher,
+                    out: Some(out),
+                    ..
+                } if !launcher.is_empty() => {
+                    let path = &paths[0].path;
+                    let dir = path
+                        .ancestors()
+                        .nth(Path::new(out).components().count())
+                        .context("missing artifact root")?;
+                    let params = launcher[1..].iter().map(|s| {
+                        s.replace("{dir}", &dir.to_string_lossy())
+                            .replace("{out}", &path.to_string_lossy())
+                    });
+                    run(Command::new(&launcher[0])
+                        .current_dir(Path::new(".").join(graph::package(&graph.roots[0])))
+                        .args(params)
+                        .args(args))?;
+                }
+                _ => run(Command::new(&paths[0].path).args(args))?,
             }
         }
         return Ok(());
@@ -433,12 +504,16 @@ async fn main() -> Result<()> {
         args.peek().is_none() || op == "run",
         "expected an existing project directory"
     );
+    let session = trace::Session::start(&op, &[], false, false, false);
+    let (ts, lock, index) = workspace()?;
     let project = frontend::plan(&ts)?;
     if op == "check" {
+        session.finish();
         return Ok(());
     }
     if op == "plan" {
         println!("{}", serde_json::to_string_pretty(&project)?);
+        session.finish();
         return Ok(());
     }
     let mut cargo = Command::new("cargo");
@@ -469,12 +544,28 @@ async fn main() -> Result<()> {
         cargo.env(name, path);
     }
     let exe = cargo::artifact(&mut cargo, None, Some(&project.bin))?;
+    session.finish();
     drop(index);
     drop(lock);
     if op == "run" {
         run(Command::new(exe).args(args))?
     }
     Ok(())
+}
+
+fn workspace() -> Result<(PathBuf, fs::File, fingerprint::Index)> {
+    let ts = if cargo::implicit(Path::new(".")) || uv::implicit(Path::new(".")) {
+        PathBuf::new()
+    } else {
+        toolchain::compiler()?
+    };
+    let lock = fs::File::create(".anvix/lock")?;
+    {
+        let _wait = trace::span("phase", "workspace lock");
+        lock.lock()?;
+    }
+    fingerprint::begin(&lock)?;
+    Ok((ts, lock, fingerprint::Index::open()?))
 }
 
 async fn watch(
@@ -514,11 +605,13 @@ async fn watch(
     watcher.watch(&root, RecursiveMode::Recursive)?;
     loop {
         let attempt = async {
+            let session = trace::Session::start("watch", targets, release, false, false);
             let graph = graph::Graph::load(ts, targets, "watch")?;
             let paths = engine.build(&graph, release, ts, false).await?;
             for (name, path) in graph.roots.iter().zip(paths) {
                 println!("{name} {}", path.path.display());
             }
+            session.finish();
             Ok::<_, anyhow::Error>(())
         }
         .await;

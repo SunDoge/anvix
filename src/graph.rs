@@ -27,6 +27,8 @@ pub struct Cc {
     #[serde(default)]
     pub public_includes: Vec<String>,
     pub standard: Option<String>,
+    #[serde(default)]
+    pub clang: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Allocative)]
@@ -36,12 +38,31 @@ pub enum Kind {
         tool: String,
         args: Vec<String>,
         out: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        publish: Vec<String>,
         #[serde(default)]
         env: BTreeMap<String, String>,
     },
     CommandTest {
         #[serde(default)]
         manual: bool,
+        tool: String,
+        args: Vec<String>,
+        #[serde(default)]
+        env: BTreeMap<String, String>,
+    },
+    ToolBuild {
+        tool: String,
+        args: Vec<String>,
+        out: Option<String>,
+        #[serde(default)]
+        executable: bool,
+        #[serde(default)]
+        launcher: Vec<String>,
+        #[serde(default)]
+        env: BTreeMap<String, String>,
+    },
+    CommandRun {
         tool: String,
         args: Vec<String>,
         #[serde(default)]
@@ -177,8 +198,29 @@ impl Loader<'_> {
                     "{name} needs sources"
                 );
             }
-            if let Kind::Genrule { out, .. } = &rule.kind {
+            if let Kind::Genrule { out, .. } | Kind::ToolBuild { out: Some(out), .. } = &rule.kind {
                 safe(out)?;
+            }
+            if let Kind::Genrule { publish, .. } = &rule.kind {
+                for path in publish {
+                    safe(path)?;
+                }
+            }
+            if let Kind::ToolBuild {
+                out,
+                executable,
+                launcher,
+                ..
+            } = &rule.kind
+            {
+                ensure!(
+                    !executable || out.is_some(),
+                    "{name} needs an executable output"
+                );
+                ensure!(
+                    launcher.is_empty() || *executable,
+                    "{name} requires executable: true with launcher"
+                );
             }
             ensure!(
                 self.declarations.insert(name.clone(), rule).is_none(),
@@ -214,6 +256,8 @@ impl Loader<'_> {
                         | Kind::UvTest(_)
                         | Kind::UvRun(_)
                         | Kind::UvSync(_)
+                        | Kind::CommandRun { .. }
+                        | Kind::ToolBuild { out: None, .. }
                 ),
                 "command {dep} does not produce a dependency artifact"
             );
@@ -248,7 +292,21 @@ fn collect_packages(dir: &Path, requests: &mut Vec<String>) -> Result<()> {
 }
 
 impl Graph {
+    pub fn direct_output(&mut self) -> Result<()> {
+        ensure!(
+            self.roots.len() == 1,
+            "--cargo-native requires one Cargo target"
+        );
+        let root = self.nodes.get_mut(&self.roots[0]).unwrap();
+        match &mut root.kind {
+            Kind::CargoBinary(opts) | Kind::CargoLibrary(opts) => opts.direct = true,
+            _ => bail!("--cargo-native requires a Cargo binary or library"),
+        }
+        Ok(())
+    }
+
     pub fn load(ts: &Path, requests: &[String], op: &str) -> Result<Self> {
+        let _analysis = trace::span("phase", "graph analysis");
         let tests = op == "test";
         let mut loader = Loader {
             ts,
@@ -269,7 +327,9 @@ impl Graph {
         }
         for request in requests {
             if request == "//..."
-                && (cargo::implicit(Path::new(".")) || uv::implicit(Path::new(".")))
+                && (cargo::implicit(Path::new("."))
+                    || uv::implicit(Path::new("."))
+                    || projects::implicit(Path::new(".")))
             {
                 expanded.push("//:all".into());
             } else if request == "//..." {
@@ -299,7 +359,16 @@ impl Graph {
                     let selected = match op {
                         "run" if defaults => {
                             matches!(&rule.kind,Kind::CargoBinary(o) if !o.skip_run)
-                                || matches!(rule.kind, Kind::CcBinary(_) | Kind::UvRun(_))
+                                || matches!(
+                                    rule.kind,
+                                    Kind::CcBinary(_)
+                                        | Kind::UvRun(_)
+                                        | Kind::CommandRun { .. }
+                                        | Kind::ToolBuild {
+                                            executable: true,
+                                            ..
+                                        }
+                                )
                         }
                         "test" => {
                             rule.kind.is_test()
@@ -311,6 +380,7 @@ impl Graph {
                                 | Kind::CargoTest(_)
                                 | Kind::UvTest(_)
                                 | Kind::UvRun(_)
+                                | Kind::CommandRun { .. }
                         ),
                         _ => true,
                     };
@@ -329,7 +399,10 @@ impl Graph {
             loader.visit(&name)?;
             if matches!(op, "build" | "watch") {
                 ensure!(
-                    !matches!(loader.graph.nodes[&name].kind, Kind::UvRun(_)),
+                    !matches!(
+                        loader.graph.nodes[&name].kind,
+                        Kind::UvRun(_) | Kind::CommandRun { .. }
+                    ),
                     "use run for {name}"
                 );
                 ensure!(
@@ -345,6 +418,7 @@ impl Graph {
                 "{name} is not a test"
             );
         }
+        trace::roots(&loader.graph.roots);
         loader.graph.compiler = loader.compiler;
         Ok(loader.graph)
     }

@@ -57,9 +57,13 @@ impl Input {
             includes = cc::resolve(&mut rule, graph)?;
         }
         let tool = match &rule.kind {
-            Kind::Genrule { tool, .. } | Kind::CommandTest { tool, .. } => tool.as_str(),
+            Kind::Genrule { tool, .. }
+            | Kind::CommandTest { tool, .. }
+            | Kind::CommandRun { tool, .. }
+            | Kind::ToolBuild { tool, .. } => tool.as_str(),
             Kind::UvRun(_) | Kind::UvTest(_) | Kind::UvWheel(_) | Kind::UvSync(_) => "uv",
             Kind::CargoBinary(_) | Kind::CargoLibrary(_) | Kind::CargoTest(_) => "cargo",
+            _ if rule.kind.cc().is_some_and(|c| c.clang) => "clang++",
             _ => "g++",
         };
         let (exe, tool_hash) = if let Some(idx) = tool_index(tool) {
@@ -95,12 +99,17 @@ impl Input {
     }
 
     fn execute(&self, name: &str, deps: &[PathBuf]) -> Result<Product> {
+        let _target = trace::span("target", name);
         let pkg = Path::new(".").join(package(name));
         let expand = |args: &[String], dir: Option<(&Path, &Path)>| -> Result<Vec<String>> {
             args.iter()
                 .map(|arg| {
-                    let mut value =
-                        arg.replace("{profile}", if self.release { "release" } else { "dev" });
+                    let mut value = arg
+                        .replace(
+                            "{configuration}",
+                            if self.release { "Release" } else { "Debug" },
+                        )
+                        .replace("{profile}", if self.release { "release" } else { "dev" });
                     if let Some((dir, dest)) = dir {
                         value = value
                             .replace("{out}", &dest.to_string_lossy())
@@ -108,27 +117,61 @@ impl Input {
                     }
                     for (i, path) in deps.iter().enumerate() {
                         value = value.replace(&format!("{{dep:{i}}}"), &path.to_string_lossy());
+                        if let Some(parent) = path.parent() {
+                            value = value
+                                .replace(&format!("{{depdir:{i}}}"), &parent.to_string_lossy());
+                        }
                     }
                     for (i, path) in self.rule.srcs.iter().enumerate() {
                         value = value.replace(&format!("{{src:{i}}}"), path);
                     }
                     ensure!(
-                        !value.contains("{src:") && !value.contains("{dep:"),
+                        !value.contains("{src:")
+                            && !value.contains("{dep:")
+                            && !value.contains("{depdir:"),
                         "invalid input in {arg}"
                     );
                     Ok(value)
                 })
                 .collect()
         };
+        let environment = |values: &BTreeMap<String, String>| -> Result<BTreeMap<String, String>> {
+            values
+                .iter()
+                .map(|(k, v)| Ok((k.clone(), expand(std::slice::from_ref(v), None)?.remove(0))))
+                .collect()
+        };
         let tool_path = |tool: &str| tool_index(tool).map_or(&self.exe, |idx| &deps[idx]);
         let path = match &self.rule.kind {
-            Kind::CommandTest {
+            Kind::ToolBuild {
+                tool,
+                args,
+                env,
+                out,
+                ..
+            } => {
+                let mut cmd = Command::new(tool_path(tool));
+                cmd.current_dir(&pkg).envs(environment(env)?);
+                if let Some(out) = out {
+                    let temp = tempfile::tempdir_in(".anvix")?;
+                    let dir = temp.path().canonicalize()?;
+                    let dest = dir.join(out);
+                    fs::create_dir_all(dest.parent().unwrap())?;
+                    run(cmd.args(expand(args, Some((&dir, &dest)))?))?;
+                    cache::snapshot(name, out, &dir)?
+                } else {
+                    run(cmd.args(expand(args, None)?))?;
+                    pkg.canonicalize()?
+                }
+            }
+            Kind::CommandRun { tool, args, env }
+            | Kind::CommandTest {
                 tool, args, env, ..
             } => {
                 return Ok(Product {
                     path: tool_path(tool).clone(),
                     args: expand(args, None)?,
-                    env: env.clone(),
+                    env: environment(env)?,
                 });
             }
             Kind::Genrule {
@@ -136,9 +179,30 @@ impl Input {
                 args,
                 out,
                 env,
+                publish,
             } => {
-                let id = key(("target-v2", name, self, deps))?;
-                action(name, &id, out, |dir| {
+                let mut input = self.clone();
+                // Changing the published subset does not change the tool invocation.
+                if let Kind::Genrule { publish, .. } = &mut input.rule.kind {
+                    publish.clear();
+                }
+                // A profile-independent SDK can be shared by debug and release.
+                if !args
+                    .iter()
+                    .chain(env.values())
+                    .any(|s| s.contains("{profile}") || s.contains("{configuration}"))
+                {
+                    input.release = false;
+                }
+                let id = key((
+                    "target-v3",
+                    name,
+                    input,
+                    deps,
+                    env::consts::OS,
+                    env::consts::ARCH,
+                ))?;
+                cache::generated(name, &id, out, publish, |dir| {
                     let dir = dir.canonicalize()?;
                     let dest = dir.join(out);
                     if args.iter().any(|s| s.contains("{out}")) {
@@ -147,7 +211,7 @@ impl Input {
                     run(Command::new(tool_path(tool))
                         .current_dir(&pkg)
                         .env("TSRS", &self.ts)
-                        .envs(env)
+                        .envs(environment(env)?)
                         .args(expand(args, Some((&dir, &dest)))?))
                 })?
             }
@@ -175,16 +239,19 @@ impl Input {
                 return Ok(Product {
                     path: self.exe.clone(),
                     args: opts.args("test", self.release),
-                    env: deps
-                        .iter()
-                        .enumerate()
-                        .map(|(i, p)| (format!("ANVIX_DEP_{i}"), p.display().to_string()))
+                    env: environment(&opts.env)?
+                        .into_iter()
+                        .chain(
+                            deps.iter()
+                                .enumerate()
+                                .map(|(i, p)| (format!("ANVIX_DEP_{i}"), p.display().to_string())),
+                        )
                         .collect(),
                 });
             }
             Kind::CargoBinary(opts) | Kind::CargoLibrary(opts) => {
                 let mut cmd = Command::new(&self.exe);
-                cmd.current_dir(&pkg);
+                cmd.current_dir(&pkg).envs(environment(&opts.env)?);
                 for (i, dep) in deps.iter().enumerate() {
                     cmd.env(format!("ANVIX_DEP_{i}"), dep);
                 }
@@ -283,6 +350,7 @@ impl Engine {
         ts: &Path,
         compdb: bool,
     ) -> Result<Vec<Product>> {
+        let prepare = trace::span("phase", "inputs and invalidation");
         let mut inputs = vec![];
         for name in graph.nodes.keys() {
             inputs.push((
@@ -297,15 +365,21 @@ impl Engine {
         let dynamic = graph
             .nodes
             .iter()
-            .filter(|(_, r)| {
-                r.kind.cc().is_some()
+            .filter(|(name, r)| {
+                matches!(&r.kind, Kind::Genrule {out,..} if cache::dirty(name,out))
+                    || r.kind.cc().is_some()
                     || r.kind.cargo().is_some()
-                    || matches!(r.kind, Kind::UvWheel(_) | Kind::UvSync(_))
+                    || matches!(
+                        r.kind,
+                        Kind::UvWheel(_) | Kind::UvSync(_) | Kind::ToolBuild { .. }
+                    )
             })
             .map(|(n, _)| Build(n.clone()))
             .collect::<Vec<_>>();
         update.changed(dynamic)?;
         let tx = update.commit().await;
+        drop(prepare);
+        let _execute = trace::span("phase", "execution");
         if compdb {
             cc::database(graph, &tx, release).await?;
             return Ok(vec![]);

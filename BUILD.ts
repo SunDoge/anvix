@@ -34,3 +34,8 @@ for (const full of [false, true]) {
     args: ["{src:0}", "--anvix", cli, ...(full ? ["--score", "--vulkan"] : [])],
   });
 }
+
+command_test({
+  name: "toolchains", manual: true, deps: [cli], tool: "cargo",
+  args: ["test", "--locked", "--profile", "{profile}", "--test", "toolchains", "--", "--ignored"],
+});

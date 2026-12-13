@@ -178,6 +178,7 @@ fn watch_only_recomputes_changed_branch() {
     fs::write(dir.join("data"), "1").unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_anvix"))
         .current_dir(dir)
+        .env("ANVIX_TRACE", "1")
         .args(["watch", ":consumer", ":other"])
         .stderr(Stdio::piped())
         .stdout(Stdio::null())
@@ -202,6 +203,15 @@ fn watch_only_recomputes_changed_branch() {
     let first = first.unwrap();
     assert!(first.contains("RUN  //:other"), "{first}");
     let second = second.unwrap();
+    let history = cli(dir, &["trace", "list"], true);
+    assert_eq!(
+        history
+            .lines()
+            .filter(|line| line.contains(" watch "))
+            .count(),
+        2,
+        "{history}"
+    );
     assert!(
         second.contains("RUN  //:source")
             && second.contains("RUN  //:consumer")
@@ -712,4 +722,295 @@ build-backend="uv_build"
     invoke(&["test", ":artifact"], true);
     fs::write(d.join("BUILD.ts"), r#"uv_run({name:"bad",args:[false]});"#).unwrap();
     invoke(&["check"], false);
+}
+
+#[test]
+fn published_sdk_tracks_only_the_declared_interface() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let script = d.join("BUILD.ts");
+    fs::write(&script,r#"
+        const sdk=genrule({name:"sdk",tool:"sh",srcs:["header","note"],out:"sdk/ready",
+            args:["-c","mkdir {dir}/sdk/include && cp header {dir}/sdk/include/api.h && cp note {dir}/sdk/log && touch {out}"],
+            publish:["include"]});
+        genrule({name:"consumer",deps:[sdk],tool:"cp",args:["{depdir:0}/include/api.h","{out}"],out:"copied"});
+    "#).unwrap();
+    fs::write(d.join("header"), "v1").unwrap();
+    fs::write(d.join("note"), "first").unwrap();
+    let first = cli(d, &["build"], true);
+    let sdk = output_path(&first, "//:sdk");
+    let hdr = sdk.parent().unwrap().join("include/api.h");
+    assert!(!sdk.parent().unwrap().join("log").exists());
+    fs::write(d.join("note"), "second").unwrap();
+    let again = cli(d, &["build"], true);
+    assert_eq!(sdk, output_path(&again, "//:sdk"));
+    assert!(
+        again.contains("RUN  //:sdk") && again.contains("HIT  //:consumer"),
+        "{again}"
+    );
+    fs::remove_file(&hdr).unwrap();
+    assert!(cli(d, &["build"], true).contains("RESTORE  //:sdk publish"));
+    fs::write(d.join("header"), "v2").unwrap();
+    let changed = cli(d, &["build"], true);
+    assert_ne!(sdk, output_path(&changed, "//:sdk"));
+    assert_eq!(fs::read_to_string(&hdr).unwrap(), "v1");
+    assert_eq!(
+        fs::read_to_string(output_path(&changed, "//:consumer")).unwrap(),
+        "v2"
+    );
+    let original = fs::read_to_string(&script).unwrap();
+    fs::write(&script, original.replace("[\"include\"]", "[\"missing\"]")).unwrap();
+    assert!(cli(d, &["build"], false).contains("missing published path"));
+    fs::write(
+        &script,
+        original.replace("[\"include\"]", "[\"../outside\"]"),
+    )
+    .unwrap();
+    assert!(cli(d, &["check"], false).contains("project-relative"));
+}
+
+#[test]
+fn cargo_snapshot_is_independent_of_the_original() {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::create_dir(d.join("src")).unwrap();
+    fs::write(
+        d.join("Cargo.toml"),
+        "[package]\nname='hello'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    fs::write(d.join("src/main.rs"), "fn main(){println!(\"before\");}").unwrap();
+    let log = cli(d, &["build", "--debug"], true);
+    let snapshot = output_path(&log, "//:hello");
+    let original = d.join("target/debug/hello");
+    assert_ne!(
+        snapshot.metadata().unwrap().ino(),
+        original.metadata().unwrap().ino()
+    );
+    fs::write(&original, "corrupt").unwrap();
+    assert_eq!(Command::new(snapshot).output().unwrap().stdout, b"before\n");
+}
+
+#[test]
+fn daemon_rechecks_inputs_outputs_and_types() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let script = d.join("BUILD.ts");
+    let rules = r#"genrule({name:"sdk",tool:"sh",srcs:["header"],out:"sdk/ready",
+        args:["-c","mkdir {dir}/sdk/include && cp header {dir}/sdk/include/api.h && touch {out}"],
+        publish:["include"]});"#;
+    fs::write(&script, rules).unwrap();
+    fs::write(d.join("header"), "one").unwrap();
+    let build = ["build", "--daemon", ":sdk"];
+    let status = ["daemon", "status"];
+    let first = cli(d, &build, true);
+    let pid = cli(d, &status, true);
+    assert!(pid.starts_with("running "));
+    let header = output_path(&first, "//:sdk")
+        .parent()
+        .unwrap()
+        .join("include/api.h");
+    assert!(!cli(d, &build, true).contains("RUN  //:sdk"));
+    fs::write(&header, "bad").unwrap();
+    cli(d, &build, true);
+    assert_eq!(fs::read_to_string(&header).unwrap(), "one");
+    fs::write(d.join("header"), "two").unwrap();
+    let next = cli(d, &build, true);
+    let updated = output_path(&next, "//:sdk")
+        .parent()
+        .unwrap()
+        .join("include/api.h");
+    assert_ne!(header, updated);
+    assert_eq!(fs::read_to_string(&updated).unwrap(), "two");
+    fs::write(&script, format!("{rules}\nconst nope:number='bad';")).unwrap();
+    assert!(cli(d, &build, false).contains("TS2322"));
+    fs::write(&script, rules).unwrap();
+    cli(d, &["clean"], true);
+    cli(d, &build, true);
+    assert_eq!(fs::read_to_string(&updated).unwrap(), "two");
+    assert_eq!(cli(d, &status, true), pid);
+    let changed = Command::new(env!("CARGO_BIN_EXE_anvix"))
+        .current_dir(d)
+        .env("ANVIX_CACHE_SALT", "changed-daemon-input")
+        .args(build)
+        .output()
+        .unwrap();
+    assert!(changed.status.success());
+    assert_ne!(cli(d, &status, true), pid);
+    cli(d, &["daemon", "stop"], true);
+    assert_eq!(cli(d, &status, true).trim(), "stopped");
+}
+
+#[test]
+fn native_cargo_root_is_mutable_and_dependencies_stay_snapshotted() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::create_dir(d.join("src")).unwrap();
+    fs::write(
+        d.join("Cargo.toml"),
+        "[package]\nname='hello'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    let src = d.join("src/main.rs");
+    fs::write(&src, r#"fn main(){println!("one");}"#).unwrap();
+    let native = ["build", "--debug", "--cargo-native", "--daemon", ":hello"];
+    let first = cli(d, &native, true);
+    let path = output_path(&first, "//:hello");
+    assert_eq!(path, d.join("target/debug/hello"));
+    let immutable = cli(d, &["build", "--debug", "--daemon", ":hello"], true);
+    let snapshot = output_path(&immutable, "//:hello");
+    assert_ne!(snapshot, path);
+    fs::write(
+        &src,
+        r#"fn main(){println!("two {}",std::env::args().nth(1).unwrap());}"#,
+    )
+    .unwrap();
+    assert!(
+        cli(
+            d,
+            &[
+                "run",
+                "--debug",
+                "--daemon",
+                "--cargo-native",
+                ":hello",
+                "--",
+                "arg"
+            ],
+            true
+        )
+        .contains("two arg")
+    );
+    assert_eq!(Command::new(snapshot).output().unwrap().stdout, b"one\n");
+    fs::write(&src, "fn main() { invalid }").unwrap();
+    cli(d, &native, false);
+    fs::write(&src, "fn main() {}").unwrap();
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"
+        cargo_binary({name:"tool",bin:"hello"});
+        cargo_binary({name:"hello",bin:"hello",deps:[":tool"]});
+    "#,
+    )
+    .unwrap();
+    let log = cli(d, &native, true);
+    assert!(log.contains("RUN  //:tool"), "{log}");
+    cli(
+        d,
+        &["build", "--debug", "--cargo-native", ":hello", ":tool"],
+        false,
+    );
+    cli(d, &["daemon", "stop"], true);
+}
+
+#[test]
+fn build_traces_capture_cache_failures_and_daemon_requests() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let invoke = |args: &[&str], success: bool| {
+        let result = Command::new(env!("CARGO_BIN_EXE_anvix"))
+            .current_dir(d)
+            .env("ANVIX_TRACE", "1")
+            .env("PRIVATE_ENV", "sensitive-env")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(
+            result.status.success(),
+            success,
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let read = || {
+        let text = invoke(&["trace", "json"], true);
+        assert!(!text.contains("sensitive"));
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()
+    };
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"
+        genrule({name:"hello",tool:"sh",args:["-c","echo sensitive-args > {out}"],out:"hi"});
+    "#,
+    )
+    .unwrap();
+    let log = invoke(&["build", ":hello"], true);
+    let path = output_path(&log, "//:hello");
+    let first = read();
+    assert_eq!(first["anvix"]["targets"][0], "//:hello");
+    assert_eq!(first["anvix"]["success"], true);
+    let id = first["anvix"]["id"].as_str().unwrap();
+    let events = first["traceEvents"].as_array().unwrap();
+    assert!(
+        events
+            .iter()
+            .all(|e| e["ph"] == "X" && e["dur"].is_u64() && e["ts"].is_u64() && e["tid"].is_u64())
+    );
+    let cached = |r: &serde_json::Value, status: &str| {
+        r["traceEvents"].as_array().unwrap().iter().any(|e| {
+            e["cat"] == "cache" && e["name"] == "//:hello" && e["args"]["outcome"] == status
+        })
+    };
+    assert!(cached(&first, "run"));
+    invoke(&["build", ":hello"], true);
+    assert!(cached(&read(), "hit"));
+    fs::remove_file(path).unwrap();
+    invoke(&["build", "--daemon", ":hello"], true);
+    let restored = read();
+    assert!(cached(&restored, "restore"));
+    assert_eq!(restored["anvix"]["daemon"], true);
+    fs::write(d.join("BUILD.ts"), "const x:number='bad';").unwrap();
+    invoke(&["build", "--daemon", ":hello"], false);
+    let failure = read();
+    assert_eq!(failure["anvix"]["success"], false);
+    assert!(
+        !failure["traceEvents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["cat"] == "target")
+    );
+    invoke(&["daemon", "stop"], true);
+    assert_eq!(invoke(&["trace", "list"], true).lines().count(), 4);
+    assert!(invoke(&["trace", "show", id], true).contains("BLAKE3"));
+    assert!(invoke(&["trace", "diff"], true).contains("graph analysis"));
+    invoke(&["trace", "json", "../bad"], false);
+}
+
+#[test]
+fn trace_storage_is_optional_bounded_and_best_effort() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(
+        d.join("BUILD.ts"),
+        "genrule({name:'ok',tool:'touch',args:['{out}'],out:'done'});",
+    )
+    .unwrap();
+    let build = |enabled: &str| {
+        let result = Command::new(env!("CARGO_BIN_EXE_anvix"))
+            .current_dir(d)
+            .env("ANVIX_TRACE", enabled)
+            .arg("build")
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        String::from_utf8(result.stderr).unwrap()
+    };
+    let dir = d.join(".anvix/traces");
+    build("0");
+    assert!(!dir.exists());
+    fs::write(&dir, "user data").unwrap();
+    assert!(build("1").contains("could not save Anvix trace"));
+    assert_eq!(fs::read_to_string(&dir).unwrap(), "user data");
+    fs::remove_file(&dir).unwrap();
+    fs::create_dir(&dir).unwrap();
+    for i in 0..100 {
+        fs::write(dir.join(format!("build-{i:020}-123.json")), "{}").unwrap();
+    }
+    fs::write(dir.join("notes.json"), "notes").unwrap();
+    build("1");
+    assert!(!dir.join("build-00000000000000000000-123.json").exists());
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 101);
 }

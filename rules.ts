@@ -1,5 +1,6 @@
 // Evaluated as a global script before BUILD.ts. Only these two primitives
 // cross the QuickJS boundary. Rules describe work and cannot execute tools.
+declare const __host: {readonly os: string; readonly arch: string};
 declare function __emit(value: object): void;
 declare function __glob(include: readonly string[], exclude: readonly string[]): string[];
 
@@ -14,6 +15,7 @@ interface Target {
   deps?: readonly Dependency[];
 }
 interface CcTarget extends Target {
+  clang?: boolean;
   srcs: readonly string[];
   hdrs?: readonly string[];
   includes?: readonly string[];
@@ -51,6 +53,7 @@ function uv_test(options: Target & UvEnvironment & {args?: readonly string[]}): 
 }
 
 interface CargoOptions {
+  env?: Readonly<Record<string,string>>;
   manifest?: string;
   package?: string;
   locked?: boolean;
@@ -104,7 +107,7 @@ function command(kind: string, options: Omit<Action, "out"> & {out?: string | Ou
   };
   return emitTarget(kind, lowered);
 }
-function genrule(options: Action) { return command("genrule", options); }
+function genrule(options: Action & {publish?: readonly string[]}) { return command("genrule", options); }
 function command_test(options: Omit<Action, "out"> & {manual?: boolean}) { return command("command_test", options); }
 
 interface RuleContext {
@@ -132,4 +135,81 @@ function rule<Options extends {name:string}, Info extends object>(definition: {
     if (!primary) throw Error(`rule ${options.name} must declare its primary action`);
     return {...info, label: `:${options.name}` as Label};
   };
+}
+
+// Native tools own their incremental state. A declared output is snapshotted
+// with its siblings, so a .NET assembly retains its runtime configuration.
+type ToolCommand = Omit<Action, "out">;
+function tool_build(options: ToolCommand & {out: string; executable?: boolean; launcher?: readonly [string, ...string[]]}): Artifact;
+function tool_build(options: ToolCommand): void;
+function tool_build(options: ToolCommand & {out?: string; executable?: boolean; launcher?: readonly [string, ...string[]]}): Artifact | void {
+  const result = command("tool_build", options);
+  if (options.out !== undefined) return result;
+}
+function command_run(options: ToolCommand): void { command("command_run", options); }
+
+interface NativeOptions extends Target { flags?: readonly string[] }
+function go_binary({pkg = ".", flags = [], ...target}: NativeOptions & {pkg?: string}) {
+  return tool_build({...target, tool: "go", args: ["build", ...flags, "-o", "{out}", pkg],
+    out: target.name, executable: true});
+}
+function go_test({pkg = "./...", flags = [], ...target}: NativeOptions & {pkg?: string}): void {
+  command_test({...target, tool: "go", args: ["test", ...flags, pkg]});
+}
+function zig_binary({entry, flags = [], ...target}: NativeOptions & {entry: string}) {
+  return tool_build({...target, tool: "zig", args: ["build-exe", entry, ...flags, "-femit-bin={out}"],
+    out: target.name, executable: true});
+}
+function zig_test({entry, flags = [], ...target}: NativeOptions & {entry: string}): void {
+  command_test({...target, tool: "zig", args: ["test", entry, ...flags]});
+}
+function dart_binary({entry, flags = [], ...target}: NativeOptions & {entry: string}) {
+  return tool_build({...target, tool: "dart", args: ["compile", "exe", entry, ...flags, "-o", "{out}"],
+    out: target.name, executable: true});
+}
+function dart_test({flags = [], ...target}: NativeOptions): void {
+  command_test({...target, tool: "dart", args: ["test", ...flags]});
+}
+function java_binary({mainClass, flags = [], ...target}: NativeOptions & {mainClass:string; srcs:readonly string[]}) {
+  return tool_build({...target, tool: "javac", args: ["-d", "{dir}", ...flags, ...target.srcs],
+    out: mainClass.replaceAll(".", "/") + ".class", executable: true, launcher: ["java", "-cp", "{dir}", mainClass]});
+}
+interface DotnetOptions extends NativeOptions { project:string }
+function dotnet_binary({project, assembly, flags = [], ...target}: DotnetOptions & {assembly?:string}) {
+  const dll = assembly ?? project.split("/").pop()?.replace(/\.(cs|fs|vb)proj$/, "");
+  if (!dll) throw Error("dotnet_binary needs an assembly name");
+  return tool_build({...target, tool: "dotnet",
+    args: ["build", project, "-c", "{configuration}", "-o", "{dir}", ...flags],
+    out: dll + ".dll", executable: true, launcher: ["dotnet", "{out}"]});
+}
+function dotnet_test({project, flags = [], ...target}: DotnetOptions): void {
+  command_test({...target, tool: "dotnet", args: ["test", project, "-c", "{configuration}", ...flags]});
+}
+
+type ScriptRuntime = "python3" | "node" | "bun" | "deno" | "dart" | "perl" | "tclsh" | "bash" | "java";
+interface ScriptOptions extends Target {
+  runtime: ScriptRuntime;
+  entry: string;
+  args?: readonly (string | Artifact)[];
+  flags?: readonly string[];
+}
+function scriptCommand({runtime, entry, args = [], flags = [], ...target}: ScriptOptions) {
+  const prefix = runtime === "deno" || runtime === "dart" ? ["run"] : [];
+  return {...target, tool: runtime, args: [...prefix, ...flags, entry, ...args]};
+}
+function script_run(options: ScriptOptions): void { command_run(scriptCommand(options)); }
+function script_test(options: ScriptOptions): void { command_test(scriptCommand(options)); }
+
+type PackageManager = "npm" | "pnpm" | "bun" | "deno";
+function package_script({manager, script, mode, ...target}: Target & {
+  manager: PackageManager; script:string; mode:"build"|"run"|"test";
+}): void {
+  const options = {...target, tool: manager, args: [manager === "deno" ? "task" : "run", script]};
+  if (mode === "test") command_test(options);
+  else if (mode === "run") command_run({...options, args: [...options.args, ...(manager === "npm" ? ["--"] : [])]});
+  else tool_build(options);
+}
+function proto_descriptor({flags = [], ...target}: NativeOptions & {srcs: readonly string[]}) {
+  return tool_build({...target, tool: "protoc",
+    args: ["--include_imports", "--descriptor_set_out={out}", ...flags, ...target.srcs], out: target.name + ".pb"});
 }

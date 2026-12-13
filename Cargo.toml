@@ -11,7 +11,7 @@ cargo_metadata = "0.23.1"
 toml = {version="1",default-features=false,features=["parse","serde","std"]}
 blake3 = "1.8"
 rusqlite = "0.40"
-rustix = { version = "1.1", features = ["fs"] }
+rustix = { version = "1.1", features = ["fs","net","process","stdio","event"] }
 notify = "8.2"
 glob = "0.3"
 rayon = "1.11"
