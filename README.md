@@ -74,7 +74,7 @@ cc_test({ name: "unit", srcs: ["test.cpp"], deps: [math] });
 `run` 应打印 `Hello from Anvix`。在 `watch` 运行时修改 examples/graph/lib/message.txt 可观察生成、编译、归档和重新链接。用 Ctrl-C 退出。
 
 - `check` 默认递归检查工作区。`query` 列出所选目标及传递依赖，`plan` 输出 JSON 图。这三个命令不执行项目构建动作。重复目标、未知引用和依赖环会报错。
-- `cargo_binary` 默认以目标名作为 bin 名，可指定 `manifest`、`bin` 和 `locked`。依赖产物通过 ANVIX_DEP_0、ANVIX_DEP_1 等环境变量传给 Cargo。
+- 用 `cargo_workspace` 导入工作区，或用 `cargo_binary`、`cargo_library`、`cargo_test` 单独声明目标。详见[接入 Cargo 项目](#接入-cargo-项目)。
 - `genrule` 在包目录运行工具，每个 `args` 元素是独立参数。可使用 `{src:0}`、`{dep:0}`、`{out}`、`{dir}`、`{profile}` 引用输入、依赖产物、输出文件、动作目录及 Cargo 配置名。示例见 [lib/BUILD.ts](examples/graph/lib/BUILD.ts)。
 - `command_test` 支持将产物用作工具或参数，在依赖成功后执行，退出码非零时失败。设置 `manual: true` 后仅在显式选择时执行。
 - 使用 [规则 SDK](rules.ts) 的 `rule<Options, Info>` 定义自定义规则。每次 `ctx.actions.run` 生成一个有独立缓存的目标。默认使用调用方的目标名，中间动作须指定不同名称。返回的 Provider 可以携带类型化元数据和 Artifact，作为其他规则的依赖。跨包仍用标签引用主产物。见 [发行包规则](rules/distribution.ts)。
@@ -94,7 +94,7 @@ cc_test({ name: "unit", srcs: ["test.cpp"], deps: [math] });
 env -i PATH=/missing "$PWD/target/anvix-linux-x86_64/anvix" check examples/graph
 ```
 
-把整个目录复制到架构和系统库兼容的 Linux 主机，保留执行权限。运行包包含 CLI、QuickJS、DICE、原生 tsrs 和标准库声明。直接运行其中的 `anvix` 即可离线执行 check、plan 和 query，无需 Rust、Node 或 npm。设置 `TSRS` 会覆盖随包提供的编译器。该目录不含项目编译器、SDK 和第三方依赖，实际构建仍需准备对应工具。当前构建在 x86_64 Linux 上依赖 glibc 和 libgcc_s。
+把整个目录复制到架构和系统库兼容的 Linux 主机，保留执行权限。运行包包含 CLI、QuickJS、DICE、原生 tsrs 和标准库声明。纯 C/C++ 项目可直接运行其中的 `anvix` 离线执行 check、plan 和 query，无需 Rust、Node 或 npm。含 Cargo 规则的项目还需 Cargo 读取元数据。设置 `TSRS` 会覆盖随包提供的编译器。该目录不含项目编译器、SDK 和第三方依赖，实际构建仍需准备对应工具。当前构建在 x86_64 Linux 上依赖 glibc 和 libgcc_s。
 
 ## 工具版本与缓存
 
@@ -105,7 +105,64 @@ env -i PATH=/missing "$PWD/target/anvix-linux-x86_64/anvix" check examples/graph
 - `.anvix/cache/blake3-v1` 保存动作清单与可执行产物。该目录与旧 SHA-256 缓存分开，升级后首次构建会重新生成产物。`.anvix/cas/blake3` 按内容去重存储文件，优先使用写时复制，不支持时回退到普通复制。缺失的产物从 CAS 校验恢复并保留权限。已改动的产物、异常清单或无法恢复的文件会触发动作重跑。当前不自动回收历史缓存。
 - 请声明所有文件输入并保证生成过程确定。仅用于可信工程，工具能运行任意命令。当前没有操作系统沙箱、远程执行或远程缓存。
 
+## 接入 uv 项目
+
+PATH 中需要支持 `uv workspace list --paths` 的 uv（已验证 0.11.26）。只有 pyproject.toml、没有 Anvix 脚本和 Cargo.toml 的项目可直接使用以下命令。若同一目录同时有 Cargo.toml 和 pyproject.toml，默认使用 Cargo，可在 BUILD.ts 中同时调用 `cargo_workspace()` 和 `uv_workspace()`，重名时改用单独命名的规则。
+
+```sh
+anvix query
+anvix plan
+anvix build
+anvix run -- hello
+anvix test
+```
+
+- query、plan 和 check 通过 `uv workspace list --paths --offline` 发现成员，从 pyproject.toml 读取项目名、Python 版本要求、直接依赖和入口。plan 的 uvPackages 按成员路径索引。分析不会生成 uv.lock 或创建虚拟环境。
+- build 对可打包项目执行 `uv build --wheel`，将 `:包名.wheel` 的产物存入内容缓存。普通应用的 `:包名.sync` 执行 `uv sync --inexact`，保留额外安装的包。同步和运行时由 uv 管理 Python、锁文件和虚拟环境。
+- run 使用打包项目的 `[project.scripts]` 入口，标签为 `:脚本名`，重名时加包名前缀。没有可安装入口时识别 main.py，标签为 `:包名.run`。多个入口时请指定标签。
+- test 在成员根目录和 tests/ 下查找 test*.py，生成 `:包名.test`。当项目依赖或 dev 组直接声明 pytest 时还会查找 *_test.py，并使用 pytest，否则使用 unittest。其他测试布局或依赖组可显式声明 uv_test。
+
+`anvix init` 可生成调用 `uv_workspace();` 的 BUILD.ts。也可以用以下规则自定义目标。project 是相对于 BUILD.ts 的目录，package 用于指定成员。locked、groups、extras 传给 uv run 和 uv sync。wheel 构建使用 uv 的独立构建环境。
+
+```ts
+uv_sync({name: "env", project: "python", locked: true});
+uv_run({name: "serve", project: "python", args: ["python", "main.py"]});
+uv_test({name: "unit", project: "python", groups: ["test"], args: ["pytest", "-q"]});
+const wheel = uv_wheel({name: "dist", project: "packages/lib"});
+```
+
+uv_wheel 返回可供其他目标依赖的 Artifact。uv_run、uv_test 和 uv_sync 可通过 deps 接收 Rust、C++ 等目标的产物，在子进程中按 ANVIX_DEP_0、ANVIX_DEP_1 等环境变量读取。
+
 ## 接入 Cargo 项目
+
+没有 BUILD.ts 或 build.ts 时，Anvix 直接读取 Cargo.toml 所属的工作区，无需 init 或 TypeScript 编译器。假设工作区包含二进制 `server` 和库包 `core-utils`，可在工作区根目录执行以下命令。
+
+```sh
+anvix query
+anvix plan :server
+anvix build :core-utils.lib --debug
+anvix run :server -- --help
+anvix test                  # 默认成员
+anvix test :all             # 所有成员
+```
+
+二进制使用 `:bin名`，重名时使用 `:包名.bin名`。每个包有 `:包名.test`，包含库时还有 `:包名.lib`。在工作区根目录省略目标时，build 和 test 遵循 default-members，run 结合 default-run 选择唯一程序。可以用 query 查找具体标签。默认使用 release，传入 `--debug` 选择 dev。
+
+分析阶段调用 `cargo metadata --format-version 1 --no-deps`。plan 的 `cargoPackages` 按 Cargo package ID 索引，包含 manifest、targets、features 和成员间声明的路径依赖 localDependencies，保留依赖别名、用途、可选标记和平台条件。它不含完整的第三方解析图。check 校验构建声明和元数据，检查 Rust 源码仍用 `cargo check`。Cargo 负责解析依赖和增量编译，Anvix 从 Cargo JSON 消息按包和目标提取产物并保存快照。
+
+需要严格类型检查的自定义流程时，工作区可在 BUILD.ts 里写 `cargo_workspace({locked: true});`。也可以只声明所需的目标，例如下面的配置假设 server 包定义了 tls feature 和名为 api 的集成测试。
+
+```ts
+cargo_library({name: "core", package: "core-utils"});
+cargo_binary({name: "serve", package: "server", bin: "server", features: ["tls"]});
+cargo_test({name: "api-test", package: "server", test: "api", locked: true});
+```
+
+这些规则还支持 manifest、profile、target、allFeatures 和 noDefaultFeatures。显式 profile 优先于命令行的 debug/release 选择。Cargo.toml 已声明的 Rust 依赖无需重复写入 deps。Anvix 通过 ANVIX_DEP_0、ANVIX_DEP_1 等环境变量传递额外依赖产物，构建二进制或库时还会将 .a、.so、.o 作为链接参数传给 cargo rustc。
+
+### 初始化脚本
+
+工作区根目录、多二进制包或纯库运行 init 时生成 BUILD.ts、rules.ts 和 tsconfig.json。单包单二进制项目保留原有 build.ts 入口，适用于需要资源生成的项目。
 
 ```sh
 cargo new hello

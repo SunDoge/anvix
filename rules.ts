@@ -29,11 +29,38 @@ interface Action extends Target {
   out: string | OutputFile;
   env?: Readonly<Record<string, string>>;
 }
-interface CargoBinary extends Target {
-  bin?: string;
-  manifest?: string;
-  locked?: boolean;
+interface UvProject {
+  project?: string;
+  package?: string;
 }
+interface UvEnvironment extends UvProject {
+  locked?: boolean;
+  extras?: readonly string[];
+  groups?: readonly string[];
+}
+function uv_workspace(options: Omit<UvEnvironment, "package"> = {}): void {
+  emitTarget("uv_workspace", {...options, name: "__uv"});
+}
+function uv_wheel(options: Target & UvProject) { return emitTarget("uv_wheel", options); }
+function uv_sync(options: Target & UvEnvironment): void { emitTarget("uv_sync", options); }
+function uv_run(options: Target & UvEnvironment & {args: readonly [string, ...string[]]}): void {
+  emitTarget("uv_run", options);
+}
+function uv_test(options: Target & UvEnvironment & {args?: readonly string[]}): void {
+  emitTarget("uv_test", options);
+}
+
+interface CargoOptions {
+  manifest?: string;
+  package?: string;
+  locked?: boolean;
+  features?: readonly string[];
+  allFeatures?: boolean;
+  noDefaultFeatures?: boolean;
+  profile?: string;
+  target?: string;
+}
+interface CargoBinary extends Target, CargoOptions { bin?: string }
 
 function glob(include: readonly string[], exclude: readonly string[] = []): string[] {
   return __glob(include, exclude);
@@ -49,6 +76,11 @@ function cc_binary(options: CcTarget) { return emitTarget("cc_binary", options);
 function cc_library(options: CcTarget) { return emitTarget("cc_library", options); }
 function cc_shared(options: CcTarget) { return emitTarget("cc_shared", options); }
 function cc_test(options: CcTarget) { return emitTarget("cc_test", options); }
+function cargo_workspace(options: Omit<CargoOptions, "package"> = {}): void {
+  emitTarget("cargo_workspace", {...options, name: "__cargo"});
+}
+function cargo_library(options: Target & CargoOptions) { return emitTarget("cargo_library", options); }
+function cargo_test(options: Target & CargoOptions & {test?: string}): void { emitTarget("cargo_test", options); }
 function cargo_binary(options: CargoBinary) { return emitTarget("cargo_binary", options); }
 
 function command(kind: string, options: Omit<Action, "out"> & {out?: string | OutputFile}) {

@@ -47,12 +47,15 @@ pub enum Kind {
         #[serde(default)]
         env: BTreeMap<String, String>,
     },
-    CargoBinary {
-        manifest: Option<String>,
-        bin: Option<String>,
-        #[serde(default)]
-        locked: bool,
-    },
+    UvWorkspace(uv::Options),
+    UvRun(uv::Options),
+    UvTest(uv::Options),
+    UvWheel(uv::Options),
+    UvSync(uv::Options),
+    CargoBinary(cargo::Options),
+    CargoLibrary(cargo::Options),
+    CargoTest(cargo::Options),
+    CargoWorkspace(cargo::Options),
     CcBinary(Cc),
     CcTest(Cc),
     CcLibrary(Cc),
@@ -60,8 +63,20 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub fn cargo(&self) -> Option<&cargo::Options> {
+        match self {
+            Self::CargoBinary(o)
+            | Self::CargoLibrary(o)
+            | Self::CargoTest(o)
+            | Self::CargoWorkspace(o) => Some(o),
+            _ => None,
+        }
+    }
     pub fn is_test(&self) -> bool {
-        matches!(self, Self::CcTest(_) | Self::CommandTest { .. })
+        matches!(
+            self,
+            Self::CcTest(_) | Self::UvTest(_) | Self::CargoTest(_) | Self::CommandTest { .. }
+        )
     }
     pub fn cc(&self) -> Option<&Cc> {
         match self {
@@ -100,6 +115,10 @@ pub fn package(label: &str) -> &str {
 pub struct Graph {
     #[serde(skip)]
     pub compiler: String,
+    #[serde(rename = "cargoPackages", skip_serializing_if = "BTreeMap::is_empty")]
+    pub cargo_packages: BTreeMap<String, cargo::PackageInfo>,
+    #[serde(rename = "uvPackages", skip_serializing_if = "BTreeMap::is_empty")]
+    pub uv_packages: BTreeMap<PathBuf, uv::Member>,
     pub roots: Vec<String>,
     pub nodes: BTreeMap<String, Rule>,
 }
@@ -118,8 +137,17 @@ impl Loader<'_> {
         if !self.packages.insert(pkg.to_owned()) {
             return Ok(());
         }
-        let rules = frontend::load(Path::new(pkg), self.ts, &self.compiler)
-            .with_context(|| format!("loading //{pkg}:BUILD.ts"))?;
+        let dir = Path::new(pkg);
+        let rules = if cargo::implicit(dir) {
+            vec![cargo::discover()]
+        } else if uv::implicit(dir) {
+            vec![uv::discover()]
+        } else {
+            frontend::load(dir, self.ts, &self.compiler)
+                .with_context(|| format!("loading //{pkg}:BUILD.ts"))?
+        };
+        let rules = cargo::expand(dir, rules, &mut self.graph.cargo_packages)?;
+        let rules = uv::expand(dir, rules, &mut self.graph.uv_packages)?;
         for mut rule in rules {
             ensure!(rule.name != "all", "target name 'all' is reserved");
             let name = label(pkg, &format!(":{}", rule.name))?;
@@ -149,17 +177,8 @@ impl Loader<'_> {
                     "{name} needs sources"
                 );
             }
-            match &rule.kind {
-                Kind::Genrule { out, .. } => safe(out)?,
-                Kind::CargoBinary { manifest, bin, .. } => {
-                    if let Some(m) = manifest {
-                        safe(m)?;
-                    }
-                    if let Some(b) = bin {
-                        ensure!(valid(b), "invalid Cargo binary {b}");
-                    }
-                }
-                _ => (),
+            if let Kind::Genrule { out, .. } = &rule.kind {
+                safe(out)?;
             }
             ensure!(
                 self.declarations.insert(name.clone(), rule).is_none(),
@@ -188,8 +207,15 @@ impl Loader<'_> {
         for dep in &rule.deps {
             self.visit(dep)?;
             ensure!(
-                !matches!(self.graph.nodes[dep].kind, Kind::CommandTest { .. }),
-                "test command {dep} does not produce a dependency artifact"
+                !matches!(
+                    self.graph.nodes[dep].kind,
+                    Kind::CommandTest { .. }
+                        | Kind::CargoTest(_)
+                        | Kind::UvTest(_)
+                        | Kind::UvRun(_)
+                        | Kind::UvSync(_)
+                ),
+                "command {dep} does not produce a dependency artifact"
             );
         }
         self.stack.pop();
@@ -226,15 +252,27 @@ impl Graph {
         let tests = op == "test";
         let mut loader = Loader {
             ts,
-            compiler: toolchain::fingerprint(ts)?,
+            compiler: if ts.as_os_str().is_empty() {
+                String::new()
+            } else {
+                toolchain::fingerprint(ts)?
+            },
             packages: Default::default(),
             declarations: Default::default(),
             graph: Self::default(),
             stack: vec![],
         };
+        let defaults = requests.is_empty() && matches!(op, "run" | "build" | "watch" | "test");
         let mut expanded = vec![];
+        if requests.is_empty() {
+            expanded.push("//:all".into());
+        }
         for request in requests {
-            if request == "//..." {
+            if request == "//..."
+                && (cargo::implicit(Path::new(".")) || uv::implicit(Path::new(".")))
+            {
+                expanded.push("//:all".into());
+            } else if request == "//..." {
                 collect_packages(Path::new("."), &mut expanded)?;
                 expanded.sort();
             } else {
@@ -250,14 +288,30 @@ impl Graph {
                 label(pkg, ":all")?;
                 loader.load(pkg)?;
                 for (name, rule) in &loader.declarations {
+                    if defaults && rule.kind.cargo().is_some_and(|o| o.non_default) {
+                        continue;
+                    }
+                    if matches!(op, "run" | "build" | "watch")
+                        && rule.kind.cargo().is_some_and(|o| o.gated)
+                    {
+                        continue;
+                    }
                     let selected = match op {
+                        "run" if defaults => {
+                            matches!(&rule.kind,Kind::CargoBinary(o) if !o.skip_run)
+                                || matches!(rule.kind, Kind::CcBinary(_) | Kind::UvRun(_))
+                        }
                         "test" => {
                             rule.kind.is_test()
                                 && !matches!(rule.kind, Kind::CommandTest { manual: true, .. })
                         }
-                        "build" | "watch" | "compdb" => {
-                            !matches!(rule.kind, Kind::CommandTest { .. })
-                        }
+                        "build" | "watch" | "compdb" => !matches!(
+                            rule.kind,
+                            Kind::CommandTest { .. }
+                                | Kind::CargoTest(_)
+                                | Kind::UvTest(_)
+                                | Kind::UvRun(_)
+                        ),
                         _ => true,
                     };
                     if package(name) == pkg && selected {
@@ -273,6 +327,19 @@ impl Graph {
         ensure!(!loader.graph.roots.is_empty(), "no matching targets");
         for name in loader.graph.roots.clone() {
             loader.visit(&name)?;
+            if matches!(op, "build" | "watch") {
+                ensure!(
+                    !matches!(loader.graph.nodes[&name].kind, Kind::UvRun(_)),
+                    "use run for {name}"
+                );
+                ensure!(
+                    !matches!(
+                        loader.graph.nodes[&name].kind,
+                        Kind::CommandTest { .. } | Kind::CargoTest(_) | Kind::UvTest(_)
+                    ),
+                    "use test for {name}"
+                );
+            }
             ensure!(
                 !tests || loader.graph.nodes[&name].kind.is_test(),
                 "{name} is not a test"

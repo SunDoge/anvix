@@ -7,6 +7,8 @@ rquickjs={version="=0.11.0",features=["loader"]}
 serde={version="1",features=["derive"]}
 serde_json="1"
 anyhow="1"
+cargo_metadata = "0.23.1"
+toml = {version="1",default-features=false,features=["parse","serde","std"]}
 blake3 = "1.8"
 rusqlite = "0.40"
 rustix = { version = "1.1", features = ["fs"] }

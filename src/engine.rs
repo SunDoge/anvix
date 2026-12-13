@@ -25,11 +25,12 @@ impl Product {
             env: BTreeMap::new(),
         }
     }
-    pub fn test(&self, name: &str) -> Result<()> {
+    pub fn invoke(&self, name: &str, args: impl IntoIterator<Item = String>) -> Result<()> {
         run(Command::new(&self.path)
             .current_dir(Path::new(".").join(package(name)))
             .envs(&self.env)
-            .args(&self.args))
+            .args(&self.args)
+            .args(args))
     }
 }
 
@@ -57,7 +58,8 @@ impl Input {
         }
         let tool = match &rule.kind {
             Kind::Genrule { tool, .. } | Kind::CommandTest { tool, .. } => tool.as_str(),
-            Kind::CargoBinary { .. } => "cargo",
+            Kind::UvRun(_) | Kind::UvTest(_) | Kind::UvWheel(_) | Kind::UvSync(_) => "uv",
+            Kind::CargoBinary(_) | Kind::CargoLibrary(_) | Kind::CargoTest(_) => "cargo",
             _ => "g++",
         };
         let (exe, tool_hash) = if let Some(idx) = tool_index(tool) {
@@ -149,40 +151,53 @@ impl Input {
                         .args(expand(args, Some((&dir, &dest)))?))
                 })?
             }
-            Kind::CargoBinary {
-                bin,
-                manifest,
-                locked,
-            } => {
-                let bin = bin.as_ref().unwrap_or(&self.rule.name);
+            Kind::UvRun(opts) | Kind::UvTest(opts) | Kind::UvSync(opts) | Kind::UvWheel(opts) => {
+                let env: BTreeMap<_, _> = deps
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| (format!("ANVIX_DEP_{i}"), p.display().to_string()))
+                    .collect();
                 let mut cmd = Command::new(&self.exe);
-                cmd.current_dir(&pkg).args([
-                    "build",
-                    "--bin",
-                    bin,
-                    "--message-format=json-render-diagnostics",
-                ]);
-                if *locked {
-                    cmd.arg("--locked");
+                cmd.envs(&env);
+                match self.rule.kind {
+                    Kind::UvWheel(_) => uv::wheel(name, cmd, opts)?,
+                    Kind::UvSync(_) => uv::sync(cmd, opts)?,
+                    _ => {
+                        return Ok(Product {
+                            path: self.exe.clone(),
+                            args: opts.command("run"),
+                            env,
+                        });
+                    }
                 }
-                if self.release {
-                    cmd.arg("--release");
-                }
-                if let Some(m) = manifest {
-                    cmd.arg("--manifest-path").arg(m);
-                }
+            }
+            Kind::CargoTest(opts) => {
+                return Ok(Product {
+                    path: self.exe.clone(),
+                    args: opts.args("test", self.release),
+                    env: deps
+                        .iter()
+                        .enumerate()
+                        .map(|(i, p)| (format!("ANVIX_DEP_{i}"), p.display().to_string()))
+                        .collect(),
+                });
+            }
+            Kind::CargoBinary(opts) | Kind::CargoLibrary(opts) => {
+                let mut cmd = Command::new(&self.exe);
+                cmd.current_dir(&pkg);
                 for (i, dep) in deps.iter().enumerate() {
                     cmd.env(format!("ANVIX_DEP_{i}"), dep);
                 }
-                // Cargo owns crate/build.rs/proc-macro freshness. Never skip it
-                // based solely on srcs. Snapshot its reported executable so later
-                // Cargo invocations cannot overwrite a downstream action input.
-                let binary = cargo_artifact(&mut cmd, bin)?;
-                let id = key(("cargo-v1", name, bin, self.release, hash(&binary)?))?;
-                action(name, &id, bin, |dir| {
-                    fs::copy(&binary, dir.join(bin))?;
-                    Ok(())
-                })?
+                let links = deps
+                    .iter()
+                    .filter(|p| {
+                        matches!(
+                            p.extension().and_then(|e| e.to_str()),
+                            Some("a" | "so" | "o")
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                cargo::build(name, opts, self.release, cmd, &links)?
             }
             _ => cc::build(name, &self.rule, &self.includes, deps, self.release)?,
         };
@@ -282,7 +297,11 @@ impl Engine {
         let dynamic = graph
             .nodes
             .iter()
-            .filter(|(_, r)| r.kind.cc().is_some() || matches!(r.kind, Kind::CargoBinary { .. }))
+            .filter(|(_, r)| {
+                r.kind.cc().is_some()
+                    || r.kind.cargo().is_some()
+                    || matches!(r.kind, Kind::UvWheel(_) | Kind::UvSync(_))
+            })
             .map(|(n, _)| Build(n.clone()))
             .collect::<Vec<_>>();
         update.changed(dynamic)?;

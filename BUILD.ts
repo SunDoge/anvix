@@ -1,18 +1,7 @@
 import { distribution } from "./rules/distribution.ts";
 
-const cli = cargo_binary({
-  name: "anvix",
-  locked: true,
-  srcs: glob(["src/**/*.rs", "*.ts", "template.json", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml"]),
-});
-
-command_test({
-  name: "tests",
-  deps: [cli],
-  srcs: glob(["tests/**/*.rs"]),
-  tool: "cargo",
-  args: ["test", "--profile", "{profile}", "--locked"],
-});
+const cli = cargo_binary({name: "anvix", locked: true});
+cargo_test({name: "tests", locked: true, deps: [cli]});
 
 command_test({
   name: "graph_example",

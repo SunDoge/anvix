@@ -5,7 +5,15 @@ pub fn ignored(path: &Path) -> bool {
     path.components().any(|part| {
         matches!(
             part.as_os_str().to_str(),
-            Some(".git" | ".anvix" | "target" | "node_modules")
+            Some(
+                ".git"
+                    | ".venv"
+                    | "__pycache__"
+                    | ".pytest_cache"
+                    | ".anvix"
+                    | "target"
+                    | "node_modules"
+            )
         )
     })
 }

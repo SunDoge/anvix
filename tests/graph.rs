@@ -511,3 +511,205 @@ fn empty_init_is_runnable() {
     let out = cli(tmp.path(), &["run"], true);
     assert!(out.contains("Hello from Anvix"), "{out}");
 }
+
+#[test]
+fn cargo_workspace_without_scripts() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(
+        d.join("Cargo.toml"),
+        r#"[workspace]
+members=["app","other","math"]
+default-members=["app"]
+resolver="2"
+"#,
+    )
+    .unwrap();
+    for name in ["app", "other", "math"] {
+        fs::create_dir_all(d.join(name).join("src")).unwrap();
+        let bin = if name == "math" {
+            ""
+        } else {
+            "[[bin]]\nname='tool'\npath='src/main.rs'\n"
+        };
+        let dep = if name == "app" {
+            "[dependencies]\ncalc={package='math', path='../math'}"
+        } else {
+            ""
+        };
+        fs::write(
+            d.join(name).join("Cargo.toml"),
+            format!("[package]\nname='{name}'\nversion='0.1.0'\nedition='2021'\n{bin}{dep}"),
+        )
+        .unwrap();
+    }
+    fs::write(
+        d.join("app/src/main.rs"),
+        r#"fn main(){println!("result={}",calc::value());}"#,
+    )
+    .unwrap();
+    fs::write(
+        d.join("other/src/main.rs"),
+        r#"fn main(){println!("other tool");}"#,
+    )
+    .unwrap();
+    let lib = d.join("math/src/lib.rs");
+    fs::write(&lib, "pub fn value()->u8{7}").unwrap();
+    let plan = Command::new(env!("CARGO_BIN_EXE_anvix"))
+        .current_dir(d)
+        .env("TSRS", "/missing")
+        .arg("plan")
+        .output()
+        .unwrap();
+    assert!(plan.status.success(), "{:?}", plan);
+    let graph: serde_json::Value = serde_json::from_slice(&plan.stdout).unwrap();
+    let nodes = &graph["nodes"];
+    let app = &nodes["//:app.tool"]["packageId"];
+    let edge = &graph["cargoPackages"][app.as_str().unwrap()]["localDependencies"][0];
+    assert_eq!(edge["name"], "calc");
+    assert_eq!(edge["id"], nodes["//:math.lib"]["packageId"]);
+    assert_eq!(nodes["//:other.tool"]["bin"], "tool");
+    assert!(cli(d, &["run", "--debug"], true).contains("result=7"));
+    assert!(cli(d, &["run", "--debug", ":other.tool"], true).contains("other tool"));
+    fs::write(lib, "pub fn value()->u8{42}").unwrap();
+    assert!(cli(d, &["run", "--debug"], true).contains("result=42"));
+    assert!(cli(d, &["build", "--debug", ":math.lib"], true).contains(".rlib"));
+    let tests = cli(d, &["test", "--debug"], true);
+    assert!(tests.contains("PASS //:app.test") && !tests.contains("PASS //:other.test"));
+    cli(d, &["init"], true);
+    assert!(cli(d, &["query"], true).contains("//:math.lib"));
+}
+
+#[test]
+fn cargo_rules_select_features_tests_and_native_dependencies() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::create_dir(d.join("src")).unwrap();
+    fs::create_dir(d.join("tests")).unwrap();
+    fs::write(
+        d.join("Cargo.toml"),
+        "[package]\nname='demo'\nversion='0.1.0'\nedition='2021'\n[features]\nextra=[]\n",
+    )
+    .unwrap();
+    fs::write(
+        d.join("src/main.rs"),
+        r#"
+    #[cfg(feature="extra")] extern "C" {fn answer()->i32;}
+    fn main(){ #[cfg(feature="extra")] println!("ffi={}",unsafe{answer()}); }
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        d.join("native.cpp"),
+        r#"extern "C" int answer(){return 42;}"#,
+    )
+    .unwrap();
+    fs::write(d.join("tests/example.rs"), "#[test] fn works(){}").unwrap();
+    let script = d.join("BUILD.ts");
+    fs::write(
+        &script,
+        r#"
+    const native=cc_library({name:"native",srcs:["native.cpp"]});
+    cargo_binary({name:"tool",package:"demo",features:["extra"],profile:"dev",deps:[native]});
+    cargo_test({name:"suite",test:"example"});
+    "#,
+    )
+    .unwrap();
+    assert!(cli(d, &["run", ":tool"], true).contains("ffi=42"));
+    assert!(cli(d, &["test", ":suite", "--debug"], true).contains("test works ... ok"));
+    fs::write(&script, r#"cargo_binary({name:"bad",bin:"missing"});"#).unwrap();
+    assert!(cli(d, &["check"], false).contains("unknown binary"));
+    fs::write(script, r#"cargo_binary({name:"bad",features:[42]});"#).unwrap();
+    cli(d, &["check"], false);
+}
+
+#[test]
+fn uv_workspace_offline() {
+    if Command::new("uv").arg("--version").output().is_err() {
+        eprintln!("skipping uv integration: uv not installed");
+        return;
+    }
+    let temp = tempdir().unwrap();
+    let d = temp.path();
+    let invoke = |args: &[&str], ok: bool| {
+        let out = Command::new(env!("CARGO_BIN_EXE_anvix"))
+            .current_dir(d)
+            .env("UV_OFFLINE", "1")
+            .env("UV_PYTHON_DOWNLOADS", "never")
+            .args(args)
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.status.success(), ok, "{args:?}\n{text}");
+        text
+    };
+    fs::create_dir_all(d.join("app/tests")).unwrap();
+    fs::create_dir_all(d.join("lib/src/libdemo")).unwrap();
+    fs::write(
+        d.join("pyproject.toml"),
+        "[tool.uv.workspace]\nmembers=['app','lib']\n",
+    )
+    .unwrap();
+    fs::write(d.join("app/pyproject.toml"),"[project]\nname='app'\nversion='0.1.0'\nrequires-python='>=3.10'\n[dependency-groups]\ndev=[]\n").unwrap();
+    fs::write(
+        d.join("app/main.py"),
+        "import sys\nprint('got:',sys.argv[1])\n",
+    )
+    .unwrap();
+    fs::write(d.join("app/tests/test_app.py"),"import unittest\nclass Suite(unittest.TestCase):\n def test_it(self): self.assertTrue(True)\n").unwrap();
+    let version = Command::new("uv").arg("--version").output().unwrap();
+    let version = std::str::from_utf8(&version.stdout)
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap();
+    fs::write(
+        d.join("lib/pyproject.toml"),
+        format!(
+            r#"[project]
+name="libdemo"
+version="0.1.0"
+requires-python=">=3.10"
+[project.scripts]
+greet="libdemo:main"
+[build-system]
+requires=["uv_build=={version}"]
+build-backend="uv_build"
+"#
+        ),
+    )
+    .unwrap();
+    fs::write(
+        d.join("lib/src/libdemo/__init__.py"),
+        "def main(): print('from libdemo')\n",
+    )
+    .unwrap();
+    let labels = invoke(&["query"], true);
+    for name in ["app.test", "app.run", "app.sync", "libdemo.wheel", "greet"] {
+        assert!(labels.contains(name), "{labels}");
+    }
+    assert!(!labels.contains("libdemo.test"));
+    assert!(invoke(&["plan"], true).contains("uvPackages"));
+    assert!(!d.join("uv.lock").exists() && !d.join(".venv").exists());
+    assert!(invoke(&["run", ":app.run", "--", "hello world"], true).contains("got: hello world"));
+    assert!(invoke(&["test"], true).contains("Ran 1 test"));
+    assert!(invoke(&["build"], true).contains(".whl"));
+    assert!(invoke(&["run", ":greet"], true).contains("from libdemo"));
+    invoke(&["init"], true);
+    invoke(&["check"], true);
+    fs::write(d.join("BUILD.ts"),r#"
+    uv_run({name:"go",package:"app",args:["python","main.py"],locked:true,groups:["dev"]});
+    uv_test({name:"fail",package:"app",args:["python","-c","raise SystemExit(1)"]});
+    const wheel=uv_wheel({name:"dist",package:"libdemo"});
+    uv_test({name:"artifact",package:"app",deps:[wheel],args:["python","-c","import os,zipfile; assert zipfile.is_zipfile(os.environ['ANVIX_DEP_0'])"]});
+    "#).unwrap();
+    assert!(invoke(&["run", ":go", "--", "typed"], true).contains("got: typed"));
+    invoke(&["test", ":fail"], false);
+    invoke(&["test", ":artifact"], true);
+    fs::write(d.join("BUILD.ts"), r#"uv_run({name:"bad",args:[false]});"#).unwrap();
+    invoke(&["check"], false);
+}

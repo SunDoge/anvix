@@ -1,9 +1,11 @@
+mod cargo;
 mod cc;
 mod engine;
 mod files;
 mod frontend;
 mod graph;
 mod toolchain;
+mod uv;
 use anyhow::{Context as _, Result, bail, ensure};
 use rquickjs::{
     CatchResultExt, Context, Module, Runtime,
@@ -197,7 +199,20 @@ fn asset(a: &Asset, ts: &Path) -> Result<PathBuf> {
         }
     }
 }
+fn init_graph(script: &str) -> Result<()> {
+    let mut config: serde_json::Value = serde_json::from_str(include_str!("../template.json"))?;
+    config["include"] = serde_json::json!(["BUILD.ts", "rules.ts", "rules/**/*.ts"]);
+    config["compilerOptions"]["noEmit"] = true.into();
+    create_files([
+        ("BUILD.ts", script),
+        ("rules.ts", include_str!("../rules.ts")),
+        ("tsconfig.json", &serde_json::to_string_pretty(&config)?),
+    ])
+}
 fn init() -> Result<()> {
+    if uv::implicit(Path::new(".")) {
+        return init_graph("uv_workspace();\n");
+    }
     if !Path::new("Cargo.toml").exists() {
         let name = env::current_dir()?
             .file_name()
@@ -213,14 +228,7 @@ fn init() -> Result<()> {
 }});
 "#
         );
-        let mut config: serde_json::Value = serde_json::from_str(include_str!("../template.json"))?;
-        config["include"] = serde_json::json!(["BUILD.ts", "rules.ts", "rules/**/*.ts"]);
-        config["compilerOptions"]["noEmit"] = true.into();
-        create_files([
-            ("BUILD.ts", &script),
-            ("rules.ts", include_str!("../rules.ts")),
-            ("tsconfig.json", &serde_json::to_string_pretty(&config)?),
-        ])?;
+        init_graph(&script)?;
         if empty {
             fs::write(
                 "main.cpp",
@@ -229,34 +237,22 @@ fn init() -> Result<()> {
         }
         return Ok(());
     }
-    let manifest = Path::new("Cargo.toml")
-        .canonicalize()
-        .context("init requires an existing Cargo binary package")?;
-    let result = Command::new("cargo")
-        .args(["metadata", "--no-deps", "--format-version", "1"])
-        .output()?;
-    ensure!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let data: serde_json::Value = serde_json::from_slice(&result.stdout)?;
-    let package = data["packages"]
-        .as_array()
-        .context("no packages")?
+    let meta = cargo::metadata(Path::new("Cargo.toml"), false)?;
+    let packages = meta.workspace_packages();
+    let bins = packages
         .iter()
-        .find(|p| p["manifest_path"].as_str() == manifest.to_str())
-        .context("select a package directory, not the workspace root")?;
-    let bins: Vec<_> = package["targets"]
-        .as_array()
-        .context("no targets")?
-        .iter()
-        .filter(|t| t["kind"][0] == "bin")
-        .collect();
-    ensure!(bins.len() == 1, "init requires exactly one binary");
+        .flat_map(|p| &p.targets)
+        .filter(|t| t.is_bin())
+        .collect::<Vec<_>>();
+    if packages.len() != 1
+        || bins.len() != 1
+        || packages[0].manifest_path.as_std_path() != Path::new("Cargo.toml").canonicalize()?
+    {
+        return init_graph("cargo_workspace();\n");
+    }
     let script = format!(
         "build({{\n  bin: {},\n  cpp: [],\n  assets: {{}}\n}});\n",
-        bins[0]["name"]
+        serde_json::to_string(&bins[0].name)?
     );
     let files = [
         ("build.ts", script.as_str()),
@@ -322,7 +318,7 @@ async fn main() -> Result<()> {
             && Path::new(s).is_dir()
             && (op == "clean"
                 || !Path::new("BUILD.ts").is_file()
-                || ["BUILD.ts", "build.ts"]
+                || ["BUILD.ts", "build.ts", "Cargo.toml", "pyproject.toml"]
                     .iter()
                     .any(|f| Path::new(s).join(f).is_file()))
     }) {
@@ -332,13 +328,19 @@ async fn main() -> Result<()> {
         ensure!(args.peek().is_none(), "usage: anvix clean [directory]");
         return clean();
     }
-    let ts = toolchain::compiler()?;
+    let implicit = cargo::implicit(Path::new(".")) || uv::implicit(Path::new("."));
+    let ts = if implicit {
+        PathBuf::new()
+    } else {
+        toolchain::compiler()?
+    };
     fs::create_dir_all(".anvix")?;
     let lock = fs::File::create(".anvix/lock")?;
     lock.lock()?;
     fingerprint::begin(&lock)?;
     let index = fingerprint::Index::open()?;
-    if Path::new("BUILD.ts").is_file()
+    if implicit
+        || Path::new("BUILD.ts").is_file()
         || args
             .peek()
             .is_some_and(|s| s.starts_with("//") || s.starts_with(':'))
@@ -354,8 +356,8 @@ async fn main() -> Result<()> {
                 _ => bail!("expected a target or -- before program arguments: {s}"),
             }
         }
-        if targets.is_empty() {
-            targets.push(if op == "check" { "//..." } else { "//:all" }.into());
+        if targets.is_empty() && op == "check" {
+            targets.push("//...".into());
         }
         args.next_if(|s| s == "--");
         ensure!(
@@ -385,6 +387,11 @@ async fn main() -> Result<()> {
                     !matches!(
                         graph.nodes[&graph.roots[0]].kind,
                         graph::Kind::CommandTest { .. }
+                            | graph::Kind::CargoTest(_)
+                            | graph::Kind::CargoLibrary(_)
+                            | graph::Kind::UvTest(_)
+                            | graph::Kind::UvWheel(_)
+                            | graph::Kind::UvSync(_)
                             | graph::Kind::CcLibrary(_)
                             | graph::Kind::CcShared(_)
                     ),
@@ -399,10 +406,6 @@ async fn main() -> Result<()> {
             .await?;
         if op == "build" {
             for (name, path) in graph.roots.iter().zip(&paths) {
-                ensure!(
-                    !matches!(graph.nodes[name].kind, graph::Kind::CommandTest { .. }),
-                    "use test for {name}"
-                );
                 println!("{name} {}", path.path.display());
             }
         }
@@ -410,11 +413,15 @@ async fn main() -> Result<()> {
         drop(lock);
         if op == "test" {
             for (name, path) in graph.roots.iter().zip(paths) {
-                path.test(name)?;
+                path.invoke(name, std::iter::empty())?;
                 println!("PASS {name}");
             }
         } else if op == "run" {
-            run(Command::new(&paths[0].path).args(args))?;
+            if matches!(graph.nodes[&graph.roots[0]].kind, graph::Kind::UvRun(_)) {
+                paths[0].invoke(&graph.roots[0], args)?;
+            } else {
+                run(Command::new(&paths[0].path).args(args))?;
+            }
         }
         return Ok(());
     }
@@ -461,7 +468,7 @@ async fn main() -> Result<()> {
     for (name, path) in project.assets.keys().zip(assets) {
         cargo.env(name, path);
     }
-    let exe = cargo_artifact(&mut cargo, &project.bin)?;
+    let exe = cargo::artifact(&mut cargo, None, Some(&project.bin))?;
     drop(index);
     drop(lock);
     if op == "run" {
@@ -526,23 +533,6 @@ async fn watch(
         lock.lock()?;
         fingerprint::begin(lock)?;
     }
-}
-
-fn cargo_artifact(cargo: &mut Command, bin: &str) -> Result<PathBuf> {
-    eprintln!(" CARGO  {}", bin);
-    let out = cargo.stderr(std::process::Stdio::inherit()).output()?;
-    ensure!(out.status.success(), "Cargo build failed");
-    let mut exe = None;
-    for line in out.stdout.split(|&b| b == 10).filter(|l| !l.is_empty()) {
-        let x: serde_json::Value = serde_json::from_slice(line)?;
-        if x["target"]["name"] == bin
-            && let Some(p) = x["executable"].as_str()
-        {
-            eprintln!(" {}  {p}", if x["fresh"] == true { "HIT" } else { "BUILT" });
-            exe = Some(p.to_owned());
-        }
-    }
-    Ok(exe.context("Cargo did not report the binary")?.into())
 }
 
 // Leave Cargo's target directory, the running CLI and unrelated user files alone.
