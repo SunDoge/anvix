@@ -1,0 +1,328 @@
+//! Keep parsing, help and shell completion on the same usage-rs declaration.
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+use usage_rs::complete::{Candidate, CompleteCtx};
+use usage_rs::{Args, Cli, Subcommands, completion::Completion};
+
+/// Build, test and run local projects with Anvix
+#[derive(Cli)]
+#[usage(bin="anvix",version=env!("CARGO_PKG_VERSION"),completion,unknown_flags="error",args_override_self=false)]
+pub struct Anvix {
+    #[usage(subcommand)]
+    pub command: Commands,
+}
+
+#[derive(Subcommands)]
+pub enum Commands {
+    /// Create project build files
+    Init(Directory),
+    /// Clear cached actions and file fingerprints
+    Clean(Directory),
+    /// Write a standalone CLI and TypeScript compiler to a new directory
+    Bundle {
+        #[usage(value_hint=usage_rs::ValueHint::DirPath)]
+        directory: PathBuf,
+    },
+    /// Show available toolchains
+    Toolchains {
+        /// Print JSON
+        #[usage(long)]
+        json: bool,
+    },
+    /// Type-check build rules and validate the graph
+    Check(Analysis),
+    /// Print the resolved build graph as JSON
+    Plan(Analysis),
+    /// List available target labels
+    Query(Analysis),
+    /// Build targets and print their artifact paths
+    Build(Build),
+    /// Build and run one target. Forward program arguments after --
+    Run {
+        #[usage(flatten)]
+        local: Local,
+        /// Arguments passed verbatim to the program
+        #[usage(double_dash = "required")]
+        args: Vec<String>,
+    },
+    /// Build and execute tests
+    Test(Selection),
+    /// Rebuild targets when files change
+    Watch(Analysis),
+    /// Generate compile_commands.json
+    Compdb(Analysis),
+    /// Inspect recorded build performance
+    Trace {
+        #[usage(subcommand)]
+        command: Option<Trace>,
+    },
+    /// Inspect or stop the workspace build worker
+    Daemon {
+        #[usage(subcommand)]
+        command: Daemon,
+    },
+    /// Generate or install shell completions
+    Completion(Completion),
+    /// Print the CLI version
+    Version,
+    #[usage(name = "__daemon", hide)]
+    Worker,
+}
+
+#[derive(Subcommands)]
+pub enum Daemon {
+    /// Show whether the worker is running
+    Status,
+    /// Stop the worker
+    Stop,
+}
+
+#[derive(Subcommands)]
+pub enum Trace {
+    /// List recorded builds
+    List,
+    /// Show timings for a build
+    Show(Record),
+    /// Export a Chrome trace
+    Json(Record),
+    /// Compare two builds, defaulting to the last two
+    Diff {
+        #[usage(complete=ids)]
+        before: Option<String>,
+        #[usage(complete=ids)]
+        after: Option<String>,
+    },
+}
+
+#[derive(Args)]
+pub struct Record {
+    /// Build ID, defaulting to the latest
+    #[usage(complete=ids)]
+    pub id: Option<String>,
+}
+
+#[derive(Args)]
+pub struct Directory {
+    /// Project directory, defaulting to the current directory
+    #[usage(value_hint=usage_rs::ValueHint::DirPath)]
+    pub directory: Option<PathBuf>,
+}
+
+#[derive(Args)]
+#[usage(unknown_flags = "error", args_override_self = false)]
+pub struct Selection {
+    /// Use the development profile
+    #[usage(long, overrides = "--release")]
+    pub debug: bool,
+    /// Use the release profile (default)
+    #[usage(long, overrides = "--debug")]
+    pub release: bool,
+    /// Optional project directory, then target labels such as :app or //lib:core
+    #[usage(complete=targets)]
+    pub targets: Vec<String>,
+}
+
+#[derive(Args)]
+#[usage(unknown_flags = "error", args_override_self = false)]
+pub struct Local {
+    #[usage(flatten)]
+    pub selection: Selection,
+    /// Use Cargo's mutable output instead of taking a snapshot
+    #[usage(long)]
+    pub cargo_native: bool,
+    /// Reuse the workspace build worker (default)
+    #[usage(long, overrides = "--no-daemon")]
+    pub daemon: bool,
+    /// Build in the foreground without a workspace worker
+    #[usage(long, overrides = "--daemon")]
+    pub no_daemon: bool,
+}
+
+#[derive(Args)]
+#[usage(unknown_flags = "error", args_override_self = false)]
+pub struct Analysis {
+    #[usage(flatten)]
+    pub selection: Selection,
+    #[usage(flatten)]
+    pub cross: Platform,
+}
+
+#[derive(Args)]
+#[usage(unknown_flags = "error", args_override_self = false)]
+pub struct Build {
+    #[usage(flatten)]
+    pub local: Local,
+    #[usage(flatten)]
+    pub cross: Platform,
+}
+
+#[derive(Args, Default)]
+pub struct Platform {
+    /// Cross-compile for a Rust target triple
+    #[usage(long,value_name="TRIPLE",complete=platforms)]
+    pub target: Option<String>,
+    /// Use Zig and cargo-zigbuild as cross toolchains
+    #[usage(long, requires = "--target")]
+    pub zig: bool,
+}
+
+fn platforms<T>(_: &T, _: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {
+    [
+        "aarch64-unknown-linux-gnu",
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl",
+        "x86_64-pc-windows-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+        "wasm32-wasip1",
+        "wasm32-unknown-unknown",
+    ]
+    .into_iter()
+    .map(Candidate::new)
+    .collect()
+}
+
+fn ids<T>(_: &T, _: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {
+    crate::trace::history()
+        .unwrap_or_default()
+        .into_iter()
+        .map(Candidate::new)
+        .collect()
+}
+
+// Complete from successful graph analyses only. Tab must never evaluate a
+// project's scripts, start its toolchain or take the workspace lock.
+const INDEX: &str = ".anvix/completions-v1";
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Actions {
+    build: bool,
+    run: bool,
+    test: bool,
+    cc: bool,
+}
+type Index = BTreeMap<String, Actions>;
+fn labels(dir: &Path) -> Index {
+    let path = dir.join(INDEX);
+    if !path
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() <= 16 * 1024 * 1024)
+    {
+        return Index::new();
+    }
+    let mut index: Index = fs::read(path)
+        .ok()
+        .and_then(|data| serde_json::from_slice(&data).ok())
+        .unwrap_or_default();
+    index.retain(|label, _| label.starts_with("//") && crate::graph::label("", label).is_ok());
+    index
+}
+
+pub fn index(
+    rules: &BTreeMap<String, crate::graph::Rule>,
+    packages: &BTreeSet<String>,
+    full: bool,
+) -> std::io::Result<()> {
+    use crate::graph::Kind;
+    let old = labels(Path::new("."));
+    let mut names = Index::new();
+    if !full {
+        for (label, actions) in &old {
+            if !packages.contains(crate::graph::package(label)) {
+                names.insert(label.clone(), actions.clone());
+            }
+        }
+    }
+    for (label, rule) in rules {
+        let kind = &rule.kind;
+        let test = kind.is_test();
+        let build = !test && !matches!(kind, Kind::CommandRun { .. } | Kind::UvRun(_));
+        names.insert(
+            label.clone(),
+            Actions {
+                build,
+                run: kind.runnable(),
+                test,
+                cc: kind.cc().is_some(),
+            },
+        );
+    }
+    if names == old {
+        return Ok(());
+    }
+    let mut file = tempfile::NamedTempFile::new_in(".anvix")?;
+    file.write_all(&serde_json::to_vec(&names)?)?;
+    file.persist(INDEX)?;
+    Ok(())
+}
+
+fn targets<T>(_: &T, ctx: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {
+    if ctx.command_words.iter().any(|s| s == "--") {
+        return vec![];
+    }
+    let mut words = ctx.command_words.iter();
+    let first = loop {
+        match words.next() {
+            Some(s) if s == "--target" => {
+                words.next();
+            }
+            Some(s) if s.starts_with('-') => continue,
+            s => break s,
+        }
+    };
+    let dir = first
+        .filter(|s| !s.starts_with("//") && !s.starts_with(':'))
+        .map(Path::new)
+        .filter(|p| p.is_dir())
+        .unwrap_or(Path::new("."));
+    let op = ctx
+        .command_path
+        .last()
+        .map(|(cmd, _)| cmd.name)
+        .unwrap_or_default();
+    let mut names = BTreeSet::new();
+    if op != "run" {
+        names.extend([":all".to_owned(), "//...".to_owned()]);
+    }
+    for (label, actions) in labels(dir) {
+        let include = match op {
+            "build" | "watch" => actions.build,
+            "test" => actions.test,
+            "run" => actions.run,
+            "compdb" => actions.cc,
+            _ => true,
+        };
+        if !include {
+            continue;
+        }
+        if let Some(local) = label.strip_prefix("//:") {
+            names.insert(if ctx.prefix.starts_with(':') || ctx.prefix.is_empty() {
+                format!(":{local}")
+            } else {
+                local.to_owned()
+            });
+        } else if op != "run" {
+            names.insert(format!("//{}:all", crate::graph::package(&label)));
+        }
+        names.insert(label);
+    }
+    names.into_iter().map(Candidate::new).collect()
+}
+
+impl From<Analysis> for Build {
+    fn from(a: Analysis) -> Self {
+        Self {
+            local: Local {
+                selection: a.selection,
+                cargo_native: false,
+                daemon: false,
+                no_daemon: true,
+            },
+            cross: a.cross,
+        }
+    }
+}

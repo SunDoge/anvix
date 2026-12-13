@@ -10,9 +10,10 @@ use graph::{Graph, Kind, Rule, package};
 use pagable::{Pagable, pagable_typetag};
 use std::sync::Arc;
 
-#[derive(Clone, Debug, PartialEq, Eq, Allocative)]
+#[derive(Clone, Debug, PartialEq, Eq, Allocative, Serialize, Deserialize)]
 pub struct Product {
     pub path: PathBuf,
+    in_package: bool,
     args: Vec<String>,
     env: BTreeMap<String, String>,
 }
@@ -21,16 +22,44 @@ impl Product {
     fn file(path: PathBuf) -> Self {
         Self {
             path,
+            in_package: false,
             args: vec![],
             env: BTreeMap::new(),
         }
     }
+    // Resolve launchers while the graph is available. Only the client
+    // executes the program, with its own stdin and terminal.
+    pub fn for_run(mut self, kind: &Kind) -> Result<Self> {
+        if let Kind::ToolBuild {
+            launcher,
+            out: Some(out),
+            ..
+        } = kind
+            && let Some((tool, params)) = launcher.split_first()
+        {
+            let dir = self
+                .path
+                .ancestors()
+                .nth(Path::new(out).components().count())
+                .context("missing artifact root")?;
+            self.args = params
+                .iter()
+                .map(|s| {
+                    s.replace("{dir}", &dir.to_string_lossy())
+                        .replace("{out}", &self.path.to_string_lossy())
+                })
+                .collect();
+            self.path = tool.into();
+            self.in_package = true;
+        }
+        Ok(self)
+    }
     pub fn invoke(&self, name: &str, args: impl IntoIterator<Item = String>) -> Result<()> {
-        run(Command::new(&self.path)
-            .current_dir(Path::new(".").join(package(name)))
-            .envs(&self.env)
-            .args(&self.args)
-            .args(args))
+        let mut cmd = Command::new(&self.path);
+        if self.in_package {
+            cmd.current_dir(Path::new(".").join(package(name)));
+        }
+        run(cmd.envs(&self.env).args(&self.args).args(args))
     }
 }
 
@@ -44,7 +73,7 @@ struct Input {
     includes: Vec<PathBuf>,
 }
 
-fn tool_index(tool: &str) -> Option<usize> {
+pub fn tool_index(tool: &str) -> Option<usize> {
     tool.strip_prefix("{dep:")?.strip_suffix('}')?.parse().ok()
 }
 
@@ -62,7 +91,14 @@ impl Input {
             | Kind::CommandRun { tool, .. }
             | Kind::ToolBuild { tool, .. } => tool.as_str(),
             Kind::UvRun(_) | Kind::UvTest(_) | Kind::UvWheel(_) | Kind::UvSync(_) => "uv",
+            Kind::CargoBinary(_) | Kind::CargoLibrary(_)
+                if rule.cross.as_ref().is_some_and(|c| c.zig) =>
+            {
+                "cargo-zigbuild"
+            }
             Kind::CargoBinary(_) | Kind::CargoLibrary(_) | Kind::CargoTest(_) => "cargo",
+            _ if rule.cross.as_ref().is_some_and(|c| c.zig) => "zig",
+            _ if rule.cross.is_some() => "clang++",
             _ if rule.kind.cc().is_some_and(|c| c.clang) => "clang++",
             _ => "g++",
         };
@@ -110,6 +146,9 @@ impl Input {
                             if self.release { "Release" } else { "Debug" },
                         )
                         .replace("{profile}", if self.release { "release" } else { "dev" });
+                    if let Some(cross) = &self.rule.cross {
+                        value = value.replace("{target}", &cross.target);
+                    }
                     if let Some((dir, dest)) = dir {
                         value = value
                             .replace("{out}", &dest.to_string_lossy())
@@ -169,6 +208,7 @@ impl Input {
                 tool, args, env, ..
             } => {
                 return Ok(Product {
+                    in_package: true,
                     path: tool_path(tool).clone(),
                     args: expand(args, None)?,
                     env: environment(env)?,
@@ -228,6 +268,7 @@ impl Input {
                     Kind::UvSync(_) => uv::sync(cmd, opts)?,
                     _ => {
                         return Ok(Product {
+                            in_package: true,
                             path: self.exe.clone(),
                             args: opts.command("run"),
                             env,
@@ -237,6 +278,7 @@ impl Input {
             }
             Kind::CargoTest(opts) => {
                 return Ok(Product {
+                    in_package: true,
                     path: self.exe.clone(),
                     args: opts.args("test", self.release),
                     env: environment(&opts.env)?
@@ -264,7 +306,14 @@ impl Input {
                         )
                     })
                     .collect::<Vec<_>>();
-                cargo::build(name, opts, self.release, cmd, &links)?
+                cargo::build(
+                    name,
+                    opts,
+                    self.release,
+                    cmd,
+                    &links,
+                    self.rule.cross.as_ref().is_some_and(|c| c.zig),
+                )?
             }
             _ => cc::build(name, &self.rule, &self.includes, deps, self.release)?,
         };
@@ -362,6 +411,7 @@ impl Engine {
         update.changed_to(inputs)?;
         // Discover undeclared transitive headers through the compiler and let
         // Cargo re-check its own dynamic inputs on each watch iteration.
+        cache::begin_verification();
         let dynamic = graph
             .nodes
             .iter()

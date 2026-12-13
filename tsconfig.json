@@ -1,5 +1,5 @@
 {
   "extends": "./template.json",
   "compilerOptions": { "noEmit": true },
-  "include": ["BUILD.ts", "rules.ts", "rules/**/*.ts"]
+  "include": ["BUILD.ts", "release/BUILD.ts", "rules.ts", "rules/**/*.ts"]
 }

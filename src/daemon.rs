@@ -24,13 +24,14 @@ use std::{
     time::Duration,
 };
 
-type Outputs = Vec<(String, PathBuf)>;
+type Outputs = Vec<(String, engine::Product)>;
 #[derive(Serialize, Deserialize)]
 struct Request {
     targets: Vec<String>,
     release: bool,
     native: bool,
     run: bool,
+    cross: Option<Cross>,
 }
 
 fn address() -> Result<SocketAddr> {
@@ -83,14 +84,10 @@ fn stop(mut stream: UnixStream) -> Result<()> {
     Ok(())
 }
 
-pub fn control(sub: &str) -> Result<()> {
-    ensure!(
-        matches!(sub, "status" | "stop"),
-        "usage: anvix daemon status|stop"
-    );
+pub fn control(sub: cli::Daemon) -> Result<()> {
     if let Some((stream, _)) = connect()? {
         let pid = sockopt::socket_peercred(&stream)?.pid.as_raw_nonzero();
-        if sub == "stop" {
+        if matches!(sub, cli::Daemon::Stop) {
             stop(stream)?;
             println!("stopped {pid}");
         } else {
@@ -133,7 +130,13 @@ fn worker() -> Result<UnixStream> {
     bail!("daemon startup timed out")
 }
 
-pub fn request(targets: Vec<String>, release: bool, native: bool, run: bool) -> Result<Outputs> {
+pub fn request(
+    targets: Vec<String>,
+    release: bool,
+    native: bool,
+    run: bool,
+    cross: Option<Cross>,
+) -> Result<Outputs> {
     let mut stream = worker()?;
     // Transfer the client's actual streams, keeping tool diagnostics live and
     // separate from the JSON protocol, including when output is redirected.
@@ -156,6 +159,7 @@ pub fn request(targets: Vec<String>, release: bool, native: bool, run: bool) -> 
         release,
         native,
         run,
+        cross,
     })?)?;
     stream.shutdown(Shutdown::Write)?;
     let result: Result<Outputs, String> =
@@ -172,27 +176,31 @@ async fn build(engine: &engine::Engine, req: Request) -> Result<Outputs> {
         true,
     );
     let (ts, _lock, _index) = workspace()?;
-    let mut graph = graph::Graph::load(&ts, &req.targets, if req.run { "run" } else { "build" })?;
+    let mut graph = graph::Graph::load(
+        &ts,
+        &req.targets,
+        if req.run { "run" } else { "build" },
+        req.cross.as_ref(),
+    )?;
     if req.native {
         graph.direct_output()?;
     }
     if req.run {
-        ensure!(
-            graph.roots.len() == 1
-                && matches!(
-                    graph.nodes[&graph.roots[0]].kind,
-                    graph::Kind::CargoBinary(_)
-                ),
-            "daemon run requires a single Cargo binary"
-        );
+        validate_run(&graph)?;
     }
     let paths = engine.build(&graph, req.release, &ts, false).await?;
+    cache::report_reuse();
+    let mut outputs = Vec::new();
+    for (name, product) in graph.roots.into_iter().zip(paths) {
+        let product = if req.run {
+            product.for_run(&graph.nodes[&name].kind)?
+        } else {
+            product
+        };
+        outputs.push((name, product));
+    }
     session.finish();
-    Ok(graph
-        .roots
-        .into_iter()
-        .zip(paths.into_iter().map(|p| p.path))
-        .collect())
+    Ok(outputs)
 }
 
 async fn handle(
@@ -244,16 +252,25 @@ pub async fn serve() -> Result<()> {
     fingerprint::enable_memory_index();
     let engine = engine::Engine::new().await;
     let timeout = Timespec {
-        tv_sec: 600,
+        tv_sec: 5,
         tv_nsec: 0,
     };
-    while poll(&mut [PollFd::new(&listener, PollFlags::IN)], Some(&timeout))? != 0 {
+    let mut idle = Instant::now();
+    loop {
+        if poll(&mut [PollFd::new(&listener, PollFlags::IN)], Some(&timeout))? == 0 {
+            // Temporary workspaces often disappear immediately after a build.
+            if idle.elapsed() >= Duration::from_secs(600) || fs::metadata(".")?.nlink() == 0 {
+                break;
+            }
+            continue;
+        }
         let (stream, _) = listener.accept()?;
         if let Ok(Some(mut stream)) = handle(stream, &id, &engine).await {
             drop(listener);
             stream.write_all(b"X")?;
             break;
         }
+        idle = Instant::now();
     }
     Ok(())
 }

@@ -190,21 +190,49 @@ pub fn action(
 // edited behind its back. Check both the recipe and the published view.
 static GENERATED: Mutex<BTreeMap<String, Vec<String>>> = Mutex::new(BTreeMap::new());
 
+// A verified product is a DICE hit only if the recipe was not evaluated
+// again (a changed dependency may still invalidate a verified output).
+static VERIFIED: Mutex<BTreeMap<String, Vec<bool>>> = Mutex::new(BTreeMap::new());
+
+pub fn begin_verification() {
+    VERIFIED.lock().unwrap().clear();
+}
+
+pub fn report_reuse() {
+    for (name, restored) in std::mem::take(&mut *VERIFIED.lock().unwrap()) {
+        for (i, restored) in restored.into_iter().enumerate() {
+            let label = if i == 0 {
+                name.clone()
+            } else {
+                format!("{name} publish")
+            };
+            trace::span("cache", &label).outcome = if restored { "restore" } else { "hit" };
+            eprintln!(" {}  {label}", if restored { "RESTORE" } else { "HIT" });
+        }
+    }
+}
+
 pub fn dirty(label: &str, out: &str) -> bool {
     let Some(ids) = GENERATED.lock().unwrap().get(label).cloned() else {
         return true;
     };
-    ids.iter().any(|id| {
-        let dir = Path::new(".anvix/cache/blake3-v1").join(id);
+    let mut restored = Vec::new();
+    for id in ids {
+        let dir = Path::new(".anvix/cache/blake3-v1").join(&id);
         let mut check = trace::span("verify", label);
-        let result = lookup(&dir, &dir.with_extension("json"), id, out);
+        let result = lookup(&dir, &dir.with_extension("json"), &id, out);
         check.outcome = match &result {
             Ok((true, _)) => "restore",
             Ok((false, _)) => "valid",
             Err(_) => "invalid",
         };
-        result.is_err()
-    })
+        let Ok((changed, _)) = result else {
+            return true;
+        };
+        restored.push(changed);
+    }
+    VERIFIED.lock().unwrap().insert(label.to_owned(), restored);
+    false
 }
 
 // The recipe key tracks inputs. Consumers can opt into a separate key for
@@ -216,6 +244,7 @@ pub fn generated(
     publish: &[String],
     build: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<PathBuf> {
+    VERIFIED.lock().unwrap().remove(label);
     let (path, mut entries) = cached(label, id, out, |dir| {
         build(dir)?;
         manifest(dir)

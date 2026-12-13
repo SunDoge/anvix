@@ -9,12 +9,15 @@ command_test({
   args: ["test", "examples/graph", "//..."],
 });
 
-const dist = distribution({name: "dist", cli});
-command_test({
-  name: "dist_check",
-  tool: "env",
-  args: ["-i", "PATH=/missing", dist.executable, "check", "examples/graph"],
-});
+// bundle includes the host tsrs executable. Only ship a native distribution.
+if (__target === undefined) {
+  const dist = distribution({name: "dist", cli});
+  command_test({
+    name: "dist_check",
+    tool: "env",
+    args: ["-i", "PATH=/missing", dist.executable, "check", "examples/graph"],
+  });
+}
 
 // Run the produced executable on this workspace. Never recurse into test.
 command_test({name: "selfhost", tool: cli, args: ["build", ":anvix"]});
@@ -38,4 +41,9 @@ for (const full of [false, true]) {
 command_test({
   name: "toolchains", manual: true, deps: [cli], tool: "cargo",
   args: ["test", "--locked", "--profile", "{profile}", "--test", "toolchains", "--", "--ignored"],
+});
+
+command_test({
+  name: "cross", manual: true, deps: [cli], tool: "cargo",
+  args: ["test", "--locked", "--profile", "{profile}", "--test", "graph", "cross_arm64_artifacts", "--", "--ignored"],
 });

@@ -2,6 +2,17 @@
 
 Anvix 是一个 Linux 本地构建系统。用 TypeScript 声明目标，tsrs 做解析、严格类型检查和 ESM 编译，QuickJS 执行声明，Buck2 DICE 计算依赖并调度独立动作。Rust 项目可以直接使用 Cargo，也可以用 `build.ts` 扩展单二进制项目。
 
+## 用 mise 安装
+
+[GitHub Releases](https://github.com/SunDoge/anvix/releases) 提供 Linux x86_64 GNU 预编译包，包含原生 tsrs 和 TypeScript 标准库。首版需要 glibc 2.35 或更高版本及 libgcc_s。
+
+```sh
+mise use -g github:SunDoge/anvix@latest
+anvix --version
+```
+
+项目内固定版本可用 `mise use github:SunDoge/anvix@0.1.0`。手动安装时解压整个包，将同时包含 `anvix` 和 `libexec` 的目录加入 PATH。构建项目还需安装项目使用的工具链。
+
 ## 用 Anvix 开发 Anvix
 
 在 Linux x86_64 glibc 上准备 rustup、npm、GCC/G++、binutils 和 GNU sed。首次启动需要网络或已有依赖缓存。在仓库根目录运行：
@@ -22,14 +33,31 @@ Anvix 是一个 Linux 本地构建系统。用 TypeScript 声明目标，tsrs �
 | --- | --- |
 | `:anvix` | 调用 cargo build --locked，读取 Cargo 的 JSON 产物消息，保存当前二进制的独立快照 |
 | `:dist` | 用本次构建的 CLI 生成带 tsrs 和标准库的运行目录，输出路径见 `//:dist` 行 |
+| `//release:archive` | 用 GNU tar 将 :dist 打包成可由 mise 安装的 Linux x86_64 压缩包 |
 | `:tests` | 执行本仓库的 Rust 集成测试 |
 | `:selfhost` | 让刚生成的 CLI 再次构建自身 |
 | `:dist_check` | 用打包的 CLI 在清空环境变量、PATH 不可用时检查示例 |
 | `:graph_example` | 用新 CLI 构建并测试跨包 C++ 示例 |
+| `:cross` | 手动验证 Linux ARM64 产物，需 stable Rust 的 aarch64-unknown-linux-gnu 标准库、cargo-zigbuild、Zig、Go 和 readelf |
 | `:fmt`、`:lint` | 手动运行 rustfmt、Clippy，需安装对应 rustup 组件 |
 | `:smoke`、`:smoke_full` | 手动使用本次产物回归测试播放器，完整版还覆盖 Vulkan 和 .NET |
 
 `build` 默认生成 CLI 和发行包。`test` 默认运行非手动的四个测试目标。Cargo 负责 Rust crate、宏、build.rs 和增量编译。即使 Anvix 缓存命中，也会先请 Cargo 判断二进制是否需要更新。测试结果不缓存。
+
+## CLI 帮助和自动补全
+
+Anvix 使用 usage-rs 从同一份声明生成命令行解析、帮助和补全。把 `anvix` 可执行文件放入 PATH，然后选择当前 shell 的安装命令。补全直接调用 Anvix，无需单独安装 usage。
+
+```sh
+anvix help build
+anvix completion fish --install
+anvix completion bash --install
+anvix completion zsh --install
+```
+
+安装命令会显示文件位置和加载提示。Bash 需要启用 bash-completion。省略 `--install` 可将脚本打印到标准输出。运行 `anvix completion --help` 查看支持的 shell，或用 `anvix __usage_spec__` 导出 KDL。
+
+在新项目中先运行一次 `anvix check`。每次成功分析构建图都会刷新已加载包的目标索引 `.anvix/completions-v1`。补全根据 build、run、test 等命令筛选标签，支持 `:app`、`//pkg:target`、常用交叉编译三元组和 trace ID。按 Tab 只读取本地数据，不运行构建脚本。修改规则后可再次运行 check 刷新。用 `anvix run :app -- --help` 将帮助参数传给目标程序。
 
 ## C/C++ 快速开始
 
@@ -57,6 +85,50 @@ cc_test({ name: "unit", srcs: ["test.cpp"], deps: [math] });
 - `includes` 用于本目标，`publicIncludes` 同时传递给下游。使用 `flags` 设置编译选项，`linkFlags` 设置链接选项。`--debug` 使用 -g -O0，默认的 `--release` 使用 -O2 -DNDEBUG。
 - `compdb` 写入工作区根目录的 compile_commands.json，按需构建生成源码的目标。添加、删除源文件后重新执行该命令。
 - `glob(include, exclude?)` 返回按路径排序的包内文件，跳过子包、独立工作区、符号链接及构建缓存。每次分析时重新展开，所以增删匹配文件不需要修改 BUILD.ts。
+
+## 交叉编译
+
+在 Linux 宿主机上，用 `--target` 传入 Rust 目标三元组。对于有 Cargo.toml 的普通 Rust 二进制项目，可以直接在项目目录执行以下命令。
+
+```sh
+# 需要当前项目使用的 Rust 工具链中安装目标标准库
+rustup target add aarch64-unknown-linux-gnu
+# 已配置 Cargo 交叉链接器时
+anvix build --target aarch64-unknown-linux-gnu
+# 使用已安装的 Zig 和 cargo-zigbuild 提供链接工具
+anvix build --target aarch64-unknown-linux-gnu --zig
+# 复用 daemon，直接使用单个 Cargo 目标的原生产物
+anvix build --debug --cargo-native --target aarch64-unknown-linux-gnu --zig :app
+```
+
+`--target=TRIPLE` 也可用。目标平台会出现在 plan、trace 和 C/C++ 的 compile_commands.json 中。watch 保持本次选择。未传入时沿用各规则的默认行为。带 `--target` 的 run 和 test 会拒绝执行，需将产物交给目标设备或模拟器。旧版小写 build.ts 项目需迁移到 BUILD.ts 或使用 Cargo 自动发现。
+
+| 规则 | 行为 |
+| --- | --- |
+| Cargo | 给 Cargo 传递 `--target`。已有规则的 target 若与命令行冲突会报错。加 `--zig` 时使用 cargo-zigbuild，仍按 Cargo JSON 消息定位产物。 |
+| C/C++ | 默认通过 Clang 的 `--target` 预处理和编译，使用 ar 归档、LLD 链接。目标系统的头文件和库需要另行提供，可通过 flags 和 linkFlags 指定 sysroot。加 `--zig` 时改用 zig cc、zig c++ 和 zig ar。动态库命名沿用 Linux 约定。 |
+| Go | go_binary 及自动发现的 Go 项目按三元组设置 GOOS、GOARCH 和 CGO_ENABLED=0，仅支持纯 Go 交叉构建。 |
+| Zig | zig_binary 传入 `-target`，build.zig 项目传入 `-Dtarget`。例如 aarch64-unknown-linux-gnu 映射为 aarch64-linux-gnu。 |
+
+在 BUILD.ts 中，`__host` 表示运行 Anvix 的机器，`__target` 的类型是 `string | undefined`。下例中的 generator 以宿主配置编译和运行，生成的 C 源码再按目标配置编译。
+
+```ts
+const generator = cc_binary({name: "generator", srcs: ["generator.c"]});
+const generated = genrule({
+  name: "source",
+  tool: generator,
+  args: ["{out}", __target ?? __host.arch],
+  out: "generated.c",
+});
+cc_library({name: "core", srcs: [], deps: [generated]});
+```
+
+```sh
+anvix build --target aarch64-unknown-linux-gnu --zig :core
+anvix compdb --target aarch64-unknown-linux-gnu --zig :core
+```
+
+作为 tool 传入的 Artifact 及其依赖以宿主配置重新分析，在 plan 中带有 `[host]` 后缀。普通 deps 保持目标配置。genrule 的外部命令在宿主机执行，编译第三方 SDK 的脚本仍需自行选择目标工具链和库。可在 args 或 env 中使用 `{target}`，交叉构建时替换为原始三元组。自定义 tool_build 必须显式使用这个占位符。uv wheel 和同步操作暂不支持跨平台。Anvix 不会自动安装交叉编译器、Rust 标准库或 SDK。
 
 ## 目标与规则
 
@@ -95,6 +167,10 @@ env -i PATH=/missing "$PWD/target/anvix-linux-x86_64/anvix" check examples/graph
 ```
 
 把整个目录复制到架构和系统库兼容的 Linux 主机，保留执行权限。运行包包含 CLI、QuickJS、DICE、原生 tsrs 和标准库声明。纯 C/C++ 项目可直接运行其中的 `anvix` 离线执行 check、plan 和 query，无需 Rust、Node 或 npm。含 Cargo 规则的项目还需 Cargo 读取元数据。设置 `TSRS` 会覆盖随包提供的编译器。该目录不含项目编译器、SDK 和第三方依赖，实际构建仍需准备对应工具。当前构建在 x86_64 Linux 上依赖 glibc 和 libgcc_s。
+
+### 发布
+
+[release-plz.toml](release-plz.toml) 使用 Git 标签管理版本，仅发布到 GitHub。维护者在 main 运行 `release-plz update`，审核并提交版本、锁文件与变更日志。推送后在同一干净提交上运行 `ANVIX_BOOTSTRAP=1 ./anvix test` 和 `./anvix build --no-daemon //release:archive`，检查压缩包中的 CLI 版本和离线类型检查。用 `GIT_TOKEN="$(gh auth token)" release-plz release` 创建标签和草稿。用 `gh release upload` 上传压缩包和 SHA256SUMS，确认后用 `gh release edit <tag> --draft=false --latest` 公开发布。
 
 ## 系统工具链
 
@@ -236,7 +312,8 @@ anvix test :all             # 所有成员
 
 ```sh
 anvix build --debug --cargo-native :serve
-anvix run --debug --daemon --cargo-native :serve -- --help
+anvix run --debug --cargo-native :serve -- --help
+anvix build --no-daemon :serve
 anvix daemon status
 anvix daemon stop
 ```
@@ -244,7 +321,7 @@ anvix daemon stop
 两个选项可以独立使用。默认仍生成独立快照，每条命令使用独立进程。
 
 - `--cargo-native` 适用于单个 Cargo 二进制或库的 build，以及单个 Cargo 二进制的 run。直接使用 Cargo JSON 报告的路径，跳过该顶层产物的哈希、快照和 CAS 写入。依赖仍使用独立快照。后续构建可能覆盖原生产物，执行 cargo clean 可能删除它。如需保留多个版本、并发运行同名产物或分发，请使用默认模式。
-- `--daemon` 在 Linux 上自动启动当前工作区的后台进程，支持 build 和单个 Cargo 二进制的 run。客户端负责运行最终程序。后台进程在请求间保留 DICE 状态，串行处理构建，空闲 10 分钟后退出。可在工作区根目录查看或停止它。命令行环境或 CLI 可执行文件发生变化时会替换进程。
+- Linux 上的 BUILD.ts 和自动发现项目默认在 build 和 run 时复用工作区 daemon。单次绕过可传 `--no-daemon`，原有 `--daemon` 参数继续可用。小写 build.ts 入口仍在前台构建。客户端负责运行最终程序。后台进程在请求间保留 DICE 状态，串行处理构建，空闲 10 分钟后退出。可在工作区根目录查看或停止它。命令行环境或 CLI 可执行文件发生变化时会替换进程。
 - 每次请求仍检查 TypeScript 输入、重新求值构建声明、读取 Cargo 元数据并让 Cargo 验证动态依赖。复用生成规则时仍校验缓存清单。后台构建没有交互式标准输入。需要输入的构建工具请使用普通模式。
 
 ### Cargo 元数据与产物

@@ -165,6 +165,7 @@ fn import_workspace(
         let enabled = enabled_features(opts, p);
         let mut add = |name: String, kind: Kind| {
             out.push(Rule {
+                cross: None,
                 name,
                 kind,
                 srcs: vec![],
@@ -204,6 +205,7 @@ pub fn implicit(dir: &Path) -> bool {
 
 pub fn discover() -> Rule {
     Rule {
+        cross: None,
         name: String::new(),
         srcs: vec![],
         deps: vec![],
@@ -358,13 +360,23 @@ pub fn build(
     release: bool,
     mut cmd: Command,
     links: &[&PathBuf],
+    zig: bool,
 ) -> Result<PathBuf> {
     let waiting = trace::span("cargo", "output lock");
     let _guard = CARGO_OUTPUT.lock().unwrap();
     drop(waiting);
     let native = !links.is_empty();
-    cmd.args(opts.args(if native { "rustc" } else { "build" }, release))
-        .arg("--message-format=json-render-diagnostics");
+    cmd.args(opts.args(
+        if native {
+            "rustc"
+        } else if zig {
+            "zigbuild"
+        } else {
+            "build"
+        },
+        release,
+    ))
+    .arg("--message-format=json-render-diagnostics");
     if opts.bin.is_none() {
         cmd.arg("--lib");
     }

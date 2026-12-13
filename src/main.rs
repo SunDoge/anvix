@@ -1,6 +1,9 @@
 mod cargo;
 mod cc;
+mod cli;
+mod cross;
 mod daemon;
+use cross::Cross;
 mod engine;
 mod files;
 mod frontend;
@@ -211,7 +214,7 @@ fn init_graph(script: &str) -> Result<()> {
 }
 fn init() -> Result<()> {
     if projects::implicit(Path::new(".")) {
-        return init_graph(&projects::script(Path::new("."))?);
+        return init_graph(&projects::script(Path::new("."), None)?);
     }
     if uv::implicit(Path::new(".")) {
         return init_graph("uv_workspace();\n");
@@ -278,75 +281,100 @@ fn create_files(files: [(&str, &str); 3]) -> Result<()> {
     );
     Ok(())
 }
-#[tokio::main]
-async fn main() -> Result<()> {
-    let mut args = env::args().skip(1).peekable();
-    let op = args.next().unwrap_or_default();
-    if op == "trace" {
-        return trace::cli(args.collect());
-    }
-    if op == "__daemon" {
-        return daemon::serve().await;
-    }
-    if op == "daemon" {
-        let sub = args.next().unwrap_or_default();
-        ensure!(args.next().is_none(), "usage: anvix daemon status|stop");
-        return daemon::control(&sub);
-    }
-    if matches!(op.as_str(), "-V" | "--version" | "version") {
-        println!("anvix {}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
-    }
-    if matches!(op.as_str(), "-h" | "--help" | "help") {
-        println!(
-            "anvix init|clean|check|plan|query|build|test|run|watch|compdb [project-directory] [--debug|--release] [target ...] [-- args...]\nanvix build|run [--cargo-native] [--daemon] [target]\nanvix trace [list|show [id]|json [id]|diff [before after]]\nanvix daemon status|stop\nanvix bundle <new-directory>\nanvix toolchains [--json]"
-        );
-        return Ok(());
-    }
-    if op == "toolchains" {
-        let json = args.next_if(|a| a == "--json").is_some();
-        ensure!(args.next().is_none(), "usage: anvix toolchains [--json]");
-        return toolchain::list(json);
-    }
-    if op == "bundle" {
-        let dest = args.next().context("usage: anvix bundle <new-directory>")?;
-        ensure!(args.next().is_none(), "usage: anvix bundle <new-directory>");
-        return toolchain::bundle(Path::new(&dest), &toolchain::compiler()?);
-    }
-    if op == "init" {
-        let dir = args.next().unwrap_or_else(|| ".".into());
-        ensure!(args.next().is_none(), "usage: anvix init [directory]");
-        env::set_current_dir(dir)?;
-        ensure!(
-            !Path::new("BUILD.ts").exists() && !Path::new("build.ts").exists(),
-            "refusing to overwrite existing build script"
-        );
-        return init();
-    }
-    ensure!(
-        matches!(
-            op.as_str(),
-            "plan" | "build" | "run" | "query" | "test" | "watch" | "check" | "compdb" | "clean"
+fn main() -> Result<()> {
+    use cli::Commands::*;
+    let (op, options) = match cli::Anvix::parse().command {
+        Completion(c) => {
+            return Ok(c.run_split("anvix", &mut std::io::stdout(), &mut std::io::stderr())?);
+        }
+        Version => {
+            println!("anvix {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Trace { command } => return trace::cli(command),
+        Daemon { command } => return daemon::control(command),
+        Worker => return tokio::runtime::Runtime::new()?.block_on(daemon::serve()),
+        Toolchains { json } => return toolchain::list(json),
+        Bundle { directory } => return toolchain::bundle(&directory, &toolchain::compiler()?),
+        Init(dir) => {
+            if let Some(dir) = dir.directory {
+                env::set_current_dir(dir)?;
+            }
+            ensure!(
+                !Path::new("BUILD.ts").exists() && !Path::new("build.ts").exists(),
+                "refusing to overwrite existing build script"
+            );
+            return init();
+        }
+        Clean(dir) => {
+            if let Some(dir) = dir.directory {
+                env::set_current_dir(dir)?;
+            }
+            return clean();
+        }
+        Check(a) => ("check", a.into()),
+        Query(a) => ("query", a.into()),
+        Plan(a) => ("plan", a.into()),
+        Compdb(a) => ("compdb", a.into()),
+        Watch(a) => ("watch", a.into()),
+        Test(selection) => (
+            "test",
+            cli::Analysis {
+                selection,
+                cross: Default::default(),
+            }
+            .into(),
         ),
-        "usage: anvix bundle|init|check|plan|query|build|test|run|watch [project-directory] [//package:target ...] [-- args...]"
+        Build(b) => ("build", b),
+        Run { local, args } => {
+            return execute(
+                "run",
+                cli::Build {
+                    local,
+                    cross: Default::default(),
+                },
+                args,
+            );
+        }
+    };
+    execute(op, options, vec![])
+}
+
+fn validate_run(graph: &graph::Graph) -> Result<()> {
+    ensure!(graph.roots.len() == 1, "run requires exactly one target");
+    ensure!(
+        graph.nodes[&graph.roots[0]].kind.runnable(),
+        "run requires an executable target"
     );
+    Ok(())
+}
+
+#[tokio::main]
+async fn execute(op: &str, options: cli::Build, program: Vec<String>) -> Result<()> {
+    let cli::Local {
+        selection,
+        cargo_native: native,
+        daemon: explicit_daemon,
+        no_daemon,
+    } = options.local;
+    let release = selection.release || !selection.debug;
+    let cross = options.cross.target.map(|target| Cross {
+        target,
+        zig: options.cross.zig,
+    });
+    let mut args = selection.targets.into_iter().peekable();
     if args.peek().is_some_and(|s| {
         !s.starts_with("//")
             && !s.starts_with(':')
-            && !s.starts_with("--")
+            && s != "--"
             && Path::new(s).is_dir()
-            && (op == "clean"
-                || !Path::new("BUILD.ts").is_file()
+            && (!Path::new("BUILD.ts").is_file()
                 || projects::implicit(Path::new(s))
                 || ["BUILD.ts", "build.ts", "Cargo.toml", "pyproject.toml"]
                     .iter()
                     .any(|f| Path::new(s).join(f).is_file()))
     }) {
         env::set_current_dir(args.next().unwrap())?;
-    }
-    if op == "clean" {
-        ensure!(args.peek().is_none(), "usage: anvix clean [directory]");
-        return clean();
     }
     let implicit = cargo::implicit(Path::new(".")) || uv::implicit(Path::new("."));
     fs::create_dir_all(".anvix")?;
@@ -358,15 +386,8 @@ async fn main() -> Result<()> {
             .is_some_and(|s| s.starts_with("//") || s.starts_with(':'))
     {
         let mut targets = vec![];
-        let mut release = true;
-        let mut native = false;
-        let mut resident = false;
-        while let Some(s) = args.next_if(|s| s != "--") {
+        for s in args {
             match s.as_str() {
-                "--cargo-native" => native = true,
-                "--daemon" => resident = true,
-                "--debug" => release = false,
-                "--release" => release = true,
                 _ if s.starts_with("//") || s.starts_with(':') => targets.push(s),
                 _ if graph::valid(&s) => targets.push(format!(":{s}")),
                 _ => bail!("expected a target or -- before program arguments: {s}"),
@@ -375,24 +396,14 @@ async fn main() -> Result<()> {
         if targets.is_empty() && op == "check" {
             targets.push("//...".into());
         }
-        args.next_if(|s| s == "--");
-        ensure!(
-            op == "run" || args.peek().is_none(),
-            "expected target labels"
-        );
-        if native || resident {
-            ensure!(
-                matches!(op.as_str(), "build" | "run"),
-                "--cargo-native and --daemon support build and run"
-            );
-        }
-        if resident {
-            let outputs = daemon::request(targets, release, native, op == "run")?;
+        let args = program.into_iter();
+        if !no_daemon {
+            let outputs = daemon::request(targets, release, native, op == "run", cross)?;
             if op == "run" {
-                run(Command::new(&outputs[0].1).args(args))?;
+                outputs[0].1.invoke(&outputs[0].0, args)?;
             } else {
                 for (name, path) in outputs {
-                    println!("{name} {}", path.display());
+                    println!("{name} {}", path.path.display());
                 }
             }
             return Ok(());
@@ -400,15 +411,15 @@ async fn main() -> Result<()> {
         if op == "watch" {
             let (ts, lock, _index) = workspace()?;
             let engine = engine::Engine::new().await;
-            return watch(&engine, &ts, &targets, &lock, release).await;
+            return watch(&engine, &ts, &targets, &lock, release, cross.as_ref()).await;
         }
-        let session = trace::Session::start(&op, &targets, release, native, false);
+        let session = trace::Session::start(op, &targets, release, native, false);
         let (ts, lock, index) = workspace()?;
-        let mut graph = graph::Graph::load(&ts, &targets, &op)?;
+        let mut graph = graph::Graph::load(&ts, &targets, op, cross.as_ref())?;
         if native {
             graph.direct_output()?;
         }
-        match op.as_str() {
+        match op {
             "plan" => {
                 println!("{}", serde_json::to_string_pretty(&graph)?);
                 session.finish();
@@ -425,27 +436,7 @@ async fn main() -> Result<()> {
                 session.finish();
                 return Ok(());
             }
-            "run" => {
-                ensure!(graph.roots.len() == 1, "run requires exactly one target");
-                ensure!(
-                    !matches!(
-                        graph.nodes[&graph.roots[0]].kind,
-                        graph::Kind::CommandTest { .. }
-                            | graph::Kind::CargoTest(_)
-                            | graph::Kind::CargoLibrary(_)
-                            | graph::Kind::UvTest(_)
-                            | graph::Kind::UvWheel(_)
-                            | graph::Kind::ToolBuild {
-                                executable: false,
-                                ..
-                            }
-                            | graph::Kind::UvSync(_)
-                            | graph::Kind::CcLibrary(_)
-                            | graph::Kind::CcShared(_)
-                    ),
-                    "run requires an executable target"
-                );
-            }
+            "run" => validate_run(&graph)?,
             _ => (),
         }
         let paths = engine::Engine::new()
@@ -468,43 +459,30 @@ async fn main() -> Result<()> {
         }
         session.finish();
         if op == "run" {
-            match &graph.nodes[&graph.roots[0]].kind {
-                graph::Kind::UvRun(_) | graph::Kind::CommandRun { .. } => {
-                    paths[0].invoke(&graph.roots[0], args)?
-                }
-                graph::Kind::ToolBuild {
-                    launcher,
-                    out: Some(out),
-                    ..
-                } if !launcher.is_empty() => {
-                    let path = &paths[0].path;
-                    let dir = path
-                        .ancestors()
-                        .nth(Path::new(out).components().count())
-                        .context("missing artifact root")?;
-                    let params = launcher[1..].iter().map(|s| {
-                        s.replace("{dir}", &dir.to_string_lossy())
-                            .replace("{out}", &path.to_string_lossy())
-                    });
-                    run(Command::new(&launcher[0])
-                        .current_dir(Path::new(".").join(graph::package(&graph.roots[0])))
-                        .args(params)
-                        .args(args))?;
-                }
-                _ => run(Command::new(&paths[0].path).args(args))?,
-            }
+            let name = &graph.roots[0];
+            paths
+                .into_iter()
+                .next()
+                .unwrap()
+                .for_run(&graph.nodes[name].kind)?
+                .invoke(name, args)?;
         }
         return Ok(());
     }
     ensure!(
-        matches!(op.as_str(), "check" | "plan" | "build" | "run"),
+        matches!(op, "check" | "plan" | "build" | "run"),
         "{op} requires BUILD.ts"
+    );
+    ensure!(
+        cross.is_none() && !native && !explicit_daemon && release,
+        "build options require BUILD.ts or an automatically discovered project"
     );
     ensure!(
         args.peek().is_none() || op == "run",
         "expected an existing project directory"
     );
-    let session = trace::Session::start(&op, &[], false, false, false);
+    let args = args.chain(program);
+    let session = trace::Session::start(op, &[], false, false, false);
     let (ts, lock, index) = workspace()?;
     let project = frontend::plan(&ts)?;
     if op == "check" {
@@ -574,6 +552,7 @@ async fn watch(
     targets: &[String],
     lock: &fs::File,
     release: bool,
+    cross: Option<&Cross>,
 ) -> Result<()> {
     use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
     use std::{sync::mpsc, time::Duration};
@@ -606,7 +585,7 @@ async fn watch(
     loop {
         let attempt = async {
             let session = trace::Session::start("watch", targets, release, false, false);
-            let graph = graph::Graph::load(ts, targets, "watch")?;
+            let graph = graph::Graph::load(ts, targets, "watch", cross)?;
             let paths = engine.build(&graph, release, ts, false).await?;
             for (name, path) in graph.roots.iter().zip(paths) {
                 println!("{name} {}", path.path.display());

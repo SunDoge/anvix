@@ -1,5 +1,6 @@
 // Evaluated as a global script before BUILD.ts. Only these two primitives
 // cross the QuickJS boundary. Rules describe work and cannot execute tools.
+declare const __target: string | undefined;
 declare const __host: {readonly os: string; readonly arch: string};
 declare function __emit(value: object): void;
 declare function __glob(include: readonly string[], exclude: readonly string[]): string[];

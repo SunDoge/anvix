@@ -31,6 +31,8 @@ struct Summary {
     started_us: u64,
     command: String,
     targets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cross: Option<Cross>,
     release: bool,
     native: bool,
     daemon: bool,
@@ -175,6 +177,12 @@ impl Drop for Session {
     }
 }
 
+pub fn platform(c: &Cross) {
+    if let Some((_, report)) = RECORD.lock().unwrap().as_mut() {
+        report.anvix.cross = Some(c.clone());
+    }
+}
+
 pub fn roots(labels: &[String]) {
     if let Some((_, report)) = RECORD.lock().unwrap().as_mut() {
         report.anvix.targets = labels.to_vec();
@@ -188,7 +196,7 @@ fn now_us() -> u64 {
         .as_micros() as u64
 }
 
-fn history() -> Result<Vec<String>> {
+pub(crate) fn history() -> Result<Vec<String>> {
     let mut ids = vec![];
     ensure!(
         !Path::new(DIR).is_symlink(),
@@ -251,7 +259,7 @@ impl Report {
         let s = &self.anvix;
         writeln!(
             out,
-            "{}  {:>10.2} ms  {:<6} {} {}{}{} {}",
+            "{}  {:>10.2} ms  {:<6} {} {}{}{} {}{}",
             s.id,
             ms(s.duration_us),
             if s.success { "ok" } else { "failed" },
@@ -259,6 +267,10 @@ impl Report {
             if s.release { "release" } else { "debug" },
             if s.native { " native" } else { "" },
             if s.daemon { " daemon" } else { "" },
+            s.cross
+                .as_ref()
+                .map(|c| format!("{}{} ", c.target, if c.zig { " zig" } else { "" }))
+                .unwrap_or_default(),
             s.targets.join(" ")
         )?;
         Ok(())
@@ -352,7 +364,7 @@ fn diff(before: Report, after: Report, out: &mut impl Write) -> io::Result<()> {
     Ok(())
 }
 
-pub fn cli(args: Vec<String>) -> Result<()> {
+pub fn cli(args: Option<cli::Trace>) -> Result<()> {
     match render(args, &mut io::stdout().lock()) {
         Err(e)
             if e.downcast_ref::<io::Error>()
@@ -363,42 +375,48 @@ pub fn cli(args: Vec<String>) -> Result<()> {
         result => result,
     }
 }
-fn render(args: Vec<String>, out: &mut impl Write) -> Result<()> {
+fn render(args: Option<cli::Trace>, out: &mut impl Write) -> Result<()> {
     let ids = history()?;
     let read = |id: &str| -> Result<Report> { Ok(serde_json::from_slice(&fs::read(path(id))?)?) };
-    if args == ["list"] {
-        for id in &ids {
-            match read(id) {
-                Ok(r) => r.summary(out)?,
-                Err(e) => eprintln!("warning: skipping {id}: {e}"),
+    use cli::Trace::*;
+    let get = |id: Option<String>| -> Result<&str> {
+        match id {
+            Some(id) => ids
+                .iter()
+                .find(|v| **v == id)
+                .map(String::as_str)
+                .context("unknown trace id"),
+            None => ids
+                .first()
+                .map(String::as_str)
+                .context("no recorded builds in this workspace"),
+        }
+    };
+    match args {
+        Some(List) => {
+            for id in &ids {
+                match read(id) {
+                    Ok(r) => r.summary(out)?,
+                    Err(e) => eprintln!("warning: skipping {id}: {e}"),
+                }
             }
         }
-        return Ok(());
-    }
-    let op = args.first().map_or("show", String::as_str);
-    if op == "diff" {
-        let (a, b) = match &args[1..] {
-            [] => (ids.get(1).context("need two recorded builds")?, &ids[0]),
-            [a, b] if ids.contains(a) && ids.contains(b) => (a, b),
-            _ => bail!("expected two known trace ids or no arguments"),
-        };
-        diff(read(a)?, read(b)?, out)?;
-        return Ok(());
-    }
-    ensure!(
-        matches!(op, "show" | "json") && args.len() <= 2,
-        "usage: anvix trace [list|show [id]|json [id]|diff [before after]]"
-    );
-    let id = match args.get(1) {
-        Some(id) => ids.iter().find(|v| *v == id).context("unknown trace id")?,
-        None => ids
-            .first()
-            .context("no recorded builds in this workspace")?,
-    };
-    if op == "json" {
-        io::copy(&mut fs::File::open(path(id))?, out)?;
-    } else {
-        read(id)?.show(out)?;
+        Some(Diff { before, after }) => {
+            let (a, b) = match (before, after) {
+                (None, None) => (
+                    ids.get(1).context("need two recorded builds")?.as_str(),
+                    ids[0].as_str(),
+                ),
+                (Some(a), Some(b)) => (get(Some(a))?, get(Some(b))?),
+                _ => bail!("expected two known trace ids or no arguments"),
+            };
+            diff(read(a)?, read(b)?, out)?;
+        }
+        Some(Json(r)) => {
+            io::copy(&mut fs::File::open(path(get(r.id)?))?, out)?;
+        }
+        Some(Show(r)) => read(get(r.id)?)?.show(out)?,
+        None => read(get(None)?)?.show(out)?,
     }
     Ok(())
 }

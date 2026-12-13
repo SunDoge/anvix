@@ -22,5 +22,6 @@ allocative = { git = "https://github.com/facebook/buck2", rev = "7e13feff11289c4
 tokio = { version="1", features=["rt-multi-thread","macros"] }
 async-trait = "0.1"
 derive_more = {version="2", features=["display"]}
+usage-rs = { version = "7.6.0", default-features = false, features = ["help", "diagnostics", "completions"] }
 [profile.release]
 opt-level=2

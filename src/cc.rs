@@ -56,6 +56,34 @@ fn source(p: &Path) -> bool {
     )
 }
 
+// Keep preprocessing, compilation, linking and compile_commands.json on
+// the same driver and target. Zig is a multi-call compiler.
+fn driver(rule: &Rule, c: bool) -> Result<(PathBuf, Vec<String>)> {
+    if let Some(cross) = &rule.cross {
+        if cross.zig {
+            return Ok((
+                find("zig")?,
+                vec![
+                    if c { "cc" } else { "c++" }.into(),
+                    "-target".into(),
+                    cross.zig_target(),
+                ],
+            ));
+        }
+        return Ok((
+            find(if c { "clang" } else { "clang++" })?,
+            vec![format!("--target={}", cross.target)],
+        ));
+    }
+    let tool = match (rule.kind.cc().unwrap().clang, c) {
+        (true, true) => "clang",
+        (true, false) => "clang++",
+        (false, true) => "gcc",
+        (false, false) => "g++",
+    };
+    Ok((find(tool)?, vec![]))
+}
+
 fn units(
     name: &str,
     rule: &Rule,
@@ -103,15 +131,9 @@ fn units(
             "{name}: unsupported source {}",
             file.display()
         );
-        let compiler = find(
-            match (cfg.clang, file.extension().is_some_and(|v| v == "c")) {
-                (true, true) => "clang",
-                (true, false) => "clang++",
-                (false, true) => "gcc",
-                (false, false) => "g++",
-            },
-        )?;
+        let (compiler, prefix) = driver(rule, file.extension().is_some_and(|v| v == "c"))?;
         let mut arguments = vec![compiler.display().to_string()];
+        arguments.extend(prefix);
         arguments.extend(flags.clone());
         arguments.extend(["-c".into(), file.display().to_string()]);
         units.push(Unit {
@@ -190,16 +212,28 @@ pub fn build(
         .par_iter()
         .map(|unit| unit.compile(name))
         .collect::<Result<Vec<_>>>()?;
-    let (exe, out) = match rule.kind {
-        Kind::CcLibrary(_) => (find("ar")?, format!("lib{}.a", rule.name)),
-        Kind::CcShared(_) => (
-            find(if cfg.clang { "clang++" } else { "g++" })?,
-            format!("lib{}.so", rule.name),
-        ),
-        _ => (
-            find(if cfg.clang { "clang++" } else { "g++" })?,
-            rule.name.clone(),
-        ),
+    let (exe, prefix, out) = if matches!(rule.kind, Kind::CcLibrary(_)) {
+        let (exe, args) = if rule.cross.as_ref().is_some_and(|c| c.zig) {
+            (find("zig")?, vec!["ar".into()])
+        } else {
+            (find("ar")?, vec![])
+        };
+        (exe, args, format!("lib{}.a", rule.name))
+    } else {
+        let c = rule.cross.is_some()
+            && units
+                .iter()
+                .all(|u| u.file.extension().is_some_and(|v| v == "c"));
+        let (exe, mut args) = driver(rule, c)?;
+        if rule.cross.as_ref().is_some_and(|c| !c.zig) {
+            args.push("-fuse-ld=lld".into());
+        }
+        let out = if matches!(rule.kind, Kind::CcShared(_)) {
+            format!("lib{}.so", rule.name)
+        } else {
+            rule.name.clone()
+        };
+        (exe, args, out)
     };
     let libraries = deps
         .iter()
@@ -211,7 +245,9 @@ pub fn build(
         })
         .collect::<Vec<_>>();
     let id = key((
-        "link-v1",
+        "link-v2",
+        &rule.cross,
+        &prefix,
         name,
         &out,
         &objects,
@@ -223,7 +259,8 @@ pub fn build(
         let _link = trace::span("cc", "link or archive");
         let dest = dir.canonicalize()?.join(&out);
         let mut cmd = Command::new(exe);
-        cmd.current_dir(Path::new(".").join(package(name)));
+        cmd.args(&prefix)
+            .current_dir(Path::new(".").join(package(name)));
         if matches!(rule.kind, Kind::CcLibrary(_)) {
             cmd.arg("rcs").arg(dest).args(objects);
         } else {

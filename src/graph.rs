@@ -4,6 +4,8 @@ use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Allocative)]
 pub struct Rule {
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub cross: Option<Cross>,
     pub name: String,
     #[serde(default)]
     pub srcs: Vec<String>,
@@ -93,6 +95,21 @@ impl Kind {
             _ => None,
         }
     }
+    pub fn runnable(&self) -> bool {
+        matches!(
+            self,
+            Self::CcBinary(_)
+                | Self::CcTest(_)
+                | Self::CargoBinary(_)
+                | Self::CommandRun { .. }
+                | Self::UvRun(_)
+                | Self::Genrule { .. }
+                | Self::ToolBuild {
+                    executable: true,
+                    ..
+                }
+        )
+    }
     pub fn is_test(&self) -> bool {
         matches!(
             self,
@@ -145,6 +162,7 @@ pub struct Graph {
 }
 
 struct Loader<'a> {
+    cross: Option<&'a Cross>,
     ts: &'a Path,
     compiler: String,
     packages: BTreeSet<String>,
@@ -164,7 +182,7 @@ impl Loader<'_> {
         } else if uv::implicit(dir) {
             vec![uv::discover()]
         } else {
-            frontend::load(dir, self.ts, &self.compiler)
+            frontend::load(dir, self.ts, &self.compiler, self.cross)
                 .with_context(|| format!("loading //{pkg}:BUILD.ts"))?
         };
         let rules = cargo::expand(dir, rules, &mut self.graph.cargo_packages)?;
@@ -230,6 +248,24 @@ impl Loader<'_> {
         Ok(())
     }
 
+    // Evaluate tool dependencies in a separate host configuration. The same
+    // label may also be requested as a target artifact in this graph.
+    fn host_tool(&mut self, label: &str) -> Result<String> {
+        let key = format!("{label}[host]");
+        if !self.graph.nodes.contains_key(&key) {
+            let host = Graph::load(self.ts, &[label.to_owned()], "build", None)?;
+            for (name, mut rule) in host.nodes {
+                for dep in &mut rule.deps {
+                    dep.push_str("[host]");
+                }
+                self.graph.nodes.insert(format!("{name}[host]"), rule);
+            }
+            self.graph.cargo_packages.extend(host.cargo_packages);
+            self.graph.uv_packages.extend(host.uv_packages);
+        }
+        Ok(key)
+    }
+
     fn visit(&mut self, name: &str) -> Result<()> {
         if self.graph.nodes.contains_key(name) {
             return Ok(());
@@ -240,11 +276,23 @@ impl Loader<'_> {
             self.stack.join(" -> ")
         );
         self.load(package(name))?;
-        let rule = self
+        let mut rule = self
             .declarations
             .get(name)
             .with_context(|| format!("unknown target {name}"))?
             .clone();
+        if let Some(cross) = self.cross {
+            cross.configure(name, &mut rule)?;
+            if let Kind::Genrule { tool, .. }
+            | Kind::ToolBuild { tool, .. }
+            | Kind::CommandRun { tool, .. }
+            | Kind::CommandTest { tool, .. } = &rule.kind
+                && let Some(i) = engine::tool_index(tool)
+            {
+                let dep = rule.deps.get_mut(i).context("missing tool dependency")?;
+                *dep = self.host_tool(dep)?;
+            }
+        }
         self.stack.push(name.into());
         for dep in &rule.deps {
             self.visit(dep)?;
@@ -305,11 +353,16 @@ impl Graph {
         Ok(())
     }
 
-    pub fn load(ts: &Path, requests: &[String], op: &str) -> Result<Self> {
+    pub fn load(ts: &Path, requests: &[String], op: &str, cross: Option<&Cross>) -> Result<Self> {
+        if let Some(c) = cross {
+            c.validate(op)?;
+            trace::platform(c);
+        }
         let _analysis = trace::span("phase", "graph analysis");
         let tests = op == "test";
         let mut loader = Loader {
             ts,
+            cross,
             compiler: if ts.as_os_str().is_empty() {
                 String::new()
             } else {
@@ -418,6 +471,11 @@ impl Graph {
                 "{name} is not a test"
             );
         }
+        let _ = cli::index(
+            &loader.declarations,
+            &loader.packages,
+            requests.iter().any(|r| r == "//..."),
+        );
         trace::roots(&loader.graph.roots);
         loader.graph.compiler = loader.compiler;
         Ok(loader.graph)

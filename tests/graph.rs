@@ -802,8 +802,10 @@ fn daemon_rechecks_inputs_outputs_and_types() {
         publish:["include"]});"#;
     fs::write(&script, rules).unwrap();
     fs::write(d.join("header"), "one").unwrap();
-    let build = ["build", "--daemon", ":sdk"];
+    let build = ["build", ":sdk"];
     let status = ["daemon", "status"];
+    cli(d, &["build", "--no-daemon", ":sdk"], true);
+    assert_eq!(cli(d, &status, true).trim(), "stopped");
     let first = cli(d, &build, true);
     let pid = cli(d, &status, true);
     assert!(pid.starts_with("running "));
@@ -1013,4 +1015,189 @@ fn trace_storage_is_optional_bounded_and_best_effort() {
     build("1");
     assert!(!dir.join("build-00000000000000000000-123.json").exists());
     assert_eq!(fs::read_dir(dir).unwrap().count(), 101);
+}
+
+#[test]
+fn cross_plan_configures_backends_and_rejects_conflicts() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::create_dir(d.join("src")).unwrap();
+    fs::write(d.join("src/main.rs"), "fn main() {}").unwrap();
+    fs::write(
+        d.join("Cargo.toml"),
+        "[package]\nname='demo'\nversion='0.1.0'\n",
+    )
+    .unwrap();
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"
+        cargo_binary({name:"rust",bin:"demo"});
+        cargo_binary({name:"pinned",bin:"demo",target:"wasm32-wasip1"});
+        go_binary({name:"go"});
+        zig_binary({name:"zig",entry:"main.zig"});
+        tool_build({name:"unsupported",tool:"touch",args:["{out}"],out:"example"});
+    "#,
+    )
+    .unwrap();
+    let triple = "aarch64-unknown-linux-gnu";
+    let out = Command::new(env!("CARGO_BIN_EXE_anvix"))
+        .current_dir(d)
+        .args(["plan", "--target", triple, "--zig", ":rust", ":go", ":zig"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let plan: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let nodes = &plan["nodes"];
+    assert_eq!(nodes["//:rust"]["target"], triple);
+    assert_eq!(nodes["//:rust"]["cross"]["zig"], true);
+    assert_eq!(nodes["//:go"]["env"]["GOARCH"], "arm64");
+    assert_eq!(nodes["//:go"]["env"]["GOOS"], "linux");
+    assert_eq!(nodes["//:go"]["env"]["CGO_ENABLED"], "0");
+    assert_eq!(
+        nodes["//:zig"]["args"].as_array().unwrap().last().unwrap(),
+        "aarch64-linux-gnu"
+    );
+    assert!(cli(d, &["build", "--target", triple, ":pinned"], false).contains("conflicts"));
+    assert!(cli(d, &["build", "--target", triple, ":unsupported"], false).contains("{target}"));
+    cli(d, &["build", "--target", "../bad", ":rust"], false);
+    cli(d, &["build", "--zig", ":rust"], false);
+    cli(d, &["run", "--target", triple, ":rust"], false);
+    cli(d, &["test", "--target", triple], false);
+}
+
+#[test]
+fn cross_host_tools_and_cache_survive_daemon_target_switches() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(d.join("BUILD.ts"),r#"
+      const hostTool=genrule({name:"tool",tool:"sh",
+          args:["-c", "printf '#!/bin/sh\\necho "+(__target ?? "host")+" > \"$1\"\\n' > {out} && chmod +x {out}"],out:"tool"});
+      genrule({name:"generated",tool:hostTool,args:["{out}"],out:"result"});
+      genrule({name:"stamp",tool:"sh",args:["-c","echo {target} > {out}"],out:"triple"});
+    "#).unwrap();
+    let invoke = |t: &str| {
+        cli(
+            d,
+            &[
+                "build",
+                "--daemon",
+                &format!("--target={t}"),
+                ":generated",
+                ":stamp",
+                ":tool",
+            ],
+            true,
+        )
+    };
+    let a = invoke("aarch64-unknown-linux-gnu");
+    let b = invoke("wasm32-wasip1");
+    let again = invoke("aarch64-unknown-linux-gnu");
+    cli(d, &["daemon", "stop"], true);
+    assert_eq!(
+        fs::read_to_string(output_path(&a, "//:generated")).unwrap(),
+        "host\n"
+    );
+    assert!(
+        fs::read_to_string(output_path(&a, "//:tool"))
+            .unwrap()
+            .contains("aarch64")
+    );
+    assert_eq!(
+        fs::read_to_string(output_path(&b, "//:stamp")).unwrap(),
+        "wasm32-wasip1\n"
+    );
+    assert_ne!(output_path(&a, "//:stamp"), output_path(&b, "//:stamp"));
+    assert_eq!(output_path(&a, "//:stamp"), output_path(&again, "//:stamp"));
+    assert!(again.contains("HIT  //:stamp"), "{again}");
+}
+
+#[test]
+#[ignore = "requires stable Rust with aarch64-unknown-linux-gnu, cargo-zigbuild, Zig, Go and readelf"]
+fn cross_arm64_artifacts() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::create_dir(d.join("src")).unwrap();
+    fs::create_dir(d.join("goapp")).unwrap();
+    fs::write(
+        d.join("Cargo.toml"),
+        "[package]\nname='app'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    fs::write(
+        d.join("src/main.rs"),
+        r#"extern "C" { fn answer()->i32; } fn main(){assert_eq!(unsafe{answer()},42);}"#,
+    )
+    .unwrap();
+    fs::write(d.join("go.mod"), "module example.org/app\ngo 1.21\n").unwrap();
+    fs::write(d.join("goapp/main.go"), "package main\nfunc main(){}").unwrap();
+    fs::write(d.join("main.zig"), "pub fn main() void {}").unwrap();
+    fs::write(
+        d.join("generator.c"),
+        r#"#include <stdio.h>
+        int main(int argc,char**argv) {
+          FILE *f=fopen(argv[1],"w");
+          fputs("int answer(void){return 42;}",f);
+          return fclose(f);
+        }"#,
+    )
+    .unwrap();
+    fs::write(d.join("lib.cpp"), "int cpp(){return 42;}").unwrap();
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"
+        const generator=cc_binary({name:"generator",srcs:["generator.c"]});
+        const generated=genrule({name:"source",tool:generator,args:["{out}"],out:"answer.c"});
+        const lib=cc_library({name:"answer",srcs:[],deps:[generated]});
+        cc_library({name:"cpp",srcs:["lib.cpp"]});
+        cargo_binary({name:"rust",bin:"app",deps:[lib]});
+        go_binary({name:"go",pkg:"./goapp"});
+        zig_binary({name:"zig",entry:"main.zig"});
+    "#,
+    )
+    .unwrap();
+    let run = |cmd: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_anvix"))
+            .current_dir(d)
+            .env("RUSTUP_TOOLCHAIN", "stable")
+            .args([
+                cmd,
+                "--debug",
+                "--target",
+                "aarch64-unknown-linux-gnu",
+                "--zig",
+                ":rust",
+                ":cpp",
+                ":answer",
+                ":go",
+                ":zig",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let log = run("build");
+    for label in ["//:rust", "//:cpp", "//:answer", "//:go", "//:zig"] {
+        let info = Command::new("readelf")
+            .env("LC_ALL", "C")
+            .arg("-h")
+            .arg(output_path(&log, label))
+            .output()
+            .unwrap();
+        assert!(
+            info.status.success() && String::from_utf8_lossy(&info.stdout).contains("AArch64"),
+            "{label}"
+        );
+    }
+    run("compdb");
+    let commands = fs::read_to_string(d.join("compile_commands.json")).unwrap();
+    assert!(commands.contains("aarch64-linux-gnu"));
 }

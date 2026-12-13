@@ -3,7 +3,7 @@ use crate::graph::Rule;
 use rquickjs::{Function, Object};
 use std::{cell::RefCell, rc::Rc};
 
-fn evaluate(path: &Path, package: &Path, graph: bool) -> Result<String> {
+fn evaluate(path: &Path, package: &Path, graph: bool, cross: Option<&Cross>) -> Result<String> {
     let rt = Runtime::new()?;
     rt.set_memory_limit(64 * 1024 * 1024);
     let start = Instant::now();
@@ -34,6 +34,11 @@ fn evaluate(path: &Path, package: &Path, graph: bool) -> Result<String> {
             host.set("os", std::env::consts::OS)?;
             host.set("arch", std::env::consts::ARCH)?;
             ctx.globals().set("__host", host)?;
+            if let Some(c) = cross {
+                ctx.globals().set("__target", c.target.as_str())?;
+            } else {
+                ctx.globals().set("__target", rquickjs::Undefined)?;
+            }
             ctx.globals().set("__emit", callback)?;
             let pkg = package.to_owned();
             let glob = Function::new(
@@ -70,6 +75,7 @@ fn compile<T: serde::de::DeserializeOwned>(
     entry: &str,
     ts: &Path,
     compiler_hash: &str,
+    cross: Option<&Cross>,
 ) -> Result<Vec<T>> {
     let _ts = trace::span("frontend", entry);
     let graph = entry == "BUILD.ts";
@@ -79,7 +85,7 @@ fn compile<T: serde::de::DeserializeOwned>(
         ("anvix.d.ts", include_str!("../sdk.d.ts"))
     };
     let generated = if graph && projects::implicit(package) {
-        Some(projects::script(package)?)
+        Some(projects::script(package, cross)?)
     } else {
         None
     };
@@ -143,14 +149,27 @@ fn compile<T: serde::de::DeserializeOwned>(
             .arg("--outDir")
             .arg(dir.join("js")))
     })?;
-    Ok(serde_json::from_str(&evaluate(&path, package, graph)?)?)
+    Ok(serde_json::from_str(&evaluate(
+        &path, package, graph, cross,
+    )?)?)
 }
 
-pub fn load(package: &Path, ts: &Path, compiler_hash: &str) -> Result<Vec<Rule>> {
-    compile(package, "BUILD.ts", ts, compiler_hash)
+pub fn load(
+    package: &Path,
+    ts: &Path,
+    compiler_hash: &str,
+    cross: Option<&Cross>,
+) -> Result<Vec<Rule>> {
+    compile(package, "BUILD.ts", ts, compiler_hash, cross)
 }
 pub fn plan(ts: &Path) -> Result<Project> {
-    let mut calls = compile(Path::new(""), "build.ts", ts, &toolchain::fingerprint(ts)?)?;
+    let mut calls = compile(
+        Path::new(""),
+        "build.ts",
+        ts,
+        &toolchain::fingerprint(ts)?,
+        None,
+    )?;
     ensure!(calls.len() == 1, "build.ts must call build() once");
     Ok(calls.remove(0))
 }
