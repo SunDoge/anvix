@@ -1,0 +1,23 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0](https://github.com/SunDoge/anvix/releases/tag/v0.1.0) - 2026-12-13
+
+Install on Linux x86_64 (glibc 2.35+, libgcc_s) with `mise use -g github:SunDoge/anvix@0.1.0`. Keep `libexec` next to `anvix` when extracting manually.
+
+### Added
+
+- enable workspace daemons by default and ship cross compilation, completions and mise archives
+
+### Other
+
+- Add host toolchains, stable SDK outputs, native Cargo builds, a workspace daemon and build tracing
+- Integrate Cargo and uv workspaces with automatic target discovery and typed rules
+- Bootstrap Anvix with typed TypeScript rules, DICE and local content caching
+- Initial Anvix build.ts CLI with mixed-language Cargo examples and integration tests
