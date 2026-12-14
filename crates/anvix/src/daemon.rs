@@ -24,6 +24,8 @@ use std::{
     time::Duration,
 };
 
+const IDLE_TIMEOUT: Duration = Duration::from_secs(3 * 60 * 60);
+
 type Outputs = Vec<(String, engine::Product)>;
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Request {
@@ -319,7 +321,7 @@ pub async fn serve() -> Result<()> {
     loop {
         if poll(&mut [PollFd::new(&listener, PollFlags::IN)], Some(&timeout))? == 0 {
             // Temporary workspaces often disappear immediately after a build.
-            if idle.elapsed() >= Duration::from_secs(600) || fs::metadata(".")?.nlink() == 0 {
+            if idle.elapsed() >= IDLE_TIMEOUT || fs::metadata(".")?.nlink() == 0 {
                 break;
             }
             continue;
