@@ -382,14 +382,14 @@ impl Graph {
     }
 
     pub fn load(requests: &[String], op: &str, cross: Option<&Cross>) -> Result<Self> {
-        Self::selected(requests, op, cross, &js::Scope::default())
+        Self::selected(requests, op, cross, &affected::Scope::default())
     }
 
     pub fn selected(
         requests: &[String],
         op: &str,
         cross: Option<&Cross>,
-        scope: &js::Scope,
+        scope: &affected::Scope,
     ) -> Result<Self> {
         if let Some(c) = cross {
             c.validate(op)?;
@@ -523,7 +523,7 @@ impl Graph {
         let mut seen = BTreeSet::new();
         loader.graph.roots.retain(|name| seen.insert(name.clone()));
         ensure!(!loader.graph.roots.is_empty(), "no matching targets");
-        scope.apply(&mut loader.graph.roots, &loader.declarations)?;
+        scope.filter(&mut loader.graph.roots, &loader.declarations)?;
         for name in loader.graph.roots.clone() {
             loader.visit(&name)?;
             if matches!(op, "build" | "watch") {
@@ -552,6 +552,9 @@ impl Graph {
                     || matches!(&loader.graph.nodes[&name].kind,Kind::JsTask(s) if !s.task.persistent),
                 "{name} is not a test"
             );
+        }
+        if let Some(base) = &scope.since {
+            affected::select(base, &mut loader.graph, &loader.declarations)?;
         }
         let _ = cli::index(
             &loader.declarations,

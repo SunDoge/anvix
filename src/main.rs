@@ -1,3 +1,4 @@
+mod affected;
 mod cargo;
 mod cc;
 mod cli;
@@ -327,6 +328,10 @@ fn main() -> Result<()> {
             return clean();
         }
         Check(a) => ("check", a.into()),
+        Affected(mut a) => {
+            a.selection.affected = true;
+            ("affected", a.into())
+        }
         Query(a) => ("query", a.into()),
         Plan(a) => ("plan", a.into()),
         Compdb(a) => ("compdb", a.into()),
@@ -374,7 +379,7 @@ fn execute(op: &str, options: cli::Build, program: Vec<String>) -> Result<()> {
         no_daemon,
     } = options.local;
     scheduler::select(selection.jobs)?;
-    let scope = js::Scope {
+    let scope = affected::Scope {
         filter: selection.filter,
         since: selection
             .since
@@ -416,7 +421,7 @@ fn execute(op: &str, options: cli::Build, program: Vec<String>) -> Result<()> {
                 _ => bail!("expected a target or -- before program arguments: {s}"),
             }
         }
-        if targets.is_empty() && op == "check" {
+        if targets.is_empty() && matches!(op, "check" | "affected") {
             targets.push("//...".into());
         }
         let args = program.into_iter();
@@ -456,6 +461,13 @@ fn execute(op: &str, options: cli::Build, program: Vec<String>) -> Result<()> {
         match op {
             "plan" => {
                 println!("{}", serde_json::to_string_pretty(&graph)?);
+                session.finish();
+                return Ok(());
+            }
+            "affected" => {
+                for name in &graph.roots {
+                    println!("{name}");
+                }
                 session.finish();
                 return Ok(());
             }
@@ -589,7 +601,7 @@ async fn watch(
     lock: &fs::File,
     release: bool,
     cross: Option<&Cross>,
-    scope: &js::Scope,
+    scope: &affected::Scope,
 ) -> Result<()> {
     use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
     use std::{sync::mpsc, time::Duration};

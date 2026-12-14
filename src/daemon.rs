@@ -32,7 +32,7 @@ struct Request {
     native: bool,
     run: bool,
     cross: Option<Cross>,
-    scope: js::Scope,
+    scope: affected::Scope,
 }
 
 fn address() -> Result<SocketAddr> {
@@ -143,7 +143,7 @@ pub fn request(
     native: bool,
     run: bool,
     cross: Option<Cross>,
-    scope: js::Scope,
+    scope: affected::Scope,
 ) -> Result<Outputs> {
     let mut stream = worker()?;
     // Transfer the client's actual streams, keeping tool diagnostics live and

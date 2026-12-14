@@ -39,14 +39,14 @@ pub struct Options {
 #[serde(rename_all = "camelCase")]
 pub struct PackageInfo {
     name: String,
-    manifest: PathBuf,
+    pub(crate) manifest: PathBuf,
     targets: Vec<Target>,
     features: BTreeMap<String, Vec<String>>,
-    local_dependencies: Vec<LocalDependency>,
+    pub(crate) local_dependencies: Vec<LocalDependency>,
 }
 #[derive(Serialize)]
-struct LocalDependency {
-    id: String,
+pub(crate) struct LocalDependency {
+    pub(crate) id: String,
     name: String,
     kind: String,
     optional: bool,

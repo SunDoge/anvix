@@ -3,5 +3,9 @@
   "private": true,
   "license": "Apache-2.0",
   "packageManager": "bun@1.4.5",
-  "workspaces": ["website"]
+  "workspaces": ["website"],
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "typescript": "6.0.3"
+  }
 }

@@ -74,15 +74,21 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  publish:
+  archive:
     needs: release
     if: needs.release.outputs.commit != ''
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
-    concurrency:
-      group: anvix-publish-${{ needs.release.outputs.commit }}
-      cancel-in-progress: false
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+          - x86_64-pc-windows-gnu
     timeout-minutes: 120
     defaults:
       run:
@@ -93,6 +99,7 @@ jobs:
           ref: ${{ needs.release.outputs.commit }}
           persist-credentials: false
       - name: Install verified Linux cross toolchains
+        if: matrix.target != 'x86_64-unknown-linux-gnu'
         working-directory: ${{ runner.temp }}
         run: |
           curl -fsSL --retry 3 -o zig.tar.xz \
@@ -108,59 +115,80 @@ jobs:
           echo "$RUNNER_TEMP/zig-x86_64-linux-0.17.1" >> "$GITHUB_PATH"
           echo "$RUNNER_TEMP/cargo-zigbuild-x86_64-unknown-linux-gnu" >> "$GITHUB_PATH"
 
-      - name: Build and verify Linux, macOS and Windows distributions
+      - name: Build and verify distribution
+        env:
+          target: ${{ matrix.target }}
         run: |
-          zig version
-          cargo-zigbuild --version
-          targets=(
-            x86_64-unknown-linux-gnu
-            aarch64-unknown-linux-gnu
-            aarch64-apple-darwin
-            x86_64-apple-darwin
-            x86_64-pc-windows-gnu
-          )
-          rustup target add "${targets[@]}"
+          rustup target add "$target"
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "anvix") | .version')
+          flags=()
+          if [[ "$target" != x86_64-unknown-linux-gnu ]]; then
+            flags=(--target "$target" --zig)
+          fi
+          ./anvix build --no-daemon "${flags[@]}" //release:archive | tee "$RUNNER_TEMP/build.log"
+          archive=$(awk '$1=="//release:archive" {print $2}' "$RUNNER_TEMP/build.log")
+          test "$(basename "$archive")" = "anvix-$target.tar.gz"
+          dir="$RUNNER_TEMP/$target"
+          mkdir "$dir"
+          tar -xzf "$archive" -C "$dir"
+          cmp LICENSE "$dir/LICENSE"
+          cmp notices/tsrs-LICENSE "$dir/tsrs-LICENSE"
+          cmp notices/tsrs-NOTICE "$dir/tsrs-NOTICE"
+          cli="$dir/anvix"
+          case "$target" in
+            x86_64-unknown-linux-gnu) format='ELF 64-bit.*x86-64' ;;
+            aarch64-unknown-linux-gnu) format='ELF 64-bit.*aarch64' ;;
+            aarch64-apple-darwin) format='Mach-O 64-bit arm64 executable' ;;
+            x86_64-apple-darwin) format='Mach-O 64-bit x86_64 executable' ;;
+            x86_64-pc-windows-gnu) format='PE32[+].*x86-64'; cli="$dir/anvix.exe" ;;
+            *) exit 1 ;;
+          esac
+          file -b "$cli" | grep -E "$format"
+          if [[ "$target" == x86_64-unknown-linux-gnu ]]; then
+            # Run the host CLI away from the other files in its archive.
+            mv "$cli" "$RUNNER_TEMP/anvix"
+            test "$("$RUNNER_TEMP/anvix" --version)" = "anvix $version"
+            env -i PATH=/missing "$RUNNER_TEMP/anvix" check examples/graph
+          fi
+          cp "$archive" "$RUNNER_TEMP/anvix-$target.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cli-${{ matrix.target }}
+          path: ${{ runner.temp }}/anvix-${{ matrix.target }}.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: [release, archive]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: anvix-publish-${{ needs.release.outputs.commit }}
+      cancel-in-progress: false
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.release.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: cli-*
+          path: ${{ runner.temp }}/dist
+          merge-multiple: true
+      - name: Verify the complete release set
+        run: |
           version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "anvix") | .version')
           echo "TAG=v$version" >> "$GITHUB_ENV"
-          dist="$RUNNER_TEMP/dist"
-          mkdir "$dist"
-          for target in "${targets[@]}"; do
-            echo "::group::Build $target"
-            flags=()
-            if [[ "$target" != x86_64-unknown-linux-gnu ]]; then
-              flags=(--target "$target" --zig)
-            fi
-            ./anvix build --no-daemon "${flags[@]}" //release:archive | tee "$RUNNER_TEMP/build.log"
-            archive=$(awk '$1=="//release:archive" {print $2}' "$RUNNER_TEMP/build.log")
-            test "$(basename "$archive")" = "anvix-$target.tar.gz"
-            dir="$RUNNER_TEMP/$target"
-            mkdir "$dir"
-            tar -xzf "$archive" -C "$dir"
-            cmp LICENSE "$dir/LICENSE"
-            cmp notices/tsrs-LICENSE "$dir/tsrs-LICENSE"
-            cmp notices/tsrs-NOTICE "$dir/tsrs-NOTICE"
-            cli="$dir/anvix"
-            case "$target" in
-              x86_64-unknown-linux-gnu) format='ELF 64-bit.*x86-64' ;;
-              aarch64-unknown-linux-gnu) format='ELF 64-bit.*aarch64' ;;
-              aarch64-apple-darwin) format='Mach-O 64-bit arm64 executable' ;;
-              x86_64-apple-darwin) format='Mach-O 64-bit x86_64 executable' ;;
-              x86_64-pc-windows-gnu) format='PE32[+].*x86-64'; cli="$dir/anvix.exe" ;;
-              *) exit 1 ;;
-            esac
-            file -b "$cli" | grep -E "$format"
-            if [[ "$target" == x86_64-unknown-linux-gnu ]]; then
-              # Run the host CLI away from the other files in its archive.
-              mv "$cli" "$RUNNER_TEMP/anvix"
-              test "$("$RUNNER_TEMP/anvix" --version)" = "anvix $version"
-              env -i PATH=/missing "$RUNNER_TEMP/anvix" check examples/graph
-            fi
-            cp "$archive" "$dist/"
-            echo "::endgroup::"
-          done
-          cd "$dist"
-          sha256sum anvix-*.tar.gz > SHA256SUMS
-          test "$(wc -l < SHA256SUMS)" -eq "${#targets[@]}"
+          cd "$RUNNER_TEMP/dist"
+          sha256sum anvix-{aarch64-apple-darwin,aarch64-unknown-linux-gnu,x86_64-apple-darwin,x86_64-pc-windows-gnu,x86_64-unknown-linux-gnu}.tar.gz > SHA256SUMS
+          files=(anvix-*.tar.gz)
+          test "${#files[@]}" -eq 5
 
       - name: Upload and publish only the draft for this commit
         env:

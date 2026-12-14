@@ -37,12 +37,6 @@ pub struct Script {
     pub dependencies: Vec<String>,
 }
 
-#[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Scope {
-    pub filter: Option<String>,
-    pub since: Option<String>,
-}
-
 struct Member {
     name: String,
     dir: String,
@@ -344,109 +338,6 @@ pub fn expand(config: Workspace) -> Result<Vec<Rule>> {
         "no package scripts match js_workspace tasks"
     );
     Ok(result)
-}
-
-fn changed(base: &str) -> Result<Vec<PathBuf>> {
-    ensure!(
-        !base.is_empty() && !base.starts_with('-'),
-        "invalid Git base"
-    );
-    let mut files = vec![];
-    for args in [
-        vec![
-            "diff",
-            "--relative",
-            "--no-renames",
-            "--name-only",
-            "-z",
-            base,
-            "--",
-            ".",
-        ],
-        vec![
-            "ls-files",
-            "--others",
-            "--exclude-standard",
-            "-z",
-            "--",
-            ".",
-        ],
-    ] {
-        let out = Command::new("git").args(args).output()?;
-        ensure!(
-            out.status.success(),
-            "git: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        files.extend(
-            std::str::from_utf8(&out.stdout)?
-                .split('\0')
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-                .filter(|p| !files::ignored(p)),
-        );
-    }
-    Ok(files)
-}
-
-impl Scope {
-    pub fn active(&self) -> bool {
-        self.filter.is_some() || self.since.is_some()
-    }
-    pub fn apply(&self, roots: &mut Vec<String>, rules: &BTreeMap<String, Rule>) -> Result<()> {
-        if !self.active() {
-            return Ok(());
-        }
-        let scripts = rules
-            .iter()
-            .filter_map(|(label, r)| match &r.kind {
-                Kind::JsTask(s) => Some((label, s)),
-                _ => None,
-            })
-            .collect::<BTreeMap<_, _>>();
-        ensure!(
-            !scripts.is_empty(),
-            "--filter and --affected require js_workspace"
-        );
-        if let Some(pattern) = &self.filter {
-            let p = glob::Pattern::new(pattern)?;
-            roots.retain(|n| {
-                scripts
-                    .get(n)
-                    .is_some_and(|s| p.matches(&s.package) || p.matches(&s.dir))
-            });
-            ensure!(!roots.is_empty(), "no workspace tasks match {pattern}");
-        }
-        if let Some(base) = &self.since {
-            let changes = changed(base)?;
-            let mut affected = BTreeSet::new();
-            for path in changes {
-                let owner = scripts
-                    .values()
-                    .filter(|s| path.starts_with(&s.dir))
-                    .max_by_key(|s| s.dir.len());
-                if let Some(owner) = owner {
-                    affected.insert(owner.dir.clone());
-                } else {
-                    affected.extend(scripts.values().map(|s| s.dir.clone()));
-                    break;
-                }
-            }
-            loop {
-                let before = affected.len();
-                for s in scripts.values() {
-                    if s.dependencies.iter().any(|d| affected.contains(d)) {
-                        affected.insert(s.dir.clone());
-                    }
-                }
-                if before == affected.len() {
-                    break;
-                }
-            }
-            roots.retain(|n| scripts.get(n).is_some_and(|s| affected.contains(&s.dir)));
-        }
-        Ok(())
-    }
 }
 
 impl Script {

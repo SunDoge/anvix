@@ -7,7 +7,28 @@ title: 工具版本与缓存
 - DICE 为每个标签维护输入和结果，复用共享依赖，并发计算独立目标。`watch` 使用 notify 订阅 Linux 文件事件，合并短时间内的连续变动，忽略 .git、.anvix、target 和 node_modules 下的事件。手动改动缓存或切换外部工具后请重新启动。
 - 文件摘要和动作键使用 BLAKE3。SQLite 在项目的 `.anvix` 下记录设备号、inode、长度和纳秒级 mtime、ctime。只复用时间戳早于本轮构建且元数据一致的记录。daemon 使用 quick_cache 分片缓存约 16,384 条文件指纹。内存未命中时查询 SQLite，再未命中才重算。用 `ANVIX_STATS=1` 或 `anvix trace show` 查看内存和 SQLite 的命中次数，JSON 中的 `anvix.fingerprint_hits` 分别记录 memory 和 sqlite。对至少 512 个源文件的目标，daemon 并行核对元数据，只更新变动文件的摘要，最多保留 16 批。批次命中单独记入 trace。时间戳或文件通知不可靠时可用 `ANVIX_REHASH=1` 关闭这些快速路径，强制重算磁盘文件摘要。
 - `.anvix/cache/blake3-v1` 保存动作清单与可执行产物。该目录与旧 SHA-256 缓存分开，升级后首次构建会重新生成产物。`.anvix/cas/blake3` 按内容去重存储文件，优先使用写时复制，不支持时回退到普通复制。缺失的产物从 CAS 校验恢复并保留权限。已改动的产物、异常清单或无法恢复的文件会触发动作重跑。当前不自动回收历史缓存。
-- 请声明所有文件输入并保证生成过程确定。仅用于可信工程，工具能运行任意命令。当前没有操作系统沙箱或远程执行。JS 工作区任务可单独启用 HTTP 远程缓存。
+- 请声明所有文件输入并保证生成过程确定。仅用于可信工程，工具能运行任意命令。当前没有操作系统沙箱或远程执行。
+
+## 共享缓存
+
+多个 Agent 在同一台机器的不同 worktree 中工作时，可以使用仓库外的绝对路径。下面的命令允许当前构建写入，后续构建默认只读。
+
+```sh
+export ANVIX_CACHE_URL="file://$HOME/.cache/anvix/my-project"
+ANVIX_CACHE_WRITE=1 anvix build //website:build
+```
+
+| 后端 | ANVIX_CACHE_URL 示例 | 所需工具 |
+| --- | --- | --- |
+| 共享目录 | `file:///var/cache/anvix/my-project` | 无 |
+| HTTP 对象存储 | `https://cache.example.org/my-project` | curl，服务端支持 GET 和 PUT |
+| S3 或 Cloudflare R2 | `rclone://team/build-cache/my-project` | rclone，预先配置名为 `team` 的 remote，使用 `build-cache` 桶 |
+
+默认只共享启用缓存的 JS 工作区任务。设置 `ANVIX_CACHE_GENRULES=1` 还会共享 genrule 的完整动作目录，包括未通过 `publish` 暴露的副产物。只对输入完整、产物不含敏感数据或工作区绝对路径的可移植规则开启。Cargo 编译、C++ 编译和任意测试进程不会自动上传。不同工程、工具环境和信任范围应使用独立前缀，工具环境变化时更新 `ANVIX_CACHE_SALT`。
+
+本地未命中时，Anvix 从 `ac/<key>` 读取清单，复用已有 CAS 文件，按需下载 `cas/<blake3>`，验证路径、权限和摘要后才使用。下载失败或内容损坏时回退到本地执行。设置 `ANVIX_CACHE_WRITE=1` 后，新执行的动作会先上传文件，再发布清单。上传失败只发出警告。用 `anvix trace` 查看共享命中数量。
+
+只从可信写入者控制的存储读取，摘要校验不能验证发布者身份。不要向不受信任的 PR 提供写入凭据。rclone 的认证信息由外部配置管理。
 
 ## 为 Cargo 提供原生 SDK
 

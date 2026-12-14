@@ -359,11 +359,30 @@ impl Input {
                 {
                     input.release = false;
                 }
+                // Opted-in portable recipes identify immutable dependencies by
+                // their action key and output path, not the checkout location.
+                let shared = env::var("ANVIX_CACHE_GENRULES").as_deref() == Ok("1")
+                    && env::var_os("ANVIX_CACHE_URL").is_some();
+                let portable;
+                let (version, inputs) = if shared {
+                    let root = env::current_dir()?;
+                    if let Ok(relative) = input.exe.strip_prefix(&root) {
+                        input.exe = relative.to_owned();
+                    }
+                    let cache = root.join(".anvix/cache/blake3-v1");
+                    portable = deps
+                        .iter()
+                        .map(|p| p.strip_prefix(&cache).unwrap_or(p).to_path_buf())
+                        .collect::<Vec<_>>();
+                    ("portable-genrule-v1", portable.as_slice())
+                } else {
+                    ("target-v3", deps)
+                };
                 let id = key((
-                    "target-v3",
+                    version,
                     name,
                     input,
-                    deps,
+                    inputs,
                     env::consts::OS,
                     env::consts::ARCH,
                 ))?;
@@ -521,18 +540,25 @@ impl Engine {
     }
     pub async fn build(&self, graph: &Graph, release: bool, compdb: bool) -> Result<Vec<Product>> {
         let prepare = trace::span("phase", "inputs and invalidation");
-        let mut inputs = vec![];
-        for name in graph.nodes.keys() {
-            inputs.push((Definition(name.clone()), Input::read(name, graph, release)?));
-        }
+        // Keep BTreeMap order for deterministic errors and DICE updates.
+        let nodes: Vec<_> = graph.nodes.iter().collect();
+        let inputs = nodes
+            .par_iter()
+            .with_min_len(32)
+            .map(|(name, _)| {
+                Input::read(name, graph, release).map(|input| (Definition((*name).clone()), input))
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .collect::<Result<Vec<_>>>()?;
         let mut update = self.dice.updater(self.branch);
         update.changed_to(inputs)?;
         // Dynamic actions must validate their own depfiles or invoke the
         // underlying tool, even if every declared input is unchanged.
         cache::begin_verification();
-        let dynamic = graph
-            .nodes
-            .iter()
+        let dynamic = nodes
+            .into_par_iter()
+            .with_min_len(32)
             .filter(|(name, r)| {
                 matches!(&r.kind, Kind::Genrule {out,..} if cache::dirty(name,out))
                     || r.kind.cc().is_some()

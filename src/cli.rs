@@ -47,6 +47,8 @@ pub enum Commands {
     Check(Analysis),
     /// Print the resolved build graph as JSON
     Plan(Analysis),
+    /// List targets affected by Git changes, including dependents
+    Affected(Analysis),
     /// List available target labels
     Query(Analysis),
     /// Build targets and print their artifact paths
@@ -131,7 +133,7 @@ pub struct Selection {
     /// Select JS workspace packages by name or path glob
     #[usage(long)]
     pub filter: Option<String>,
-    /// Select changed JS packages and dependents relative to HEAD
+    /// Select changed targets and dependents relative to HEAD
     #[usage(long)]
     pub affected: bool,
     /// Select changes relative to a Git revision

@@ -304,6 +304,10 @@ impl Report {
             count("run"),
             count("failed")
         )?;
+        let remote = count("remote");
+        if remote > 0 {
+            writeln!(out, "shared cache  {remote} hits")?;
+        }
         let mut checked = 0;
         let mut reused = 0;
         for event in self.events.iter().filter(|e| e.cat == "ts-check") {

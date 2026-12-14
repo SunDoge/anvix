@@ -20,3 +20,18 @@ anvix trace json > build.json     # 导出最近一份记录，也可以在 json
 - `cache` 记录动作命中、恢复、执行或失败。`verify` 表示常驻进程重新检查上次生成的清单。`snapshot`、`hash` 和 `io` 可用于定位快照、BLAKE3 和复制成本。文件大小为逻辑字节数，写时复制不一定产生等量物理写入。
 - build、check、plan、query、compdb、test 和每轮 watch 均单独记录，包括返回错误的构建。test 包含测试执行。run 只统计程序启动前的构建。daemon 记录服务端处理时间，不含客户端启动和排队。计时不含追踪文件写入。被强制终止的进程可能没有记录。
 - 最近 100 份记录保存在本地，clean 不删除追踪历史。每次最多记录 100000 个事件，超过时用 `anvix.dropped` 标记省略数量。写入失败只打印警告。追踪不保存完整命令行、环境变量或工具输出，分享前仍应检查目标名与文件名。设置 `ANVIX_TRACE=0` 可以关闭。
+
+## 比较构建性能
+
+在 Linux 上用相同的机器和任务并发数运行两个 CLI。第二个路径可省略，省略时只测当前版本。
+
+```sh
+bun install --frozen-lockfile
+bun run tsc -p benchmarks
+cargo build --release --locked
+bun benchmarks/build.ts target/release/anvix /path/to/baseline/anvix
+```
+
+基准用临时工程生成 100、1,000 和 10,000 个目标，测量空缓存首次构建、首次热构建、连续五次无改动构建的中位数、单个叶子变化、删除一个产物后的恢复，以及公共输入改变后的全图重建。工作负载是共享上游的文件复制任务，主要反映调度和缓存成本。
+
+CI 在 PR 中用同一台 runner 编译基准分支和待合并版本，结果写入 Actions 运行摘要。Wall 包含 CLI 启动与通信，Engine 是 trace 记录的服务端耗时。Peak 是 daemon 截至当前场景的峰值常驻内存，Queue 是全体任务累计的调度等待时间，可能超过实际耗时。运行次数、恢复次数、抽查的产物内容或 trace 完整性不符合预期会导致检查失败。耗时变化只报告，避免共享 runner 上的偶发波动阻止合并。

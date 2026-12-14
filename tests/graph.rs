@@ -719,7 +719,16 @@ resolver="2"
     assert_eq!(nodes["//:other.tool"]["bin"], "tool");
     assert!(cli(d, &["run", "--debug"], true).contains("result=7"));
     assert!(cli(d, &["run", "--debug", ":other.tool"], true).contains("other tool"));
+    fs::write(d.join(".gitignore"), ".anvix/\ntarget/\n").unwrap();
+    git_baseline(d);
     fs::write(lib, "pub fn value()->u8{42}").unwrap();
+    let affected = cli(d, &["affected"], true);
+    assert!(
+        affected.contains("//:math.lib")
+            && affected.contains("//:app.tool")
+            && !affected.contains("//:other.tool"),
+        "{affected}"
+    );
     assert!(cli(d, &["run", "--debug"], true).contains("result=42"));
     assert!(cli(d, &["build", "--debug", ":math.lib"], true).contains(".rlib"));
     let tests = cli(d, &["test", "--debug"], true);
@@ -1835,4 +1844,131 @@ fn bundle_foreign_executable_without_running_it() {
     assert!(dir.join("dist/LICENSE").is_file());
     assert!(!dir.join("dist/anvix").exists());
     cli(dir, &["bundle", "dist", "--binary", "foreign.exe"], false);
+}
+
+fn git_baseline(dir: &Path) {
+    for args in [
+        vec!["init", "-q"],
+        vec!["add", "."],
+        vec![
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "--no-gpg-sign",
+            "-qm",
+            "base",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+}
+
+#[test]
+fn affected_selects_transitive_consumers_and_keeps_unchanged_dependencies() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("lib")).unwrap();
+    fs::write(
+        dir.join("lib/BUILD.ts"),
+        r#"
+        genrule({name:"source",srcs:["in"],tool:"cp",args:["{src:0}","{out}"],out:"result"});
+    "#,
+    )
+    .unwrap();
+    fs::write(dir.join("lib/in"), "one").unwrap();
+    fs::write(dir.join("other"), "unchanged").unwrap();
+    fs::write(dir.join("BUILD.ts"), r#"
+        const other = genrule({ name:"other",srcs:["other"],tool:"cp",args:["{src:0}","{out}"],out:"result"});
+        const app = genrule({ name:"app",deps:["//lib:source",other],tool:"cp",args:["{dep:0}","{out}"],out:"result"});
+        command_test({name:"check",deps:[app],tool:"true",args:[]});
+    "#).unwrap();
+    git_baseline(dir);
+    let list = |args: &[&str]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_anvix"))
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    assert_eq!(list(&["affected"]), "");
+    fs::write(dir.join("lib/in"), "two").unwrap();
+    let mut names = list(&["affected", "--since", "HEAD"])
+        .lines()
+        .map(String::from)
+        .collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(names, ["//:app", "//:check", "//lib:source"]);
+    let graph: serde_json::Value =
+        serde_json::from_str(&list(&["plan", "--affected", ":app"])).unwrap();
+    assert_eq!(graph["nodes"].as_object().unwrap().len(), 3);
+    assert!(list(&["test", "--affected"]).contains("PASS //:check"));
+    fs::write(dir.join("unknown"), "untracked").unwrap();
+    assert_eq!(list(&["affected"]).lines().count(), 4);
+    cli(dir, &["affected", "--since", "invalid-revision"], false);
+}
+
+#[test]
+fn shared_cache_restores_across_worktrees_and_rejects_corruption() {
+    let tmp = tempdir().unwrap();
+    let store = tmp.path().join("objects");
+    let build = |name: &str, write: bool, input: &str| {
+        let dir = tmp.path().join(name);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("input"), input).unwrap();
+        fs::write(dir.join("BUILD.ts"),r#"
+            const a = genrule({name:"seed",srcs:["input"],tool:"cp",args:["{src:0}","{out}"],out:"data"});
+            genrule({name:"copy",deps:[a],tool:"cp",args:["{dep:0}","{out}"],out:"sub/data"});
+        "#).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_anvix"))
+            .current_dir(dir)
+            .env("ANVIX_CACHE_URL", format!("file://{}", store.display()))
+            .env("ANVIX_CACHE_GENRULES", "1")
+            .env("ANVIX_CACHE_WRITE", if write { "1" } else { "0" })
+            .args(["build", "--no-daemon", ":copy"])
+            .output()
+            .unwrap();
+        let log = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{log}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(
+            fs::read_to_string(stdout.trim().strip_prefix("//:copy ").unwrap()).unwrap(),
+            input
+        );
+        log
+    };
+    assert!(build("readonly", false, "a").contains("RUN  //:seed"));
+    assert!(!store.exists());
+    assert!(build("writer", true, "a").contains("RUN  //:copy"));
+    assert_eq!(
+        build("reader", false, "a").matches("REMOTE  //:").count(),
+        2
+    );
+    assert_eq!(
+        build("changed", false, "b").matches("REMOTE  //:").count(),
+        0
+    );
+    let blob = fs::read_dir(store.join("cas"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::write(&blob, "bad").unwrap();
+    assert!(build("repair", false, "a").contains("RUN  //:seed"));
+    assert_eq!(fs::read_to_string(blob).unwrap(), "bad");
 }
