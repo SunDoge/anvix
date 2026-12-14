@@ -21,6 +21,8 @@ env -i PATH=/missing "$PWD/target/anvix-linux-x86_64/anvix" check examples/graph
 2. 维护者审核版本号和变更日志，确认后合并 Release PR。保留机器人创建的 `release-plz-` 分支名前缀，release-plz 通过关联的 PR 识别发布提交。
 3. 合并触发下一次工作流。release-plz 创建 `v<版本号>` 标签和 GitHub Release 草稿，随后五个 Ubuntu 任务并行构建并验证各自的 CLI 包。只有全部成功，发布任务才会汇总附件并生成校验和。
 
+所有 Rust crate 通过 `version.workspace = true` 继承根目录 `Cargo.toml` 中的 `workspace.package.version`。release-plz 更新这个共享版本，CI 检查所有成员的版本是否一致。
+
 [发布配置](https://github.com/SunDoge/anvix/blob/main/release-plz.toml) 只为`crates/anvix` 创建 GitHub Release。内部 crate 使用各自的 `<crate>-v<版本号>` 标签跟踪变更。即使只修改内部 crate，变更也会纳入 CLI 的版本计算和更新日志。工作区不向 crates.io 发布。
 
 首次启用时，在[仓库的 Actions 设置](https://github.com/SunDoge/anvix/settings/actions)中检查 **Workflow permissions** 下的 **Allow GitHub Actions to create and approve pull requests**。工作流使用内置的 `GITHUB_TOKEN` 创建和更新 PR，合并由维护者决定。

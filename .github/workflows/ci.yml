@@ -29,6 +29,10 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Check workspace versions
+        run: |
+          cargo metadata --locked --no-deps --format-version 1 |
+            jq -e '[.packages[].version] | unique | length == 1'
       - name: Type-check build files
         run: ./anvix check
       - name: Check formatting and run Clippy
