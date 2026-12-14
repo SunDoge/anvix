@@ -37,16 +37,25 @@ Cargo 负责 Rust crate、宏、`build.rs` 和增量编译。构建本仓库时�
 
 ## 运行测试
 
+[CI 工作流](https://github.com/SunDoge/anvix/actions/workflows/ci.yml) 在 PR 和推送到 `main` 时运行。要在本地复现检查，请在仓库根目录执行以下命令。
+
+```sh
+rustup component add rustfmt clippy
+./anvix check
+./anvix test :fmt :lint
+./anvix test
+bun install --frozen-lockfile
+./anvix build //website:build
+```
+
 `./anvix test` 默认执行 `:tests`、`:selfhost`、`:dist_check` 和 `:graph_example`。测试依赖的构建产物可以复用，每次调用都会重新运行测试。标记为 `manual` 的目标需要按名称指定。
 
 ```sh
-./anvix test
-./anvix test :fmt :lint
 ./anvix test :smoke
 ./anvix test :smoke_full
 ```
 
-集成测试在临时目录中验证增量失效、缓存修复、TS 诊断、C/C++ 编译、Cargo 工具产物和包内测试。最后两个目标需要 FFmpeg，完整版还依赖 .NET 8 和 Vulkan/libplacebo。
+集成测试在临时目录中验证增量失效、缓存修复、TS 诊断、C/C++ 编译、Cargo 工具产物和包内测试。两个播放器测试目标都需要 FFmpeg，完整版还依赖 .NET 8 和 Vulkan/libplacebo。
 
 ## 开发文档站
 
