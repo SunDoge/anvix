@@ -1,13 +1,13 @@
 ---
 title: Anvix
-description: 用 TypeScript 声明构建目标，统一调度 Rust、C++、Python 和前端工作区。
+description: Anvix 是为开发者和 AI Agent 设计的类型安全的多语言增量构建系统。用 TypeScript 编写构建规则，沿用 Cargo、uv 和 Bun。
 template: splash
 hero:
   image:
     file: ../../assets/graph.svg
     alt: 各包构建目标通过依赖关系连接成分层的构建图
   title: Anvix
-  tagline: 用 TypeScript 编写构建规则，让 Rust、C++ 和前端项目共享依赖图与缓存。
+  tagline: 为开发者和 AI Agent 设计的多语言增量构建系统，默认对 TypeScript 构建规则执行严格类型检查。
   actions:
     - text: 快速开始
       link: /start/
@@ -18,6 +18,19 @@ hero:
 ---
 
 import { CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+## 用一个 CLI 管理多语言项目
+
+沿用 Cargo、uv 和 Bun，把 Rust、Python、前端任务和 C/C++ 编译目标放进同一张依赖图。修改代码后，Anvix 根据依赖关系和缓存判断哪些任务需要重新执行。
+
+开发者和 AI Agent 可以用同一组[命令](/cli/)了解陌生仓库、缩小测试范围，并查明目标重新构建的原因。
+
+```sh
+anvix query --json //...    # 以 JSON 列出所有目标
+anvix affected              # 查看本次修改影响的目标
+anvix test --affected //... # 运行受影响的测试
+anvix explain //:app        # 查看目标最近一次的缓存决策
+```
 
 ## 按项目开始
 
