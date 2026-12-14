@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1](https://github.com/SunDoge/anvix/compare/v0.1.0...v0.1.1) - 2026-12-14
+
+### Added
+
+- cross-build CLI releases for Linux, macOS and Windows
+- add typed workspace tasks and incremental build scheduling
+
+### Other
+
+- automate release PRs and CLI publishing with release-plz
+- pin the verified mise install command for fresh releases
+
 ## [0.1.0](https://github.com/SunDoge/anvix/releases/tag/v0.1.0) - 2026-12-13
 
 Install on Linux x86_64 (glibc 2.35+, libgcc_s) with `mise use -g github:SunDoge/anvix@0.1.0`. Keep `libexec` next to `anvix` when extracting manually.

@@ -16,7 +16,7 @@ glob = "0.3"
 name="anvix"
 edition.workspace = true
 license.workspace = true
-version = "0.1.0"
+version = "0.1.1"
 [dependencies]
 anvix-platform = { path = "crates/anvix-platform" }
 anvix-runtime = { path = "crates/anvix-runtime" }
