@@ -214,3 +214,84 @@ function proto_descriptor({flags = [], ...target}: NativeOptions & {srcs: readon
   return tool_build({...target, tool: "protoc",
     args: ["--include_imports", "--descriptor_set_out={out}", ...flags, ...target.srcs], out: target.name + ".pb"});
 }
+
+// A workspace task identifies one script across all member packages.
+// Keep references as objects until the entire build module has evaluated.
+interface JsWorkspaceOptions {
+  manager?: "npm" | "pnpm" | "bun" | "yarn";
+  packages?: readonly string[];
+  globalInputs?: readonly string[];
+}
+
+interface UpstreamTask { readonly upstreamOf: WorkspaceTask }
+type WorkspaceDependency = WorkspaceTask | UpstreamTask | Dependency;
+interface WorkspaceService {
+  readonly name: string;
+  dependsOn(...deps: WorkspaceDependency[]): this;
+}
+interface WorkspaceTask extends WorkspaceService {
+  upstream(): UpstreamTask;
+}
+
+interface WorkspaceTaskOptions {
+  deps?: readonly WorkspaceDependency[];
+  topological?: boolean;
+  inputs?: readonly string[];
+  outputs?: readonly string[];
+  env?: readonly string[];
+  cache?: boolean;
+}
+interface JsWorkspace {
+  task(name: string, options?: WorkspaceTaskOptions): WorkspaceTask;
+  service(name: string, options?: Pick<WorkspaceTaskOptions, "deps">): WorkspaceService;
+}
+
+const __workspaces: Array<() => void> = [];
+function __finishWorkspaces(): void {
+  for (const emit of __workspaces) emit();
+}
+
+function js_workspace(options: JsWorkspaceOptions = {}): JsWorkspace {
+  const tasks = new Map<string, object>();
+  const refs = new Map<WorkspaceTask | UpstreamTask, string>();
+
+  function resolve(dep: WorkspaceDependency): string {
+    if (typeof dep === "string") return dep;
+    if ("label" in dep) return dep.label;
+    const ref = refs.get(dep);
+    if (ref === undefined) throw Error("task belongs to another workspace");
+    return ref;
+  }
+
+  function declare(name: string, config: WorkspaceTaskOptions, persistent: boolean) {
+    if (tasks.has(name)) throw Error("duplicate workspace task " + name);
+    const {deps = [], topological, ...rest} = config;
+    const dependsOn = deps.map(resolve);
+    if (topological) dependsOn.push("^" + name);
+    tasks.set(name, {...rest, dependsOn, persistent});
+    return {
+      name,
+      dependsOn<T>(this: T, ...extra: WorkspaceDependency[]): T {
+        dependsOn.push(...extra.map(resolve));
+        return this;
+      },
+    };
+  }
+
+  __workspaces.push(() => __emit({
+    ...options, kind: "js_workspace", name: "__js", tasks: Object.fromEntries(tasks),
+  }));
+  return {
+    task(name, config = {}) {
+      const task: WorkspaceTask = {
+        ...declare(name, config, false),
+        upstream() { return upstream; },
+      };
+      const upstream: UpstreamTask = {upstreamOf: task};
+      refs.set(task, name);
+      refs.set(upstream, "^" + name);
+      return task;
+    },
+    service(name, config = {}) { return declare(name, config, true); },
+  };
+}

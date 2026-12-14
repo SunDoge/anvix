@@ -76,6 +76,11 @@ fn has_tests(dir: &Path, inside_tests: bool, pytest: bool) -> Result<bool> {
 
 fn members(root: &Path) -> Result<Vec<Member>> {
     let _meta = trace::span("uv", "workspace");
+    incremental::track(|state| {
+        state.file(&find("uv").ok()?)?;
+        state.add(&root.join("uv.toml"))?;
+        state.file(&root.join("pyproject.toml"))
+    });
     let output = Command::new("uv")
         .current_dir(root)
         .args(["workspace", "list", "--paths", "--offline"])
@@ -90,6 +95,7 @@ fn members(root: &Path) -> Result<Vec<Member>> {
     for line in std::str::from_utf8(&output.stdout)?.lines() {
         let path = root.join(line).canonicalize()?;
         let file = path.join("pyproject.toml");
+        incremental::track(|state| state.file(&file));
         let data: toml::Table = toml::from_str(&fs::read_to_string(&file)?)
             .with_context(|| format!("reading {}", file.display()))?;
         let Some(project) = data.get("project") else {

@@ -25,13 +25,14 @@ use std::{
 };
 
 type Outputs = Vec<(String, engine::Product)>;
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Request {
     targets: Vec<String>,
     release: bool,
     native: bool,
     run: bool,
     cross: Option<Cross>,
+    scope: js::Scope,
 }
 
 fn address() -> Result<SocketAddr> {
@@ -49,6 +50,7 @@ fn address() -> Result<SocketAddr> {
 // Restart when the executable, cwd or client environment changes.
 fn identity() -> Result<String> {
     let mut h = blake3::Hasher::new();
+    h.update(&scheduler::jobs().to_le_bytes());
     let exe = env::current_exe()?;
     h.update(&fingerprint::stamp(&exe.metadata()?));
     h.update(exe.as_os_str().as_encoded_bytes());
@@ -101,7 +103,11 @@ pub fn control(sub: cli::Daemon) -> Result<()> {
 
 fn worker() -> Result<UnixStream> {
     // Serialize startup and replacement, independently of the build lock.
-    let lock = fs::File::create(".anvix/daemon.lock")?;
+    let lock = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(".anvix/daemon.lock")?;
     lock.lock()?;
     let expected = identity()?;
     if let Some((stream, id)) = connect()? {
@@ -112,6 +118,7 @@ fn worker() -> Result<UnixStream> {
     }
     let mut child = Command::new(env::current_exe()?)
         .arg("__daemon")
+        .arg(scheduler::jobs().to_string())
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -136,6 +143,7 @@ pub fn request(
     native: bool,
     run: bool,
     cross: Option<Cross>,
+    scope: js::Scope,
 ) -> Result<Outputs> {
     let mut stream = worker()?;
     // Transfer the client's actual streams, keeping tool diagnostics live and
@@ -160,14 +168,21 @@ pub fn request(
         native,
         run,
         cross,
+        scope,
     })?)?;
     stream.shutdown(Shutdown::Write)?;
     let result: Result<Outputs, String> =
-        serde_json::from_reader(stream).context("lost daemon reply")?;
+        serde_json::from_reader(io::BufReader::new(stream)).context("lost daemon reply")?;
     result.map_err(anyhow::Error::msg)
 }
 
-async fn build(engine: &engine::Engine, req: Request) -> Result<Outputs> {
+#[derive(Default)]
+struct Resident {
+    changes: incremental::Workspace,
+    graphs: std::collections::VecDeque<(Request, graph::Graph, incremental::Snapshot)>,
+}
+
+async fn build(engine: &engine::Engine, resident: &mut Resident, req: Request) -> Result<Outputs> {
     let session = trace::Session::start(
         if req.run { "run" } else { "build" },
         &req.targets,
@@ -175,23 +190,53 @@ async fn build(engine: &engine::Engine, req: Request) -> Result<Outputs> {
         req.native,
         true,
     );
-    let (ts, _lock, _index) = workspace()?;
-    let mut graph = graph::Graph::load(
-        &ts,
-        &req.targets,
-        if req.run { "run" } else { "build" },
-        req.cross.as_ref(),
-    )?;
-    if req.native {
-        graph.direct_output()?;
+    let (_lock, _index) = workspace()?;
+    if !resident.changes.same_layout() {
+        resident.graphs.clear();
     }
+    let mut next;
+    let graph = if let Some(index) = resident
+        .graphs
+        .iter()
+        .position(|(key, _, state)| req.scope.since.is_none() && key == &req && state.valid())
+    {
+        let _reuse = trace::span("phase", "graph reuse");
+        let item = resident.graphs.remove(index).unwrap();
+        resident.graphs.push_front(item);
+        let graph = &resident.graphs[0].1;
+        trace::roots(&graph.roots);
+        if let Some(c) = &req.cross {
+            trace::platform(c);
+        }
+        graph
+    } else {
+        incremental::start_analysis();
+        next = graph::Graph::selected(
+            &req.targets,
+            if req.run { "run" } else { "build" },
+            req.cross.as_ref(),
+            &req.scope,
+        )?;
+        if req.native {
+            next.direct_output()?;
+        }
+        if let Some(state) = incremental::finish_analysis()
+            && req.scope.since.is_none()
+        {
+            resident.graphs.truncate(3);
+            resident.graphs.push_front((req.clone(), next, state));
+            &resident.graphs[0].1
+        } else {
+            &next
+        }
+    };
     if req.run {
-        validate_run(&graph)?;
+        validate_run(graph)?;
     }
-    let paths = engine.build(&graph, req.release, &ts, false).await?;
+    let paths = engine.build(graph, req.release, false).await?;
     cache::report_reuse();
     let mut outputs = Vec::new();
-    for (name, product) in graph.roots.into_iter().zip(paths) {
+    for (name, product) in graph.roots.iter().cloned().zip(paths) {
         let product = if req.run {
             product.for_run(&graph.nodes[&name].kind)?
         } else {
@@ -207,6 +252,7 @@ async fn handle(
     mut stream: UnixStream,
     id: &str,
     engine: &engine::Engine,
+    resident: &mut Resident,
 ) -> Result<Option<UnixStream>> {
     ensure!(
         sockopt::socket_peercred(&stream)?.uid == geteuid(),
@@ -234,15 +280,18 @@ async fn handle(
     };
     let out = fds.next().context("missing stdout")?;
     let err = fds.next().context("missing stderr")?;
-    let req: Request = serde_json::from_reader((&stream).take(4 * 1024 * 1024))?;
+    let req: Request =
+        serde_json::from_reader(io::BufReader::new((&stream).take(4 * 1024 * 1024)))?;
     let null = fs::File::options().write(true).open("/dev/null")?;
     dup2_stdout(out)?;
     dup2_stderr(err)?;
-    let result = build(engine, req).await.map_err(|e| format!("{e:#}"));
+    let result = build(engine, resident, req)
+        .await
+        .map_err(|e| format!("{e:#}"));
     let _ = io::stdout().flush();
     dup2_stdout(&null)?;
     dup2_stderr(&null)?;
-    serde_json::to_writer(&stream, &result)?;
+    stream.write_all(&serde_json::to_vec(&result)?)?;
     Ok(None)
 }
 
@@ -255,6 +304,7 @@ pub async fn serve() -> Result<()> {
         tv_sec: 5,
         tv_nsec: 0,
     };
+    let mut resident = Resident::default();
     let mut idle = Instant::now();
     loop {
         if poll(&mut [PollFd::new(&listener, PollFlags::IN)], Some(&timeout))? == 0 {
@@ -265,7 +315,7 @@ pub async fn serve() -> Result<()> {
             continue;
         }
         let (stream, _) = listener.accept()?;
-        if let Ok(Some(mut stream)) = handle(stream, &id, &engine).await {
+        if let Ok(Some(mut stream)) = handle(stream, &id, &engine, &mut resident).await {
             drop(listener);
             stream.write_all(b"X")?;
             break;

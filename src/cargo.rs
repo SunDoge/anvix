@@ -4,7 +4,7 @@ use super::*;
 use allocative::Allocative;
 use cargo_metadata::{Message, Metadata, MetadataCommand, Package, Target};
 use graph::{Kind, Rule};
-use std::sync::Mutex;
+use std::sync::{Arc, LazyLock, Mutex};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Allocative)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -31,6 +31,8 @@ pub struct Options {
     pub gated: bool,
     #[serde(skip)]
     pub direct: bool,
+    #[serde(skip)]
+    manifests: Vec<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -51,15 +53,142 @@ struct LocalDependency {
     platform: Option<String>,
 }
 
-pub fn metadata(manifest: &Path, locked: bool) -> Result<Metadata> {
+// Metadata and artifact reuse share the same configuration dependencies.
+fn configuration(state: &mut incremental::Snapshot, dir: &Path) -> Option<()> {
+    for name in ["cargo", "rustc"] {
+        state.file(&find(name).ok()?)?;
+    }
+    let home = PathBuf::from(env::var_os("HOME")?);
+    let cargo = env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".cargo"));
+    let rustup = env::var_os("RUSTUP_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".rustup"));
+    state.add(&rustup.join("settings.toml"))?;
+    let tools = rustup.join("toolchains");
+    state.add(&tools)?;
+    if tools.is_dir() {
+        for item in fs::read_dir(&tools).ok()? {
+            let dir = item.ok()?.path();
+            state.add(&dir.join("bin/rustc"))?;
+            state.add(&dir.join("bin/cargo"))?;
+        }
+    }
+    for file in ["config", "config.toml"] {
+        state.add(&cargo.join(file))?;
+    }
+    for parent in dir.ancestors() {
+        for file in [
+            ".cargo/config",
+            ".cargo/config.toml",
+            "rust-toolchain",
+            "rust-toolchain.toml",
+            ".mise.toml",
+            "mise.toml",
+            ".tool-versions",
+        ] {
+            state.add(&parent.join(file))?;
+        }
+    }
+    Some(())
+}
+
+fn manifests(meta: &Metadata, state: &mut incremental::Snapshot) -> Option<Vec<PathBuf>> {
+    let cwd = env::current_dir().ok()?;
+    let root = meta.workspace_root.as_std_path();
+    root.strip_prefix(&cwd).ok()?;
+    let mut paths = vec![root.join("Cargo.toml")];
+    for p in meta.workspace_packages() {
+        let file = p.manifest_path.as_std_path();
+        if files::ignored(file.strip_prefix(&cwd).ok()?) || file.canonicalize().ok()? != file {
+            return None;
+        }
+        paths.push(file.to_owned());
+    }
+    for path in &paths {
+        state.file(path)?;
+    }
+    paths.push(root.join("Cargo.lock"));
+    state.add(paths.last()?)?;
+    configuration(state, &cwd)?;
+    Some(paths)
+}
+
+struct Artifact {
+    epoch: u64,
+    path: PathBuf,
+    inputs: incremental::Snapshot,
+}
+
+fn remember_artifact(opts: &Options, dir: &Path, binary: &Path) -> Option<Artifact> {
+    let mut inputs = incremental::Snapshot::default();
+    configuration(&mut inputs, dir)?;
+    for p in &opts.manifests {
+        inputs.file(p)?;
+    }
+    let depfile = binary.with_extension("d");
+    let paths = incremental::dependencies(&depfile, binary.to_str()?)?;
+    for p in paths {
+        if !p.is_absolute() {
+            return None;
+        }
+        inputs.file(&p)?;
+    }
+    if !binary.is_file() {
+        return None;
+    }
+    inputs.add(binary)?;
+    inputs.add(&depfile)?;
+    Some(Artifact {
+        epoch: incremental::epoch()?,
+        path: binary.to_owned(),
+        inputs,
+    })
+}
+
+struct Workspace {
+    layout: u64,
+    config: incremental::Snapshot,
+    meta: Arc<Metadata>,
+}
+
+pub fn metadata(manifest: &Path, locked: bool) -> Result<Arc<Metadata>> {
+    static WORKSPACES: LazyLock<quick_cache::sync::Cache<(PathBuf, bool), Arc<Workspace>>> =
+        LazyLock::new(|| quick_cache::sync::Cache::new(16));
+    let id = (manifest.to_owned(), locked);
+    if let Some(layout) = incremental::structure()
+        && let Some(entry) = WORKSPACES.get(&id)
+        && entry.layout == layout
+        && entry.config.valid()
+    {
+        trace::span("cargo", "metadata reuse").outcome = "hit";
+        return Ok(entry.meta.clone());
+    }
     let _meta = trace::span("cargo", "metadata");
     let mut cmd = MetadataCommand::new();
     cmd.manifest_path(manifest).no_deps();
     if locked {
         cmd.other_options(vec!["--locked".into()]);
     }
-    cmd.exec()
-        .with_context(|| format!("cargo metadata for {}", manifest.display()))
+    let meta = Arc::new(
+        cmd.exec()
+            .with_context(|| format!("cargo metadata for {}", manifest.display()))?,
+    );
+    let mut config = incremental::Snapshot::default();
+    if let Some(layout) = incremental::structure()
+        && manifests(&meta, &mut config).is_some()
+    {
+        WORKSPACES.insert(
+            id,
+            Arc::new(Workspace {
+                layout,
+                config,
+                meta: meta.clone(),
+            }),
+        );
+    }
+    Ok(meta)
 }
 
 fn library(t: &Target) -> bool {
@@ -123,7 +252,7 @@ fn selected(mut options: Options, p: &Package) -> Result<Options> {
 }
 
 // Only estimate local required-features for wildcard selection. Cargo handles
-// actual feature resolution, including dependency features, on every build.
+// actual feature resolution, including dependency features, when compiling.
 fn enabled_features<'a>(opts: &'a Options, p: &'a Package) -> std::collections::BTreeSet<&'a str> {
     let mut pending = opts.features.iter().map(String::as_str).collect::<Vec<_>>();
     if !opts.no_default_features {
@@ -239,6 +368,26 @@ pub fn expand(
                 e.insert(meta)
             }
         };
+        let mut options = opts.clone();
+        incremental::track(|state| {
+            let paths = manifests(meta, state)?;
+            // Only local packages with known path edges and no custom build
+            // commands can be validated by Cargo's exported dep-info alone.
+            if meta.packages.iter().all(|p| {
+                !p.targets.iter().any(|t| t.is_custom_build())
+                    && p.dependencies.iter().all(|dep| {
+                        dep.path.as_ref().is_none_or(|path| {
+                            meta.packages
+                                .iter()
+                                .any(|other| other.manifest_path.parent() == Some(path.as_path()))
+                        })
+                    })
+            }) {
+                options.manifests = paths;
+            }
+            Some(())
+        });
+        let opts = &options;
         if matches!(rule.kind, Kind::CargoWorkspace(_)) {
             import_workspace(opts, meta, &manifest, &mut out)?;
             continue;
@@ -363,7 +512,9 @@ pub fn build(
     zig: bool,
 ) -> Result<PathBuf> {
     let waiting = trace::span("cargo", "output lock");
-    let _guard = CARGO_OUTPUT.lock().unwrap();
+    let _guard = CARGO_OUTPUT
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     drop(waiting);
     let native = !links.is_empty();
     cmd.args(opts.args(
@@ -387,7 +538,36 @@ pub fn build(
         }
         cmd.args(["-C", "link-arg=-lstdc++"]);
     }
-    let binary = artifact(&mut cmd, Some(&opts.package_id), opts.bin.as_deref())?;
+    static ARTIFACTS: LazyLock<quick_cache::sync::Cache<String, Arc<Artifact>>> =
+        LazyLock::new(|| quick_cache::sync::Cache::new(128));
+    let eligible = !opts.manifests.is_empty()
+        && !native
+        && !zig
+        && opts.target.is_none()
+        && opts.env.is_empty()
+        && cmd.get_envs().next().is_none()
+        && ["RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"]
+            .iter()
+            .all(|k| env::var_os(k).is_none());
+    let id = key((name, opts, release, cmd.get_program().as_encoded_bytes()))?;
+    let binary = if eligible
+        && let Some(hit) = ARTIFACTS.get(&id)
+        && Some(hit.epoch) == incremental::epoch()
+        && hit.inputs.valid()
+    {
+        trace::span("cargo", "dep-info").outcome = "hit";
+        eprintln!(" HIT  {}", hit.path.display());
+        hit.path.clone()
+    } else {
+        let binary = artifact(&mut cmd, Some(&opts.package_id), opts.bin.as_deref())?;
+        if eligible
+            && let Some(dir) = cmd.get_current_dir().and_then(|d| d.canonicalize().ok())
+            && let Some(entry) = remember_artifact(opts, &dir, &binary)
+        {
+            ARTIFACTS.insert(id, Arc::new(entry));
+        }
+        binary
+    };
     if opts.direct {
         return Ok(binary);
     }
@@ -402,6 +582,7 @@ pub fn artifact(cmd: &mut Command, package_id: Option<&str>, bin: Option<&str>) 
     let mut event = trace::span("cargo", "compile");
     event.outcome = "failed";
     eprintln!(" CARGO  {cmd:?}");
+    let _slot = scheduler::command(cmd)?;
     let out = cmd.stderr(std::process::Stdio::inherit()).output()?;
     ensure!(out.status.success(), "Cargo build failed");
     for msg in Message::parse_stream(out.stdout.as_slice()) {

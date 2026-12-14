@@ -1,0 +1,202 @@
+//! In-process TypeScript frontend. Only the declared files and embedded libs
+//! exist in this filesystem, including during module and config resolution.
+use super::*;
+use std::sync::{Arc, Mutex};
+use tsrs_compiler::{self as compiler, diagnosticwriter};
+use tsrs_core::{P, tspath::ComparePathsOptions};
+use tsrs_incremental::{self as incremental, emit::ProgramLike};
+use tsrs_tsoptions::ParseConfigHost;
+use tsrs_vfs::{FS, bundled, vfstest};
+
+const ROOT: &str = "/src";
+struct Host(Arc<dyn FS>);
+impl ParseConfigHost for Host {
+    fn fs(&self) -> &dyn FS {
+        self.0.as_ref()
+    }
+    fn get_current_directory(&self) -> &str {
+        ROOT
+    }
+}
+
+pub type Modules = BTreeMap<String, String>;
+
+const INFO: &str = "anvix.tsbuildinfo";
+
+#[derive(Default)]
+pub struct Snapshot {
+    pub modules: Modules,
+    info: String,
+}
+
+impl Snapshot {
+    pub fn read(dir: &Path) -> Result<Self> {
+        Ok(Self {
+            modules: serde_json::from_slice(&fs::read(dir.join("modules.json"))?)?,
+            info: fs::read_to_string(dir.join(INFO))?,
+        })
+    }
+
+    pub fn write(&self, dir: &Path) -> Result<()> {
+        fs::write(dir.join("modules.json"), serde_json::to_vec(&self.modules)?)?;
+        fs::write(dir.join(INFO), &self.info)?;
+        Ok(())
+    }
+}
+
+pub fn compile(mut files: Modules, previous: Option<Snapshot>, package: &Path) -> Result<Snapshot> {
+    let mut saved = previous.unwrap_or_default();
+    // A BOM-only edit changes the action hash but not tsrs's normalized
+    // input. With no affected files tsrs emits neither new JS nor new info.
+    if !saved.info.is_empty() {
+        files.insert(INFO.into(), saved.info.clone());
+    }
+    // Release configuration and diagnostic allocations with each compilation.
+    let region = tsrs_core::arena::Region::new(64 << 10);
+    let _scope = region.enter();
+    let fs = vfstest::from_map(
+        files
+            .into_iter()
+            .map(|(name, body)| (format!("{ROOT}/{name}"), body)),
+        true,
+    );
+    let host = Host(Arc::new(bundled::wrap_fs(fs)));
+    let format = diagnosticwriter::FormattingOptions {
+        compare_paths_options: ComparePathsOptions {
+            current_directory: ROOT.into(),
+            use_case_sensitive_file_names: true,
+        },
+        new_line: "\n".into(),
+    };
+    let report = |errors: Vec<_>| -> Result<()> {
+        if errors.is_empty() {
+            return Ok(());
+        }
+        let mut message = Vec::new();
+        for diagnostic in compiler::sort_and_deduplicate_diagnostics(&errors) {
+            diagnosticwriter::write_format_diagnostic(&mut message, diagnostic, &format);
+        }
+        bail!("{}", String::from_utf8_lossy(&message).trim_end())
+    };
+    let (config, errors) = tsrs_tsoptions::get_parsed_command_line_of_config_file(
+        "/src/tsconfig.json",
+        None,
+        None,
+        &host,
+        None,
+    );
+    report(errors)?;
+    let config = config.context("invalid embedded TypeScript configuration")?;
+    let compiler_host =
+        compiler::new_cached_fs_compiler_host(ROOT, host.0, &bundled::lib_path(), None, None, None);
+    let ctx = compiler::Context::background();
+    let config = P::new(config);
+    let old = incremental::read_build_info_program(
+        config,
+        &*incremental::new_build_info_reader_with_canonical_diagnostics(
+            compiler_host.clone(),
+            false,
+        ),
+        &*compiler_host,
+    );
+    if old.is_none() {
+        saved = Snapshot::default();
+    }
+    let mut options = compiler::ProgramOptions::new(config, compiler_host.clone());
+    options.canonical_diagnostics = false;
+    // Each package is small. Keep parser allocations in the caller's
+    // scoped arena instead of retaining data on worker threads.
+    options.single_threaded = tsrs_core::Tristate::True;
+    options.checker_regions = true;
+    options.checker_diagnostic_regions = true;
+    let program = compiler::new_program(&ctx, options)
+        .map_err(|_| anyhow::anyhow!("TypeScript compilation cancelled"))?;
+    let result = (|| {
+        let current = incremental::new_program(
+            program,
+            old,
+            incremental::create_host(compiler_host),
+            None,
+            false,
+        )
+        .get();
+        let errors = compiler::get_diagnostics_of_any_program_like(
+            &ctx,
+            &current,
+            None,
+            false,
+            &mut |ctx, file| current.get_bind_diagnostics(ctx, file),
+            &mut |ctx, file| current.get_semantic_diagnostics(ctx, file),
+        );
+        // tsrs shares the exact diagnostics Arc for an unaffected file.
+        // A fresh, empty diagnostics list still counts as a real check.
+        for file in program.source_files() {
+            let path = file.path();
+            let Some(relative) = path.as_str().strip_prefix("/src/") else {
+                continue;
+            };
+            let Some(now) = current.snapshot.semantic_diagnostics_per_file.load(path) else {
+                continue;
+            };
+            let reused = old
+                .and_then(|p| p.snapshot.semantic_diagnostics_per_file.load(path))
+                .is_some_and(|before| Arc::ptr_eq(&before, &now));
+            trace::span("ts-check", &package.join(relative).to_string_lossy()).outcome =
+                if reused { "reused" } else { "checked" };
+        }
+        report(errors)?;
+        let output = Mutex::new(saved);
+        let emit = current
+            .emit(
+                &ctx,
+                compiler::EmitOptions {
+                    write_file: Some(&|name, body, _| {
+                        let mut output = output.lock().unwrap();
+                        if name == "/src/anvix.tsbuildinfo" {
+                            output.info = body.into();
+                            return Ok(());
+                        }
+                        let module = name
+                            .strip_prefix("/js/")
+                            .ok_or_else(|| format!("unexpected compiler output {name}"))?;
+                        output.modules.insert(module.into(), body.into());
+                        Ok(())
+                    }),
+                    ..Default::default()
+                },
+            )
+            .context("TypeScript emit cancelled")?;
+        report(emit.diagnostics)?;
+        ensure!(!emit.emit_skipped, "TypeScript emit skipped");
+        let output = output.into_inner().unwrap();
+        ensure!(!output.info.is_empty(), "missing TypeScript build info");
+        Ok(output)
+    })();
+    // SAFETY: this one-shot program was never shared or updated. All compiler
+    // work is joined and only owned strings escape, including on diagnostics.
+    unsafe { compiler::free_unshared_program(program) };
+    result
+}
+
+// Explicit tool actions need tsc's CLI parsing and real project filesystem.
+// They run in a fresh Anvix process, keeping CLI globals out of the daemon.
+pub fn driver(args: Vec<String>) -> Result<()> {
+    use tsrs_execute::{execute, sys, tsc};
+    let sys = Box::leak(Box::new(sys::new_system()));
+    let result = execute::command_line(&compiler::Context::background(), sys, args);
+    tsc::System::flush(sys);
+    ensure!(
+        matches!(result.status, tsc::ExitStatus::Success),
+        "tsrs exited with status {}",
+        result.status as i32
+    );
+    Ok(())
+}
+
+pub fn prefix(tool: &str) -> &'static [&'static str] {
+    if tool == "tsrs" { &["tsrs", "--"] } else { &[] }
+}
+
+pub fn fingerprint() -> Result<String> {
+    hash(&env::current_exe()?)
+}

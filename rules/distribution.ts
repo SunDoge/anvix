@@ -5,7 +5,6 @@ export const distribution = rule<
   implementation(ctx, {cli}) {
     const executable = ctx.actions.run({
       tool: cli,
-      srcs: ["package-lock.json"],
       args: ["bundle", "{dir}/dist"],
       out: ctx.declareFile("dist/anvix"),
     });

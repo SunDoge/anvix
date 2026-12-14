@@ -204,3 +204,83 @@ fn main() { println!("{}", include_str!(env!("SDK_INPUT"))); }
     assert!(tests.contains("PASS //:check") && tests.contains("PASS //:direct"));
     assert!(cli(d, &["run", ":host"]).contains(std::env::consts::ARCH));
 }
+
+#[test]
+#[ignore = "requires npm and Node"]
+fn npm_workspace_cache_restoration_invalidation_and_services() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(
+        d.join("package.json"),
+        r#"{"private":true,"workspaces":["pkg/*"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"const ws = js_workspace();
+        const build = ws.task("build", {
+            inputs:["src/**"], outputs:["dist/**","!dist/scratch/**"], env:["MODE"],
+        });
+        build.dependsOn(build.upstream());
+        ws.task("test", {deps:[build]});
+        ws.service("dev", {deps:[build.upstream()]});
+    "#,
+    )
+    .unwrap();
+    for name in ["ui", "web"] {
+        let dir = d.join("pkg").join(name);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        let src = if name == "ui" {
+            "src/data"
+        } else {
+            "../ui/dist/out"
+        };
+        fs::write(dir.join("src/data"), "one").unwrap();
+        let deps = if name == "web" {
+            serde_json::json!({"ui":"*"})
+        } else {
+            serde_json::json!({})
+        };
+        let build =
+            format!("mkdir -p dist/scratch && cat {src} > dist/out && touch dist/scratch/tmp");
+        let dev = if name == "web" {
+            "while [ ! -f ../ui/ready ]; do sleep .05; done; echo both-started"
+        } else {
+            "touch ready; sleep 3"
+        };
+        fs::write(dir.join("package.json"),serde_json::json!({"name":name,"dependencies":deps,"scripts":{"build":build,"test":"test -f dist/out","dev":dev}}).to_string()).unwrap();
+    }
+    let build = || cli(d, &["build", "--filter", "web"]);
+    let first = build();
+    assert!(
+        first.contains("RUN  //pkg/ui:build") && first.contains("RUN  //pkg/web:build"),
+        "{first}"
+    );
+    let output = d.join("pkg/web/dist/out");
+    fs::remove_dir_all(d.join("pkg/web/dist")).unwrap();
+    assert!(build().contains("RESTORE  //pkg/web:build"));
+    assert!(!d.join("pkg/web/dist/scratch/tmp").exists());
+    assert_eq!(fs::read_to_string(&output).unwrap(), "one");
+    fs::write(&output, "damaged").unwrap();
+    assert!(build().contains("HIT  //pkg/web:build"));
+    assert_eq!(fs::read_to_string(&output).unwrap(), "one");
+    fs::write(d.join("pkg/ui/src/data"), "two").unwrap();
+    assert!(build().contains("RUN  //pkg/web:build"));
+    assert_eq!(fs::read_to_string(output).unwrap(), "two");
+    fs::write(d.join("package-lock.json"), "{}").unwrap();
+    assert!(build().contains("RUN  //pkg/ui:build"));
+    let changed = Command::new(env!("CARGO_BIN_EXE_anvix"))
+        .current_dir(d)
+        .args(["build", "--filter", "web"])
+        .env("MODE", "new")
+        .output()
+        .unwrap();
+    assert!(
+        changed.status.success()
+            && String::from_utf8_lossy(&changed.stderr).contains("RUN  //pkg/web:build")
+    );
+    cli(d, &["test"]);
+    assert!(cli(d, &["test"]).contains("HIT  //pkg/web:test"));
+    assert!(cli(d, &["run", "dev"]).contains("both-started"));
+    cli(d, &["daemon", "stop"]);
+}

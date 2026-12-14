@@ -1,5 +1,5 @@
 //! Persistent fingerprints for a single Linux workspace. The project lock
-//! serializes writers across processes. DICE workers only lock around SQL.
+//! serializes writers across processes. Only the SQLite connection needs a global lock.
 use super::*;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
@@ -12,20 +12,17 @@ use std::{
 
 // The worker handles exactly one workspace. Keep a bounded set of stable
 // fingerprints between requests, without keeping a SQLite connection open.
-type HotIndex = std::collections::HashMap<[u8; 56], blake3::Hash>;
-static HOT: OnceLock<Mutex<HotIndex>> = OnceLock::new();
+const HOT_CAPACITY: usize = 16_384;
+type HotIndex = quick_cache::sync::Cache<[u8; 56], blake3::Hash>;
+static HOT: OnceLock<HotIndex> = OnceLock::new();
 
 pub fn enable_memory_index() {
-    HOT.get_or_init(Default::default);
+    HOT.get_or_init(|| HotIndex::new(HOT_CAPACITY));
 }
 
 fn remember(stamp: [u8; 56], digest: blake3::Hash) {
     if let Some(index) = HOT.get() {
-        let mut entries = index.lock().unwrap();
-        if entries.len() >= 16384 {
-            entries.clear();
-        }
-        entries.insert(stamp, digest);
+        index.insert(stamp, digest);
     }
 }
 
@@ -40,19 +37,36 @@ fn ctime(meta: &fs::Metadata) -> u64 {
         .saturating_add(meta.ctime_nsec() as u64)
 }
 
-pub fn stats() -> (u64, u64, u64) {
-    (
-        HASHED.load(Relaxed),
-        REUSED.load(Relaxed),
-        BYTES.load(Relaxed),
-    )
-}
 static BYTES: AtomicU64 = AtomicU64::new(0);
+static HASHED: AtomicU64 = AtomicU64::new(0);
+static MEMORY_HITS: AtomicU64 = AtomicU64::new(0);
+static SQLITE_HITS: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Serialize, Deserialize)]
+pub struct Hits {
+    pub memory: u64,
+    pub sqlite: u64,
+}
+
+impl Hits {
+    pub fn total(&self) -> u64 {
+        self.memory + self.sqlite
+    }
+}
+
+pub fn stats() -> (u64, u64, Hits) {
+    let hits = Hits {
+        memory: MEMORY_HITS.load(Relaxed),
+        sqlite: SQLITE_HITS.load(Relaxed),
+    };
+    (HASHED.load(Relaxed), BYTES.load(Relaxed), hits)
+}
 
 pub fn reset_stats() {
     BYTES.store(0, Relaxed);
     HASHED.store(0, Relaxed);
-    REUSED.store(0, Relaxed);
+    MEMORY_HITS.store(0, Relaxed);
+    SQLITE_HITS.store(0, Relaxed);
 }
 
 pub fn begin(lock: &fs::File) -> Result<()> {
@@ -61,9 +75,6 @@ pub fn begin(lock: &fs::File) -> Result<()> {
     CUTOFF.store(ctime(&lock.metadata()?), Relaxed);
     Ok(())
 }
-
-static REUSED: AtomicU64 = AtomicU64::new(0);
-static HASHED: AtomicU64 = AtomicU64::new(0);
 
 pub struct Index;
 
@@ -85,10 +96,12 @@ impl Drop for Index {
     fn drop(&mut self) {
         DB.lock().unwrap().take();
         if env::var_os("ANVIX_STATS").is_some() {
+            let (hashed, _, hits) = stats();
             eprintln!(
-                " BLAKE3  reused={} hashed={}",
-                REUSED.load(Relaxed),
-                HASHED.load(Relaxed)
+                " BLAKE3  reused={} hashed={hashed} memory={} sqlite={}",
+                hits.total(),
+                hits.memory,
+                hits.sqlite
             );
         }
     }
@@ -125,11 +138,8 @@ pub fn digest(path: &Path, meta: &fs::Metadata) -> Result<blake3::Hash> {
     let before = stamp(meta);
     let stable = !recent(meta);
     if stable && env::var_os("ANVIX_REHASH").is_none() {
-        if let Some(digest) = HOT
-            .get()
-            .and_then(|index| index.lock().unwrap().get(&before).copied())
-        {
-            REUSED.fetch_add(1, Relaxed);
+        if let Some(digest) = HOT.get().and_then(|index| index.get(&before)) {
+            MEMORY_HITS.fetch_add(1, Relaxed);
             return Ok(digest);
         }
         let guard = DB.lock().unwrap();
@@ -141,7 +151,7 @@ pub fn digest(path: &Path, meta: &fs::Metadata) -> Result<blake3::Hash> {
             && let Ok(digest) = blake3::Hash::from_slice(&bytes)
         {
             remember(before, digest);
-            REUSED.fetch_add(1, Relaxed);
+            SQLITE_HITS.fetch_add(1, Relaxed);
             return Ok(digest);
         }
     }

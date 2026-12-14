@@ -19,9 +19,20 @@ tempfile = "3"
 dice = { git = "https://github.com/facebook/buck2", rev = "7e13feff11289c4564c0d6b23649c09227af1bd0" }
 pagable = { git = "https://github.com/facebook/buck2", rev = "7e13feff11289c4564c0d6b23649c09227af1bd0" }
 allocative = { git = "https://github.com/facebook/buck2", rev = "7e13feff11289c4564c0d6b23649c09227af1bd0" }
-tokio = { version="1", features=["rt-multi-thread","macros"] }
+tokio = { version="1", features=["rt","sync"] }
 async-trait = "0.1"
 derive_more = {version="2", features=["display"]}
 usage-rs = { version = "7.6.0", default-features = false, features = ["help", "diagnostics", "completions"] }
+tsrs_compiler = "=7.1.0-rc.4"
+tsrs_core = "=7.1.0-rc.4"
+tsrs_tsoptions = "=7.1.0-rc.4"
+tsrs_incremental = "=7.1.0-rc.4"
+tsrs_execute = "=7.1.0-rc.4"
+tsrs_vfs = "=7.1.0-rc.4"
+quick_cache = "0.8.0"
+inotify = { version = "0.11.5", default-features = false }
+jobserver = "0.1.35"
+signal-hook = "0.4.5"
+yaml-rust2 = { version = "0.13.2", default-features = false }
 [profile.release]
 opt-level=2

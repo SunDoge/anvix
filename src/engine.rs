@@ -8,12 +8,14 @@ use dice::{
 };
 use graph::{Graph, Kind, Rule, package};
 use pagable::{Pagable, pagable_typetag};
-use std::sync::Arc;
+use rayon::prelude::*;
+use std::sync::{Arc, LazyLock};
 
 #[derive(Clone, Debug, PartialEq, Eq, Allocative, Serialize, Deserialize)]
 pub struct Product {
     pub path: PathBuf,
     in_package: bool,
+    pub service: bool,
     args: Vec<String>,
     env: BTreeMap<String, String>,
 }
@@ -23,6 +25,7 @@ impl Product {
         Self {
             path,
             in_package: false,
+            service: false,
             args: vec![],
             env: BTreeMap::new(),
         }
@@ -54,12 +57,19 @@ impl Product {
         }
         Ok(self)
     }
-    pub fn invoke(&self, name: &str, args: impl IntoIterator<Item = String>) -> Result<()> {
+    pub fn command(&self, name: &str) -> Command {
         let mut cmd = Command::new(&self.path);
         if self.in_package {
             cmd.current_dir(Path::new(".").join(package(name)));
         }
-        run(cmd.envs(&self.env).args(&self.args).args(args))
+        cmd.envs(&self.env).args(&self.args);
+        cmd
+    }
+    pub fn test(&self, name: &str) -> Result<()> {
+        run(&mut self.command(name))
+    }
+    pub fn invoke(&self, name: &str, args: impl IntoIterator<Item = String>) -> Result<()> {
+        invoke(self.command(name).args(args))
     }
 }
 
@@ -69,7 +79,6 @@ struct Input {
     exe: PathBuf,
     fingerprint: String,
     release: bool,
-    ts: PathBuf,
     includes: Vec<PathBuf>,
 }
 
@@ -77,8 +86,86 @@ pub fn tool_index(tool: &str) -> Option<usize> {
     tool.strip_prefix("{dep:")?.strip_suffix('}')?.parse().ok()
 }
 
+// A scan can be larger than the shared fingerprint LRU. Revalidate stamps
+// in parallel (including mmap writes and symlink targets), and update only
+// changed digests. Keep the same ordered action key as the scalar path.
+struct Batch {
+    entries: Vec<([u8; 56], blake3::Hash)>,
+    digest: String,
+}
+fn batch_fingerprint(
+    pkg: &Path,
+    srcs: &[String],
+    headers: &[String],
+    tool: &str,
+    salt: Option<String>,
+) -> Result<String> {
+    static BATCHES: LazyLock<quick_cache::sync::Cache<String, Arc<Batch>>> =
+        LazyLock::new(|| quick_cache::sync::Cache::new(16));
+    let id = key((pkg, srcs, headers, tool, &salt))?;
+    let previous = BATCHES.get(&id);
+    let mut event = trace::span("inputs", "batch");
+    let mut entries;
+    let mut stable = true;
+    if let Some(batch) = previous {
+        let changes = srcs
+            .par_iter()
+            .chain(headers.par_iter())
+            .zip(&batch.entries)
+            .enumerate()
+            .filter_map(|(i, (file, (stamp, _)))| {
+                let path = pkg.join(file);
+                let meta = path.metadata().with_context(|| path.display().to_string());
+                match meta {
+                    Ok(m) if fingerprint::stamp(&m) == *stamp => None,
+                    other => Some(other.map(|m| (i, path, m))),
+                }
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if changes.is_empty() {
+            event.outcome = "hit";
+            return Ok(batch.digest.clone());
+        }
+        event.outcome = "update";
+        entries = batch.entries.clone();
+        for (i, path, meta) in changes {
+            stable &= !fingerprint::recent(&meta);
+            entries[i] = (
+                fingerprint::stamp(&meta),
+                fingerprint::digest(&path, &meta)?,
+            );
+        }
+    } else {
+        event.outcome = "miss";
+        entries = Vec::with_capacity(srcs.len() + headers.len());
+        for file in srcs.iter().chain(headers) {
+            let path = pkg.join(file);
+            let meta = path
+                .metadata()
+                .with_context(|| path.display().to_string())?;
+            stable &= !fingerprint::recent(&meta);
+            entries.push((
+                fingerprint::stamp(&meta),
+                fingerprint::digest(&path, &meta)?,
+            ));
+        }
+    }
+    let files: Vec<_> = entries.iter().map(|(_, hash)| hash.to_string()).collect();
+    let digest = key((files, tool, salt))?;
+    if stable {
+        BATCHES.insert(
+            id,
+            Arc::new(Batch {
+                entries,
+                digest: digest.clone(),
+            }),
+        );
+    }
+    Ok(digest)
+}
+
 impl Input {
-    fn read(name: &str, graph: &Graph, release: bool, ts: &Path, ts_id: &str) -> Result<Self> {
+    fn read(name: &str, graph: &Graph, release: bool) -> Result<Self> {
         let pkg = Path::new(package(name));
         let mut rule = graph.nodes[name].clone();
         let mut includes = vec![];
@@ -86,6 +173,7 @@ impl Input {
             includes = cc::resolve(&mut rule, graph)?;
         }
         let tool = match &rule.kind {
+            Kind::JsTask(script) => &script.manager,
             Kind::Genrule { tool, .. }
             | Kind::CommandTest { tool, .. }
             | Kind::CommandRun { tool, .. }
@@ -104,9 +192,9 @@ impl Input {
         };
         let (exe, tool_hash) = if let Some(idx) = tool_index(tool) {
             ensure!(idx < rule.deps.len(), "invalid tool reference for {name}");
-            (PathBuf::new(), ts_id.into())
+            (PathBuf::new(), String::new())
         } else if tool == "tsrs" {
-            (ts.into(), ts_id.into())
+            (env::current_exe()?, typescript::fingerprint()?)
         } else {
             let path = if tool.contains('/') {
                 std::path::absolute(pkg.join(tool))?
@@ -116,20 +204,29 @@ impl Input {
             let digest = hash(&path)?;
             (path, digest)
         };
+        let tool_hash = if let Kind::JsTask(s) = &rule.kind {
+            s.fingerprint(&tool_hash)?
+        } else {
+            tool_hash
+        };
         let headers = rule.kind.cc().map_or(&[][..], |c| c.hdrs.as_slice());
-        let files = rule
-            .srcs
-            .iter()
-            .chain(headers)
-            .map(|s| hash(&pkg.join(s)))
-            .collect::<Result<Vec<_>>>()?;
-        let fingerprint = key((files, tool_hash, env::var("ANVIX_CACHE_SALT").ok()))?;
+        let salt = env::var("ANVIX_CACHE_SALT").ok();
+        let fingerprint = if rule.srcs.len() >= 512 && incremental::epoch().is_some() {
+            batch_fingerprint(pkg, &rule.srcs, headers, &tool_hash, salt)?
+        } else {
+            let files = rule
+                .srcs
+                .iter()
+                .chain(headers)
+                .map(|s| hash(&pkg.join(s)))
+                .collect::<Result<Vec<_>>>()?;
+            key((files, tool_hash, salt))?
+        };
         Ok(Self {
             rule,
             exe,
             fingerprint,
             release,
-            ts: ts.into(),
             includes,
         })
     }
@@ -182,6 +279,27 @@ impl Input {
         };
         let tool_path = |tool: &str| tool_index(tool).map_or(&self.exe, |idx| &deps[idx]);
         let path = match &self.rule.kind {
+            Kind::JsTask(script) => {
+                if script.task.persistent {
+                    let mut args = script.args(&self.rule.name);
+                    if script.manager == "npm" {
+                        args.push("--".into());
+                    }
+                    return Ok(Product {
+                        path: self.exe.clone(),
+                        in_package: true,
+                        service: true,
+                        args,
+                        env: BTreeMap::new(),
+                    });
+                }
+                script.build(
+                    name,
+                    &self.exe,
+                    &key((&self.rule, &self.fingerprint, self.release))?,
+                    deps,
+                )?
+            }
             Kind::ToolBuild {
                 tool,
                 args,
@@ -190,7 +308,9 @@ impl Input {
                 ..
             } => {
                 let mut cmd = Command::new(tool_path(tool));
-                cmd.current_dir(&pkg).envs(environment(env)?);
+                cmd.args(typescript::prefix(tool))
+                    .current_dir(&pkg)
+                    .envs(environment(env)?);
                 if let Some(out) = out {
                     let temp = tempfile::tempdir_in(".anvix")?;
                     let dir = temp.path().canonicalize()?;
@@ -209,8 +329,13 @@ impl Input {
             } => {
                 return Ok(Product {
                     in_package: true,
+                    service: false,
                     path: tool_path(tool).clone(),
-                    args: expand(args, None)?,
+                    args: typescript::prefix(tool)
+                        .iter()
+                        .map(|s| s.to_string())
+                        .chain(expand(args, None)?)
+                        .collect(),
                     env: environment(env)?,
                 });
             }
@@ -250,7 +375,7 @@ impl Input {
                     }
                     run(Command::new(tool_path(tool))
                         .current_dir(&pkg)
-                        .env("TSRS", &self.ts)
+                        .args(typescript::prefix(tool))
                         .envs(environment(env)?)
                         .args(expand(args, Some((&dir, &dest)))?))
                 })?
@@ -269,6 +394,7 @@ impl Input {
                     _ => {
                         return Ok(Product {
                             in_package: true,
+                            service: false,
                             path: self.exe.clone(),
                             args: opts.command("run"),
                             env,
@@ -279,6 +405,7 @@ impl Input {
             Kind::CargoTest(opts) => {
                 return Ok(Product {
                     in_package: true,
+                    service: false,
                     path: self.exe.clone(),
                     args: opts.args("test", self.release),
                     env: environment(&opts.env)?
@@ -358,7 +485,7 @@ impl Build {
             .map(|p| p.path)
             .collect::<Vec<_>>();
         let name = self.0.clone();
-        tokio::task::spawn_blocking(move || input.execute(&name, &deps)).await?
+        scheduler::dispatch(move || input.execute(&name, &deps)).await
     }
 }
 
@@ -392,25 +519,16 @@ impl Engine {
         let branch = dice.new_root().await;
         Self { dice, branch }
     }
-    pub async fn build(
-        &self,
-        graph: &Graph,
-        release: bool,
-        ts: &Path,
-        compdb: bool,
-    ) -> Result<Vec<Product>> {
+    pub async fn build(&self, graph: &Graph, release: bool, compdb: bool) -> Result<Vec<Product>> {
         let prepare = trace::span("phase", "inputs and invalidation");
         let mut inputs = vec![];
         for name in graph.nodes.keys() {
-            inputs.push((
-                Definition(name.clone()),
-                Input::read(name, graph, release, ts, &graph.compiler)?,
-            ));
+            inputs.push((Definition(name.clone()), Input::read(name, graph, release)?));
         }
         let mut update = self.dice.updater(self.branch);
         update.changed_to(inputs)?;
-        // Discover undeclared transitive headers through the compiler and let
-        // Cargo re-check its own dynamic inputs on each watch iteration.
+        // Dynamic actions must validate their own depfiles or invoke the
+        // underlying tool, even if every declared input is unchanged.
         cache::begin_verification();
         let dynamic = graph
             .nodes
@@ -421,7 +539,10 @@ impl Engine {
                     || r.kind.cargo().is_some()
                     || matches!(
                         r.kind,
-                        Kind::UvWheel(_) | Kind::UvSync(_) | Kind::ToolBuild { .. }
+                        Kind::UvWheel(_)
+                            | Kind::UvSync(_)
+                            | Kind::JsTask(_)
+                            | Kind::ToolBuild { .. }
                     )
             })
             .map(|(n, _)| Build(n.clone()))
@@ -445,7 +566,7 @@ impl Engine {
 #[pagable_typetag(DiceKeyDyn)]
 enum CargoInput {
     Native(Cpp),
-    Resource(Asset, PathBuf),
+    Resource(Asset),
 }
 
 #[async_trait]
@@ -453,12 +574,11 @@ impl Key for CargoInput {
     type Value = Result<PathBuf, String>;
     async fn compute(&self, _: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
         let job = self.clone();
-        tokio::task::spawn_blocking(move || match job {
+        scheduler::dispatch(move || match job {
             Self::Native(c) => cpp(&c),
-            Self::Resource(a, ts) => asset(&a, &ts),
+            Self::Resource(a) => asset(&a),
         })
         .await
-        .map_err(|e| e.to_string())?
         .map_err(|e| format!("{e:#}"))
     }
     fn validity(value: &Self::Value) -> bool {
@@ -472,7 +592,7 @@ impl Key for CargoInput {
     }
 }
 
-pub async fn cargo_inputs(project: &Project, ts: &Path) -> Result<Vec<PathBuf>> {
+pub async fn cargo_inputs(project: &Project) -> Result<Vec<PathBuf>> {
     let engine = Engine::new().await;
     let tx = engine.dice.updater(engine.branch).commit().await;
     let jobs = project
@@ -480,13 +600,7 @@ pub async fn cargo_inputs(project: &Project, ts: &Path) -> Result<Vec<PathBuf>> 
         .iter()
         .cloned()
         .map(CargoInput::Native)
-        .chain(
-            project
-                .assets
-                .values()
-                .cloned()
-                .map(|a| CargoInput::Resource(a, ts.to_owned())),
-        )
+        .chain(project.assets.values().cloned().map(CargoInput::Resource))
         .collect::<Vec<_>>();
     tx.ctx()
         .compute_join(jobs, async |ctx, job| {

@@ -139,10 +139,53 @@ fn lookup(dir: &Path, stamp: &Path, id: &str, name: &str) -> Result<(bool, Manif
     Ok((true, expected))
 }
 
+// An advisory pointer to the last successful action in a series. Resolve
+// through the normal manifest checks before using any incremental inputs.
+pub fn previous(series: &str, name: &str) -> Option<PathBuf> {
+    let root = Path::new(".anvix/cache/blake3-v1");
+    let revision = fs::read_to_string(root.join("previous").join(series)).ok()?;
+    blake3::Hash::from_hex(&revision).ok()?;
+    let id = key((series, revision)).ok()?;
+    let dir = root.join(&id);
+    lookup(&dir, &dir.with_extension("json"), &id, name).ok()?;
+    Some(dir)
+}
+
+pub fn remember(series: &str, revision: &str) -> Result<()> {
+    let dir = Path::new(".anvix/cache/blake3-v1/previous");
+    fs::create_dir_all(dir)?;
+    let mut temp = NamedTempFile::new_in(dir)?;
+    temp.write_all(revision.as_bytes())?;
+    temp.persist(dir.join(series))?;
+    Ok(())
+}
+
+// A remembered compiler result is only a recipe hint. Verify or restore
+// the object exactly as for an ordinary action before skipping preprocessing.
+pub fn reuse(label: &str, id: &str, name: &str) -> Option<PathBuf> {
+    let dir = Path::new(".anvix/cache/blake3-v1").join(id);
+    let mut event = trace::span("cache", label);
+    event.outcome = "miss";
+    let (restored, _) = lookup(&dir, &dir.with_extension("json"), id, name).ok()?;
+    event.outcome = if restored { "restore" } else { "hit" };
+    eprintln!(" {}  {label}", if restored { "RESTORE" } else { "HIT" });
+    dir.join(name).canonicalize().ok()
+}
+
 fn cached(
     label: &str,
     id: &str,
     name: &str,
+    build: impl FnOnce(&Path) -> Result<Manifest>,
+) -> Result<(PathBuf, Manifest)> {
+    cached_with_fetch(label, id, name, |_| Ok(None), build)
+}
+
+fn cached_with_fetch(
+    label: &str,
+    id: &str,
+    name: &str,
+    fetch: impl FnOnce(&Path) -> Result<Option<Manifest>>,
     build: impl FnOnce(&Path) -> Result<Manifest>,
 ) -> Result<(PathBuf, Manifest)> {
     let dir = Path::new(".anvix/cache/blake3-v1").join(id);
@@ -161,15 +204,20 @@ fn cached(
         }
         fs::remove_file(&stamp)?;
     }
-    eprintln!(" RUN  {label}");
     if dir.exists() {
         fs::remove_dir_all(&dir)?;
     }
     fs::create_dir_all(&dir)?;
-    let entries = build(&dir)?;
+    let (entries, outcome) = if let Some(entries) = fetch(&dir)? {
+        eprintln!(" REMOTE  {label}");
+        (entries, "remote")
+    } else {
+        eprintln!(" RUN  {label}");
+        (build(&dir)?, "run")
+    };
     ensure!(output.is_file(), "missing output {}", output.display());
     store(&dir, &stamp, id, &entries)?;
-    cache.outcome = "run";
+    cache.outcome = outcome;
     Ok((output.canonicalize()?, entries))
 }
 
@@ -319,4 +367,190 @@ pub fn snapshot(label: &str, out: &str, dir: &Path) -> Result<PathBuf> {
         Ok(entries)
     })
     .map(|(p, _)| p)
+}
+
+// Optional trusted HTTP object store. Publish the action manifest last,
+// so an interrupted upload can never advertise a complete action.
+struct Remote(String);
+
+impl Remote {
+    fn transfer(&self, key: &str, path: &Path, upload: bool) -> Result<()> {
+        ensure!(
+            self.0.starts_with("https://") || self.0.starts_with("http://"),
+            "expected HTTP cache URL"
+        );
+        let mut cmd = Command::new("curl");
+        cmd.args([
+            "--disable",
+            "--globoff",
+            "--silent",
+            "--fail",
+            "--connect-timeout",
+            "2",
+            "--max-time",
+            "30",
+        ]);
+        if upload {
+            cmd.arg("--upload-file")
+                .arg(path)
+                .args(["--output", "/dev/null"]);
+        } else {
+            cmd.arg("--output").arg(path);
+        }
+        cmd.arg(format!("{}/{}", self.0.trim_end_matches('/'), key));
+        let _slot = scheduler::command(&mut cmd)?;
+        ensure!(cmd.status()?.success(), "remote cache object unavailable");
+        Ok(())
+    }
+
+    fn fetch(
+        &self,
+        id: &str,
+        dir: &Path,
+        include: &[String],
+        exclude: &[String],
+    ) -> Result<Manifest> {
+        let tmp = NamedTempFile::new_in(".anvix")?;
+        self.transfer(&format!("ac/{id}"), tmp.path(), false)?;
+        let (checksum, entries): (String, Manifest) =
+            serde_json::from_reader(fs::File::open(tmp.path())?)?;
+        ensure!(
+            key((id, &entries))? == checksum && entries.contains_key(Path::new("success")),
+            "invalid remote manifest"
+        );
+        let matches = |list: &[String], file: &Path| {
+            list.iter().any(|pat| {
+                glob::Pattern::new(pat).is_ok_and(|p| {
+                    p.matches_path_with(
+                        file,
+                        glob::MatchOptions {
+                            require_literal_separator: true,
+                            ..Default::default()
+                        },
+                    )
+                })
+            })
+        };
+        for (rel, entry) in &entries {
+            if rel == Path::new("success") {
+                fs::write(dir.join(rel), id)?;
+                continue;
+            }
+            let file = rel.strip_prefix("files")?;
+            safe(file.to_str().context("invalid output path")?)?;
+            ensure!(
+                !files::ignored(file) && matches(include, file) && !matches(exclude, file),
+                "undeclared remote output"
+            );
+            ensure!(entry.mode <= 0o777, "invalid remote mode");
+            let src = blob(entry)?;
+            let dest = dir.join(rel);
+            if src.is_file() && hash(&src)? == entry.digest {
+                copy_atomic(&src, &dest, entry.mode)?;
+            } else {
+                fs::create_dir_all(dest.parent().unwrap())?;
+                self.transfer(&format!("cas/{}", entry.digest), &dest, false)?;
+                ensure!(hash(&dest)? == entry.digest, "remote digest mismatch");
+                fs::set_permissions(dest, fs::Permissions::from_mode(entry.mode))?;
+            }
+        }
+        ensure!(
+            manifest(dir)? == entries,
+            "remote outputs do not match manifest"
+        );
+        Ok(entries)
+    }
+
+    fn upload(&self, id: &str, entries: &Manifest, dir: &Path) -> Result<()> {
+        for (file, entry) in entries {
+            if file != Path::new("success") {
+                self.transfer(&format!("cas/{}", entry.digest), &blob(entry)?, true)?;
+            }
+        }
+        self.transfer(&format!("ac/{id}"), &dir.with_extension("json"), true)
+    }
+}
+
+// A script writes in its package. Snapshot declared files and materialize
+// them on cache hits, without copying node_modules or following symlinks.
+pub fn script(
+    label: &str,
+    id: &str,
+    pkg: &Path,
+    include: &[String],
+    exclude: &[String],
+    build: impl FnOnce() -> Result<()>,
+) -> Result<PathBuf> {
+    let remote = env::var("ANVIX_JS_CACHE_URL").ok().map(Remote);
+    let mut fresh = false;
+    let (marker, entries) = cached_with_fetch(
+        label,
+        id,
+        "success",
+        |dir| {
+            if let Some(remote) = &remote {
+                let mut event = trace::span("remote", label);
+                let tmp = tempfile::tempdir_in(".anvix")?;
+                if let Ok(entries) = remote.fetch(id, tmp.path(), include, exclude) {
+                    fs::rename(tmp.path(), dir)?;
+                    event.outcome = "hit";
+                    return Ok(Some(entries));
+                }
+                event.outcome = "miss";
+            }
+            Ok(None)
+        },
+        |dir| {
+            fresh = true;
+            build()?;
+            let paths = files::glob(pkg, include.to_vec(), exclude.to_vec())?;
+            ensure!(
+                include.is_empty() || !paths.is_empty(),
+                "{label}: no files matched declared outputs"
+            );
+            for file in paths {
+                let src = pkg.join(&file);
+                copy_atomic(
+                    &src,
+                    &dir.join("files").join(&file),
+                    src.metadata()?.permissions().mode() & 0o777,
+                )?;
+            }
+            fs::write(dir.join("success"), id)?;
+            manifest(dir)
+        },
+    )?;
+    let base = marker.parent().unwrap();
+    if fresh
+        && env::var("ANVIX_JS_CACHE_WRITE").as_deref() == Ok("1")
+        && let Some(remote) = remote
+        && let Err(err) = remote.upload(id, &entries, base)
+    {
+        eprintln!("warning: remote upload failed for {label}: {err}");
+    }
+    for (rel, entry) in entries {
+        if rel == Path::new("success") {
+            continue;
+        }
+        let file = rel.strip_prefix("files")?;
+        safe(file.to_str().context("invalid output name")?)?;
+        let mut dest = pkg.to_owned();
+        for part in file.components() {
+            dest.push(part);
+            ensure!(
+                !dest.is_symlink(),
+                "refusing to restore through symlink {}",
+                dest.display()
+            );
+        }
+        if dest.is_file()
+            && hash(&dest)? == entry.digest
+            && dest.metadata()?.permissions().mode() & 0o777 == entry.mode
+        {
+            continue;
+        }
+        copy_atomic(&base.join(&rel), &dest, entry.mode)?;
+        eprintln!(" RESTORE  {label} {}", file.display());
+    }
+    Ok(marker)
 }

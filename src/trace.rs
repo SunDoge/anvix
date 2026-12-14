@@ -36,10 +36,14 @@ struct Summary {
     release: bool,
     native: bool,
     daemon: bool,
+    #[serde(default)]
+    jobs: usize,
     success: bool,
     duration_us: u64,
     hashed: u64,
     reused: u64,
+    #[serde(default)]
+    fingerprint_hits: Option<fingerprint::Hits>,
     hashed_bytes: u64,
     dropped: usize,
 }
@@ -136,6 +140,7 @@ impl Session {
                 release,
                 native,
                 daemon,
+                jobs: scheduler::jobs(),
                 ..Default::default()
             };
             fingerprint::reset_stats();
@@ -170,7 +175,10 @@ impl Drop for Session {
         s.id = format!("{:020}-{}", now_us(), std::process::id());
         s.success = self.success;
         s.duration_us = start.elapsed().as_micros() as u64;
-        (s.hashed, s.reused, s.hashed_bytes) = fingerprint::stats();
+        let hits;
+        (s.hashed, s.hashed_bytes, hits) = fingerprint::stats();
+        s.reused = hits.total();
+        s.fingerprint_hits = Some(hits);
         if let Err(e) = save(report) {
             eprintln!("warning: could not save Anvix trace: {e:#}");
         }
@@ -279,6 +287,9 @@ impl Report {
     fn show(&self, out: &mut impl Write) -> io::Result<()> {
         self.summary(out)?;
         let s = &self.anvix;
+        if s.jobs > 0 {
+            writeln!(out, "Build jobs  {}", s.jobs)?;
+        }
         let count = |status: &str| {
             self.events
                 .iter()
@@ -293,6 +304,21 @@ impl Report {
             count("run"),
             count("failed")
         )?;
+        let mut checked = 0;
+        let mut reused = 0;
+        for event in self.events.iter().filter(|e| e.cat == "ts-check") {
+            if event.args.outcome == "reused" {
+                reused += 1;
+            } else {
+                checked += 1;
+            }
+        }
+        if checked + reused > 0 {
+            writeln!(
+                out,
+                "TypeScript  {checked} checked files  {reused} reused files"
+            )?;
+        }
         let verified = self.events.iter().filter(|e| e.cat == "verify").count();
         if verified > 0 {
             let restored = self
@@ -310,6 +336,13 @@ impl Report {
             "BLAKE3  {} hashed ({} bytes)  {} reused",
             s.hashed, s.hashed_bytes, s.reused
         )?;
+        if let Some(hits) = &s.fingerprint_hits {
+            writeln!(
+                out,
+                "fingerprints  {} memory hits  {} SQLite hits",
+                hits.memory, hits.sqlite
+            )?;
+        }
         if s.dropped > 0 {
             writeln!(out, "{} events omitted", s.dropped)?;
         }

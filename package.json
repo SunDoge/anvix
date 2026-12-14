@@ -1,6 +1,0 @@
-{
-  "name": "anvix", "private": true,
-  "dependencies": {
-    "tsrs": "^7.1.0-rc.3"
-  }
-}

@@ -70,6 +70,9 @@ pub enum Kind {
         #[serde(default)]
         env: BTreeMap<String, String>,
     },
+    JsWorkspace(js::Workspace),
+    #[serde(skip_deserializing)]
+    JsTask(js::Script),
     UvWorkspace(uv::Options),
     UvRun(uv::Options),
     UvTest(uv::Options),
@@ -95,7 +98,13 @@ impl Kind {
             _ => None,
         }
     }
+    pub fn service(&self) -> bool {
+        matches!(self,Self::JsTask(s) if s.task.persistent)
+    }
     pub fn runnable(&self) -> bool {
+        if self.service() {
+            return true;
+        }
         matches!(
             self,
             Self::CcBinary(_)
@@ -151,8 +160,6 @@ pub fn package(label: &str) -> &str {
 
 #[derive(Default, Serialize)]
 pub struct Graph {
-    #[serde(skip)]
-    pub compiler: String,
     #[serde(rename = "cargoPackages", skip_serializing_if = "BTreeMap::is_empty")]
     pub cargo_packages: BTreeMap<String, cargo::PackageInfo>,
     #[serde(rename = "uvPackages", skip_serializing_if = "BTreeMap::is_empty")]
@@ -163,8 +170,6 @@ pub struct Graph {
 
 struct Loader<'a> {
     cross: Option<&'a Cross>,
-    ts: &'a Path,
-    compiler: String,
     packages: BTreeSet<String>,
     declarations: BTreeMap<String, Rule>,
     graph: Graph,
@@ -182,12 +187,24 @@ impl Loader<'_> {
         } else if uv::implicit(dir) {
             vec![uv::discover()]
         } else {
-            frontend::load(dir, self.ts, &self.compiler, self.cross)
-                .with_context(|| format!("loading //{pkg}:BUILD.ts"))?
+            frontend::load(dir, self.cross).with_context(|| format!("loading //{pkg}:BUILD.ts"))?
         };
         let rules = cargo::expand(dir, rules, &mut self.graph.cargo_packages)?;
         let rules = uv::expand(dir, rules, &mut self.graph.uv_packages)?;
-        for mut rule in rules {
+        let mut expanded = vec![];
+        for rule in rules {
+            if let Kind::JsWorkspace(config) = rule.kind {
+                ensure!(pkg.is_empty(), "declare js_workspace in the root BUILD.ts");
+                expanded.extend(js::expand(config)?);
+            } else {
+                expanded.push(rule);
+            }
+        }
+        for mut rule in expanded {
+            let pkg = match &rule.kind {
+                Kind::JsTask(s) => s.dir.as_str(),
+                _ => pkg,
+            };
             ensure!(rule.name != "all", "target name 'all' is reserved");
             let name = label(pkg, &format!(":{}", rule.name))?;
             for dep in &mut rule.deps {
@@ -253,7 +270,7 @@ impl Loader<'_> {
     fn host_tool(&mut self, label: &str) -> Result<String> {
         let key = format!("{label}[host]");
         if !self.graph.nodes.contains_key(&key) {
-            let host = Graph::load(self.ts, &[label.to_owned()], "build", None)?;
+            let host = Graph::load(&[label.to_owned()], "build", None)?;
             for (name, mut rule) in host.nodes {
                 for dep in &mut rule.deps {
                     dep.push_str("[host]");
@@ -275,13 +292,19 @@ impl Loader<'_> {
             "dependency cycle: {} -> {name}",
             self.stack.join(" -> ")
         );
-        self.load(package(name))?;
+        if !self.declarations.contains_key(name) {
+            self.load(package(name))?;
+        }
         let mut rule = self
             .declarations
             .get(name)
             .with_context(|| format!("unknown target {name}"))?
             .clone();
         if let Some(cross) = self.cross {
+            ensure!(
+                !matches!(rule.kind, Kind::JsTask(_)),
+                "{name}: JS tasks do not support --target"
+            );
             cross.configure(name, &mut rule)?;
             if let Kind::Genrule { tool, .. }
             | Kind::ToolBuild { tool, .. }
@@ -296,6 +319,10 @@ impl Loader<'_> {
         self.stack.push(name.into());
         for dep in &rule.deps {
             self.visit(dep)?;
+            ensure!(
+                !self.graph.nodes[dep].kind.service(),
+                "persistent task {dep} cannot be a dependency"
+            );
             ensure!(
                 !matches!(
                     self.graph.nodes[dep].kind,
@@ -353,7 +380,16 @@ impl Graph {
         Ok(())
     }
 
-    pub fn load(ts: &Path, requests: &[String], op: &str, cross: Option<&Cross>) -> Result<Self> {
+    pub fn load(requests: &[String], op: &str, cross: Option<&Cross>) -> Result<Self> {
+        Self::selected(requests, op, cross, &js::Scope::default())
+    }
+
+    pub fn selected(
+        requests: &[String],
+        op: &str,
+        cross: Option<&Cross>,
+        scope: &js::Scope,
+    ) -> Result<Self> {
         if let Some(c) = cross {
             c.validate(op)?;
             trace::platform(c);
@@ -361,13 +397,7 @@ impl Graph {
         let _analysis = trace::span("phase", "graph analysis");
         let tests = op == "test";
         let mut loader = Loader {
-            ts,
             cross,
-            compiler: if ts.as_os_str().is_empty() {
-                String::new()
-            } else {
-                toolchain::fingerprint(ts)?
-            },
             packages: Default::default(),
             declarations: Default::default(),
             graph: Self::default(),
@@ -392,6 +422,16 @@ impl Graph {
                 expanded.push(request.clone());
             }
         }
+        if Path::new("BUILD.ts").is_file()
+            && (scope.active()
+                || requests
+                    .iter()
+                    .any(|t| t.starts_with(':') || t.starts_with("//:"))
+                || Path::new("package.json").is_file()
+                || Path::new("pnpm-workspace.yaml").is_file())
+        {
+            loader.load("")?;
+        }
         for request in &expanded {
             if let Some(pkg) = request.strip_suffix(":all") {
                 let pkg = pkg
@@ -399,7 +439,13 @@ impl Graph {
                     .or_else(|| pkg.is_empty().then_some(""))
                     .context("expected //package:all")?;
                 label(pkg, ":all")?;
-                loader.load(pkg)?;
+                if !loader
+                    .declarations
+                    .iter()
+                    .any(|(n, r)| package(n) == pkg && matches!(r.kind, Kind::JsTask(_)))
+                {
+                    loader.load(pkg)?;
+                }
                 for (name, rule) in &loader.declarations {
                     if defaults && rule.kind.cargo().is_some_and(|o| o.non_default) {
                         continue;
@@ -407,6 +453,21 @@ impl Graph {
                     if matches!(op, "run" | "build" | "watch")
                         && rule.kind.cargo().is_some_and(|o| o.gated)
                     {
+                        continue;
+                    }
+                    if let Kind::JsTask(s) = &rule.kind {
+                        let enabled = match op {
+                            "test" => rule.name == "test",
+                            "run" => s.task.persistent,
+                            "build" | "watch" => {
+                                !s.task.persistent && (!defaults || rule.name == "build")
+                            }
+                            "compdb" => false,
+                            _ => true,
+                        };
+                        if enabled && (pkg.is_empty() || pkg == s.dir) {
+                            loader.graph.roots.push(name.clone());
+                        }
                         continue;
                     }
                     let selected = match op {
@@ -442,15 +503,33 @@ impl Graph {
                     }
                 }
             } else {
-                loader.graph.roots.push(label("", request)?);
+                let target = label("", request)?;
+                let group = loader
+                    .declarations
+                    .iter()
+                    .filter(|(_, r)| {
+                        matches!(r.kind, Kind::JsTask(_)) && target == format!("//:{}", r.name)
+                    })
+                    .map(|(n, _)| n.clone())
+                    .collect::<Vec<_>>();
+                if group.is_empty() || loader.declarations.contains_key(&target) {
+                    loader.graph.roots.push(target);
+                } else {
+                    loader.graph.roots.extend(group);
+                }
             }
         }
         let mut seen = BTreeSet::new();
         loader.graph.roots.retain(|name| seen.insert(name.clone()));
         ensure!(!loader.graph.roots.is_empty(), "no matching targets");
+        scope.apply(&mut loader.graph.roots, &loader.declarations)?;
         for name in loader.graph.roots.clone() {
             loader.visit(&name)?;
             if matches!(op, "build" | "watch") {
+                ensure!(
+                    !loader.graph.nodes[&name].kind.service(),
+                    "use run for {name}"
+                );
                 ensure!(
                     !matches!(
                         loader.graph.nodes[&name].kind,
@@ -467,7 +546,9 @@ impl Graph {
                 );
             }
             ensure!(
-                !tests || loader.graph.nodes[&name].kind.is_test(),
+                !tests
+                    || loader.graph.nodes[&name].kind.is_test()
+                    || matches!(&loader.graph.nodes[&name].kind,Kind::JsTask(s) if !s.task.persistent),
                 "{name} is not a test"
             );
         }
@@ -477,7 +558,6 @@ impl Graph {
             requests.iter().any(|r| r == "//..."),
         );
         trace::roots(&loader.graph.roots);
-        loader.graph.compiler = loader.compiler;
         Ok(loader.graph)
     }
 }

@@ -31,7 +31,8 @@ jobs:
           echo "TAG=v$version" >> "$GITHUB_ENV"
           mkdir "$RUNNER_TEMP/dist"
           tar xzf "$RUNNER_TEMP/$ARCHIVE" -C "$RUNNER_TEMP/dist"
-          cli="$RUNNER_TEMP/dist/anvix"
+          cli="$RUNNER_TEMP/anvix"
+          mv "$RUNNER_TEMP/dist/anvix" "$cli"
           test "$("$cli" --version)" = "anvix $version"
           env -i PATH=/missing "$cli" check examples/graph
           cd "$RUNNER_TEMP"

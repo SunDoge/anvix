@@ -68,6 +68,99 @@ fn strict_types_before_execution() {
 }
 
 #[test]
+fn incremental_types_recheck_consumers_and_preserve_unaffected_outputs() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::create_dir(d.join("rules")).unwrap();
+    let module = d.join("rules/name.ts");
+    let other = d.join("rules/other.ts");
+    fs::write(&other, "export const suffix = 'end';").unwrap();
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"
+        import {name} from "./rules/name.ts";
+        import {suffix} from "./rules/other.ts";
+        const checked: string = name;
+        genrule({name: checked + suffix, tool:"touch",args:["{out}"],out:"a"});
+    "#,
+    )
+    .unwrap();
+    let edit = |value: &str| {
+        fs::write(&module, format!("export const name: string = '{value}';")).unwrap()
+    };
+    let status = |file: &str| {
+        let report: serde_json::Value =
+            serde_json::from_str(&cli(d, &["trace", "json"], true)).unwrap();
+        report["traceEvents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["cat"] == "ts-check" && e["name"] == file)
+            .map(|e| e["args"]["outcome"].as_str().unwrap().to_owned())
+    };
+    edit("one");
+    assert!(cli(d, &["query"], true).contains("//:oneend"));
+    assert_eq!(status("rules/other.ts").as_deref(), Some("checked"));
+    edit("two");
+    assert!(cli(d, &["build"], true).contains("//:twoend"));
+    assert_eq!(status("rules/name.ts").as_deref(), Some("checked"));
+    assert_eq!(status("rules/other.ts").as_deref(), Some("reused"));
+    edit("three");
+    assert!(cli(d, &["build"], true).contains("//:threeend"));
+    assert_eq!(status("BUILD.ts").as_deref(), Some("reused"));
+    fs::write(&module, "export const name = 123;").unwrap();
+    let failure = cli(d, &["build"], false);
+    assert!(
+        failure.contains("BUILD.ts(") && failure.contains("TS2322"),
+        "{failure}"
+    );
+    assert_eq!(status("BUILD.ts").as_deref(), Some("checked"));
+    assert_eq!(status("rules/other.ts").as_deref(), Some("reused"));
+    edit("four");
+    assert!(cli(d, &["query"], true).contains("//:fourend"));
+    assert_eq!(status("rules/other.ts").as_deref(), Some("reused"));
+    // An exact package hit can skip the compiler altogether.
+    assert!(cli(d, &["query"], true).contains("HIT  tsrs"));
+    assert_eq!(status("BUILD.ts"), None);
+    fs::write(&module, "\u{feff}export const name: string = 'four';").unwrap();
+    assert!(cli(d, &["query"], true).contains("//:fourend"));
+    assert_eq!(status("rules/name.ts").as_deref(), Some("reused"));
+    fs::remove_file(&other).unwrap();
+    assert!(cli(d, &["check"], false).contains("TS2307"));
+    cli(d, &["daemon", "stop"], true);
+}
+
+#[test]
+fn incremental_types_fall_back_after_corruption_and_check_global_declarations() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::create_dir(d.join("rules")).unwrap();
+    let globals = d.join("rules/globals.d.ts");
+    fs::write(&globals, "type Count = number;").unwrap();
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"const n: Count = 1; genrule({name:"a",tool:"touch",args:["{out}"],out:"a"});"#,
+    )
+    .unwrap();
+    cli(d, &["check"], true);
+    fs::write(&globals, "type Count = string;").unwrap();
+    assert!(cli(d, &["check"], false).contains("TS2322"));
+    let cache = d.join(".anvix/cache/blake3-v1");
+    let info = fs::read_dir(cache)
+        .unwrap()
+        .find_map(|e| {
+            let path = e.unwrap().path().join("anvix.tsbuildinfo");
+            path.is_file().then_some(path)
+        })
+        .unwrap();
+    fs::write(info, "broken").unwrap();
+    fs::write(&globals, "type Count = 1;").unwrap();
+    cli(d, &["check"], true);
+    let log = cli(d, &["trace", "show"], true);
+    assert!(log.contains("0 reused files"), "{log}");
+}
+
+#[test]
 fn cross_package_diamond_and_cache() {
     let tmp = tempdir().unwrap();
     let dir = tmp.path();
@@ -309,8 +402,19 @@ fn fingerprints_survive_processes_and_detect_same_size_edits() {
         assert!(out.status.success(), "{log}");
         log
     };
+    // Start a fresh worker even when ANVIX_STATS is already set.
+    cli(dir, &["daemon", "stop"], true);
     let hit = stats(false);
     assert!(hit.contains("hashed=0") && !hit.contains("RUN  "), "{hit}");
+    assert!(
+        hit.contains("memory=0") && !hit.contains("sqlite=0"),
+        "{hit}"
+    );
+    let warm = stats(false);
+    assert!(
+        !warm.contains("memory=0") && warm.contains("sqlite=0"),
+        "{warm}"
+    );
     let verify = stats(true);
     assert!(
         verify.contains("reused=0") && !verify.contains("hashed=0"),
@@ -339,10 +443,13 @@ fn bundle_checks_types_without_path_or_node() {
         r#"cc_test({name:"ok",srcs:["test.cpp"]});"#,
     )
     .unwrap();
+    fs::rename(dir.join("tools/anvix"), dir.join("standalone")).unwrap();
     let check = || {
-        Command::new(dir.join("tools/anvix"))
-            .current_dir(dir)
+        Command::new(dir.join("standalone"))
             .env_clear()
+            .env("TSRS", "/missing")
+            .env("TSRS_LIB_PATH", "/missing")
+            .current_dir(dir)
             .env("PATH", "/missing")
             .arg("check")
             .output()
@@ -350,16 +457,42 @@ fn bundle_checks_types_without_path_or_node() {
     };
     let good = check();
     assert!(good.status.success(), "{good:?}");
-    let lib = dir.join("tools/libexec/tsrs/lib.es2022.d.ts");
-    let mut text = fs::read_to_string(&lib).unwrap();
-    text.push_str("\ndeclare const bad: UndefinedLibraryType;\n");
-    fs::write(lib, text).unwrap();
+    assert!(!dir.join("tools/libexec").exists());
+    fs::create_dir(dir.join("rules")).unwrap();
+    fs::write(
+        dir.join("rules/bad.d.ts"),
+        "declare const bad: UndefinedLibraryType;",
+    )
+    .unwrap();
     let bad = check();
     assert!(
         !bad.status.success()
-            && String::from_utf8_lossy(&bad.stdout).contains("UndefinedLibraryType"),
+            && String::from_utf8_lossy(&bad.stderr).contains("UndefinedLibraryType"),
         "{bad:?}"
     );
+}
+
+#[test]
+fn embedded_compiler_isolated_inputs_and_explicit_tool_action() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(d.join("outside.ts"), "export const name = 'bad';").unwrap();
+    fs::write(d.join("BUILD.ts"), r#"import {name} from "./outside.ts";"#).unwrap();
+    assert!(cli(d, &["check"], false).contains("TS2307"));
+    fs::write(d.join("BUILD.ts"), r#"
+        genrule({name:"script", tool:"tsrs", srcs:["script.ts"], out:"script.js",
+            args:["--ignoreConfig","--strict","--noEmitOnError","--target","ES2022","--lib","ES2022","--outDir","{dir}","{src:0}"]});
+    "#).unwrap();
+    fs::write(d.join("script.ts"), "const n: number = 1;").unwrap();
+    let log = cli(d, &["build"], true);
+    assert!(
+        fs::read_to_string(output_path(&log, "//:script"))
+            .unwrap()
+            .contains("const n = 1")
+    );
+    fs::write(d.join("script.ts"), "const n: number = 'oops';").unwrap();
+    assert!(cli(d, &["build"], false).contains("TS2322"));
+    cli(d, &["daemon", "stop"], true);
 }
 
 #[test]
@@ -963,6 +1096,12 @@ fn build_traces_capture_cache_failures_and_daemon_requests() {
     let restored = read();
     assert!(cached(&restored, "restore"));
     assert_eq!(restored["anvix"]["daemon"], true);
+    let hits = &restored["anvix"]["fingerprint_hits"];
+    assert!(hits["memory"].as_u64().unwrap() > 0);
+    assert_eq!(
+        restored["anvix"]["reused"],
+        hits["memory"].as_u64().unwrap() + hits["sqlite"].as_u64().unwrap()
+    );
     fs::write(d.join("BUILD.ts"), "const x:number='bad';").unwrap();
     invoke(&["build", "--daemon", ":hello"], false);
     let failure = read();
@@ -1200,4 +1339,425 @@ fn cross_arm64_artifacts() {
     run("compdb");
     let commands = fs::read_to_string(d.join("compile_commands.json")).unwrap();
     assert!(commands.contains("aarch64-linux-gnu"));
+}
+
+fn events(dir: &Path, category: &str, name: &str) -> usize {
+    let report: serde_json::Value =
+        serde_json::from_str(&cli(dir, &["trace", "json"], true)).unwrap();
+    report["traceEvents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["cat"] == category && e["name"] == name)
+        .count()
+}
+
+#[test]
+fn daemon_depfiles_track_shadowing_transitive_headers_and_objects() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("inc")).unwrap();
+    fs::write(
+        dir.join("BUILD.ts"),
+        r#"cc_binary({name:"hello",includes:["inc"],srcs:["main.c","other.c"]});"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("main.c"),
+        "#include \"outer.h\"\nint main(void){return VALUE;}",
+    )
+    .unwrap();
+    fs::write(dir.join("other.c"), "int other(void){return 1;}").unwrap();
+    fs::write(dir.join("outer.h"), "#include \"inner.h\"\n").unwrap();
+    fs::write(dir.join("inc/inner.h"), "#define VALUE 0\n").unwrap();
+    let build = || cli(dir, &["build"], true);
+    for _ in 0..3 {
+        build();
+    }
+    assert_eq!(events(dir, "phase", "graph reuse"), 1);
+    assert_eq!(events(dir, "cc", "depfile"), 2);
+    assert_eq!(events(dir, "cc", "preprocess"), 0);
+    fs::write(dir.join("inc/inner.h"), "#define VALUE 1\n").unwrap();
+    assert!(build().contains("RUN  //:hello compile main.c"));
+    assert_eq!(events(dir, "cc", "preprocess"), 1);
+    fs::write(dir.join("inner.h"), "#error shadowed\n").unwrap();
+    assert!(cli(dir, &["build"], false).contains("shadowed"));
+    fs::remove_file(dir.join("inner.h")).unwrap();
+    build();
+    build();
+    for item in fs::read_dir(dir.join(".anvix/cache/blake3-v1")).unwrap() {
+        let object = item.unwrap().path().join("unit.o");
+        if object.is_file() {
+            fs::write(object, "corrupt").unwrap();
+        }
+    }
+    assert!(build().contains("RUN  //:hello compile main.c"));
+    assert_eq!(events(dir, "cc", "preprocess"), 2);
+    cli(dir, &["daemon", "stop"], true);
+}
+
+#[test]
+fn daemon_cargo_dep_info_and_dynamic_fallback() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname='tracked'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/main.rs"),
+        r#"fn main(){print!("{}",include_str!("../input"));}"#,
+    )
+    .unwrap();
+    fs::write(dir.join("input"), "before").unwrap();
+    // The parent Cargo process may inject its own wrapper. Explicit custom
+    // compiler wrappers intentionally inhibit the artifact fast path.
+    let run = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_anvix"))
+            .current_dir(dir)
+            .env_remove("RUSTC")
+            .env_remove("RUSTC_WRAPPER")
+            .env_remove("RUSTC_WORKSPACE_WRAPPER")
+            .args(["run", "--debug", ":tracked"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    for _ in 0..3 {
+        assert!(run().contains("before"));
+    }
+    assert_eq!(events(dir, "cargo", "dep-info"), 1);
+    assert_eq!(events(dir, "cargo", "compile"), 0);
+    fs::write(dir.join("input"), "after!").unwrap();
+    assert!(run().contains("after!"));
+    assert_eq!(events(dir, "cargo", "compile"), 1);
+    fs::remove_file(dir.join("target/debug/tracked")).unwrap();
+    run();
+    assert_eq!(events(dir, "cargo", "compile"), 1);
+    fs::write(dir.join("build.rs"), "fn main(){}").unwrap();
+    run();
+    run();
+    assert_eq!(events(dir, "cargo", "compile"), 1);
+    fs::write(dir.join("Cargo.toml"), "[broken").unwrap();
+    cli(dir, &["run", "--debug", ":tracked"], false);
+    cli(dir, &["daemon", "stop"], true);
+}
+
+#[test]
+fn daemon_batches_revalidate_inputs_and_directory_moves() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("BUILD.ts"), r#"genrule({name:"copy",tool:"cp",srcs:glob(["src/**/*.txt"]),args:["{src:0}","{out}"],out:"data"});"#).unwrap();
+    let src = dir.join("src");
+    fs::create_dir(&src).unwrap();
+    for i in 0..520 {
+        fs::write(src.join(format!("{i}.txt")), "original").unwrap();
+    }
+    let build = || fs::read_to_string(output_path(&cli(dir, &["build"], true), "//:copy")).unwrap();
+    for _ in 0..3 {
+        assert_eq!(build(), "original");
+    }
+    assert_eq!(events(dir, "inputs", "batch"), 1);
+    fs::write(src.join("0.txt"), "modified").unwrap();
+    assert_eq!(build(), "modified");
+    fs::create_dir(dir.join("next")).unwrap();
+    fs::write(dir.join("next/a.txt"), "moved").unwrap();
+    fs::rename(&src, dir.join("previous")).unwrap();
+    fs::rename(dir.join("next"), &src).unwrap();
+    assert_eq!(build(), "moved");
+    fs::write(src.join("0.txt"), "added").unwrap();
+    assert_eq!(build(), "added");
+    cli(dir, &["daemon", "stop"], true);
+}
+
+#[test]
+fn scheduler_shares_jobs_with_nested_make_and_respects_job_changes() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("BUILD.ts"),
+        r#"
+        tool_build({name:"nested",tool:"make",args:["--no-print-directory","all"]});
+        for (let i = 0; i < 4; i++) {
+            tool_build({name:"peer"+i,tool:"sh",args:["work"]});
+        }
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("Makefile"),
+        ".PHONY: all a b c d\nall: a b c d\na b c d:\n\t@sh work\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("work"),
+        "echo start >> log\nsleep 0.04\necho end >> log\n",
+    )
+    .unwrap();
+    for jobs in [1, 2] {
+        fs::write(dir.join("log"), "").unwrap();
+        let output = cli(dir, &["build", "-j", &jobs.to_string(), "//:all"], true);
+        assert!(!output.contains("jobserver unavailable"), "{output}");
+        let mut active = 0;
+        let mut peak = 0;
+        let log = fs::read_to_string(dir.join("log")).unwrap();
+        for line in log.lines() {
+            active += match line {
+                "start" => 1,
+                "end" => -1,
+                _ => panic!("{log}"),
+            };
+            peak = peak.max(active);
+        }
+        assert_eq!(active, 0);
+        assert_eq!(peak, jobs, "{log}");
+        assert_eq!(log.lines().count(), 16);
+        let trace: serde_json::Value =
+            serde_json::from_str(&cli(dir, &["trace", "json"], true)).unwrap();
+        assert_eq!(trace["anvix"]["jobs"], jobs);
+        assert!(events(dir, "scheduler", "ready queue") >= 5);
+    }
+    assert!(cli(dir, &["build", "--jobs", "0"], false).contains("jobs must"));
+    cli(dir, &["daemon", "stop"], true);
+}
+
+#[test]
+fn single_job_handles_nested_rayon_and_recovers_after_failure() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("BUILD.ts"),
+        r#"cc_binary({name:"x",srcs:["a.c","b.c"]});"#,
+    )
+    .unwrap();
+    fs::write(dir.join("a.c"), "int f(void); int main(void){return f();}").unwrap();
+    fs::write(dir.join("b.c"), "#error failed").unwrap();
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_anvix"))
+            .current_dir(dir)
+            .env("ANVIX_JOBS", "1")
+            .arg("build")
+            .output()
+            .unwrap()
+    };
+    assert!(!run().status.success());
+    fs::write(dir.join("b.c"), "int f(void){return 0;}").unwrap();
+    let out = run();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let trace: serde_json::Value =
+        serde_json::from_str(&cli(dir, &["trace", "json"], true)).unwrap();
+    assert_eq!(trace["anvix"]["jobs"], 1);
+    cli(dir, &["daemon", "stop"], true);
+}
+
+#[test]
+fn js_workspace_expands_pnpm_filters_and_affected_closure() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"const ws = js_workspace();
+        const build = ws.task("build", {topological: true, outputs: ["dist/**"]});
+        ws.task("test", {deps: [build]});
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        d.join("pnpm-workspace.yaml"),
+        "packages:\n  - 'pkg/*'\n  - '!pkg/ignored'\n",
+    )
+    .unwrap();
+    for (name, dep) in [
+        ("a", ""),
+        ("b", "a"),
+        ("c", "b"),
+        ("d", ""),
+        ("ignored", ""),
+    ] {
+        let dir = d.join("pkg").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let deps = if dep.is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::json!({format!("@org/{dep}"):"workspace:*"})
+        };
+        fs::write(dir.join("package.json"),serde_json::json!({"name":format!("@org/{name}"),"dependencies":deps,"scripts":{"build":"true","test":"true"}}).to_string()).unwrap();
+    }
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .current_dir(d)
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        )
+    };
+    git(&["init", "-q"]);
+    git(&["add", "BUILD.ts", "pnpm-workspace.yaml", "pkg"]);
+    git(&[
+        "-c",
+        "user.email=test@example.org",
+        "-c",
+        "user.name=Test",
+        "commit",
+        "--no-gpg-sign",
+        "-qm",
+        "initial",
+    ]);
+    let plan = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_anvix"))
+            .current_dir(d)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let graph = plan(&["plan", "--filter", "@org/c", "test"]);
+    assert_eq!(graph["roots"], serde_json::json!(["//pkg/c:test"]));
+    assert_eq!(graph["nodes"]["//pkg/b:build"]["deps"][0], "//pkg/a:build");
+    assert_eq!(graph["nodes"]["//pkg/c:build"]["manager"], "pnpm");
+    assert_eq!(
+        plan(&["plan", "--affected", "build"])["roots"],
+        serde_json::json!([])
+    );
+    fs::write(d.join("pkg/b/input"), "change").unwrap();
+    assert_eq!(
+        plan(&["plan", "--since", "HEAD", "build"])["roots"],
+        serde_json::json!(["//pkg/b:build", "//pkg/c:build"])
+    );
+    fs::write(d.join("pnpm-lock.yaml"), "changed").unwrap();
+    assert_eq!(
+        plan(&["plan", "--affected", "build"])["roots"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+}
+
+#[test]
+fn js_tasks_validate_types_cycles_and_output_paths() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(
+        d.join("package.json"),
+        r#"{"scripts":{"build":"true","dev":"true"}}"#,
+    )
+    .unwrap();
+    for (tasks, error) in [
+        ("ws.task('build', {outputs:42});", "TS"),
+        (
+            "ws.task('build', {outputs:['../escape']});",
+            "project-relative",
+        ),
+        ("ws.task('build', {deps:['bad']});", "TS"),
+        ("ws.task('build', {deps:[missing]});", "TS"),
+        (
+            "const a = ws.task('build'); const b = ws.task('dev', {deps:[a]}); a.dependsOn(b);",
+            "cycle",
+        ),
+        ("ws.task('build', {deps:[ws.service('dev')]});", "TS"),
+        ("ws.service('dev', {cache:true});", "TS"),
+        (
+            "ws.task('build'); ws.task('build');",
+            "duplicate workspace task",
+        ),
+        (
+            "ws.task('build', {deps:[js_workspace().task('dev')]});",
+            "another workspace",
+        ),
+    ] {
+        fs::write(
+            d.join("BUILD.ts"),
+            format!("const ws = js_workspace(); {tasks}"),
+        )
+        .unwrap();
+        let result = cli(d, &["check"], false);
+        assert!(result.contains(error), "{result}");
+    }
+}
+
+#[test]
+fn workspace_handles_compose_with_native_rules_and_typed_helpers() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::create_dir_all(d.join("packages/app")).unwrap();
+    fs::create_dir_all(d.join("packages/lib")).unwrap();
+    fs::create_dir(d.join("rules")).unwrap();
+    fs::write(d.join("package.json"), r#"{"workspaces":["packages/*"]}"#).unwrap();
+    fs::write(d.join("packages/app/package.json"), r#"{"name":"app","dependencies":{"lib":"*"},"scripts":{"build":"true","test":"true","dev":"true"}}"#).unwrap();
+    fs::write(
+        d.join("packages/lib/package.json"),
+        r#"{"name":"lib","scripts":{"build":"true"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        d.join("rules/web.ts"),
+        r#"
+        export function web(ws: JsWorkspace, sdk: Artifact): WorkspaceTask {
+            const outputs = ["dist/**"] as const;
+            return ws.task("build", {outputs}).dependsOn(sdk);
+        }
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"
+        import {web} from "./rules/web.ts";
+        const ws = js_workspace();
+        const sdk = genrule({name:"sdk", tool:"touch", args:["{out}"], out:"sdk.h"});
+        const build = web(ws, sdk);
+        const test = ws.task("test", {deps:[build]});
+        ws.service("dev").dependsOn(build.upstream());
+        build.dependsOn(build.upstream());
+    "#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_anvix"))
+        .current_dir(d)
+        .arg("plan")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let plan: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let nodes = &plan["nodes"];
+    assert_eq!(
+        nodes["//packages/app:test"]["deps"],
+        serde_json::json!(["//packages/app:build"])
+    );
+    assert_eq!(
+        nodes["//packages/app:dev"]["deps"],
+        serde_json::json!(["//packages/lib:build"])
+    );
+    assert_eq!(
+        nodes["//packages/app:build"]["deps"],
+        serde_json::json!(["//:sdk", "//packages/lib:build"])
+    );
+    assert_eq!(
+        nodes["//packages/lib:build"]["deps"],
+        serde_json::json!(["//:sdk"])
+    );
 }

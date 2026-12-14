@@ -9,7 +9,7 @@ command_test({
   args: ["test", "examples/graph", "//..."],
 });
 
-// bundle includes the host tsrs executable. Only ship a native distribution.
+// Packaging executes the freshly built CLI on the host.
 if (__target === undefined) {
   const dist = distribution({name: "dist", cli});
   command_test({

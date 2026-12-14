@@ -22,10 +22,15 @@ pub enum Commands {
     Init(Directory),
     /// Clear cached actions and file fingerprints
     Clean(Directory),
-    /// Write a standalone CLI and TypeScript compiler to a new directory
+    /// Export the standalone CLI and third-party notices
     Bundle {
         #[usage(value_hint=usage_rs::ValueHint::DirPath)]
         directory: PathBuf,
+    },
+    /// Invoke the embedded TypeScript compiler with arguments after --
+    Tsrs {
+        #[usage(double_dash = "required")]
+        args: Vec<String>,
     },
     /// Show available toolchains
     Toolchains {
@@ -70,7 +75,7 @@ pub enum Commands {
     /// Print the CLI version
     Version,
     #[usage(name = "__daemon", hide)]
-    Worker,
+    Worker { jobs: usize },
 }
 
 #[derive(Subcommands)]
@@ -115,6 +120,18 @@ pub struct Directory {
 #[derive(Args)]
 #[usage(unknown_flags = "error", args_override_self = false)]
 pub struct Selection {
+    /// Maximum concurrent build jobs (default ANVIX_JOBS or available CPUs)
+    #[usage(short = 'j', long)]
+    pub jobs: Option<usize>,
+    /// Select JS workspace packages by name or path glob
+    #[usage(long)]
+    pub filter: Option<String>,
+    /// Select changed JS packages and dependents relative to HEAD
+    #[usage(long)]
+    pub affected: bool,
+    /// Select changes relative to a Git revision
+    #[usage(long)]
+    pub since: Option<String>,
     /// Use the development profile
     #[usage(long, overrides = "--release")]
     pub debug: bool,
@@ -239,8 +256,9 @@ pub fn index(
     }
     for (label, rule) in rules {
         let kind = &rule.kind;
-        let test = kind.is_test();
-        let build = !test && !matches!(kind, Kind::CommandRun { .. } | Kind::UvRun(_));
+        let test = kind.is_test() || matches!(kind, Kind::JsTask(_) if rule.name=="test");
+        let build =
+            !kind.service() && !test && !matches!(kind, Kind::CommandRun { .. } | Kind::UvRun(_));
         names.insert(
             label.clone(),
             Actions {

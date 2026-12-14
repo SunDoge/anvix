@@ -1,7 +1,10 @@
 use super::*;
 use graph::{Graph, Kind, Rule, package};
 use rayon::prelude::*;
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, LazyLock},
+};
 
 // Add transitive libraries in linker order (consumers before providers).
 pub fn resolve(rule: &mut Rule, graph: &Graph) -> Result<Vec<PathBuf>> {
@@ -146,15 +149,104 @@ fn units(
     Ok(units)
 }
 
+struct Object {
+    structure: u64,
+    inputs: incremental::Snapshot,
+    id: String,
+}
+
 impl Unit {
+    // Unknown driver options can add implicit inputs (plugins, response
+    // files, PCHs, extra search paths). Leave those to the preprocessor.
+    fn trackable(&self, flags: &[String]) -> bool {
+        let Ok(root) = env::current_dir() else {
+            return false;
+        };
+        [
+            "CPATH",
+            "C_INCLUDE_PATH",
+            "CPLUS_INCLUDE_PATH",
+            "GCC_EXEC_PREFIX",
+            "DEPENDENCIES_OUTPUT",
+            "SUNPRO_DEPENDENCIES",
+        ]
+        .iter()
+        .all(|k| env::var_os(k).is_none())
+            && flags.iter().all(|f| {
+                f == "-g"
+                    || f == "-fPIC"
+                    || f == "-pthread"
+                    || ["-O", "-std=", "-Wall", "-Wextra", "-Werror", "-D", "-U"]
+                        .iter()
+                        .any(|p| f.starts_with(p))
+                    || f.strip_prefix("-I").is_some_and(|inc| {
+                        let path = self.directory.join(inc);
+                        !inc.is_empty()
+                            && path.starts_with(&root)
+                            && path.canonicalize().is_ok_and(|real| real == path)
+                    })
+            })
+    }
+
+    fn dependencies(&self, depfile: &Path, flags: &[String]) -> Option<incremental::Snapshot> {
+        let mut state = incremental::Snapshot::default();
+        let mut dirs = BTreeSet::new();
+        for inc in flags.iter().filter_map(|f| f.strip_prefix("-I")) {
+            dirs.insert(self.directory.join(inc));
+        }
+        for file in incremental::dependencies(depfile, "anvix")? {
+            let path = self.directory.join(file);
+            state.file(&path)?;
+            dirs.insert(path.parent()?.to_owned());
+            // Time macros and probes of absent headers are not in depfiles.
+            let content = fs::read(&path).ok()?;
+            let text = String::from_utf8_lossy(&content);
+            if text.contains("__TIME__")
+                || text.contains("__DATE__")
+                || text.contains("__TIMESTAMP__")
+                || (!path.starts_with("/usr/include")
+                    && !path.starts_with("/usr/lib")
+                    && (text.contains("__has_include") || text.contains("#embed")))
+            {
+                return None;
+            }
+        }
+        for dir in dirs {
+            state.add(&dir)?;
+        }
+        Some(state)
+    }
+
     fn compile(&self, name: &str) -> Result<PathBuf> {
         let exe = &self.arguments[0];
         let flags = &self.arguments[1..self.arguments.len() - 2];
+        static OBJECTS: LazyLock<quick_cache::sync::Cache<String, Arc<Object>>> =
+            LazyLock::new(|| quick_cache::sync::Cache::new(2048));
+        let compiler = hash(Path::new(exe))?;
+        let salt = env::var("ANVIX_CACHE_SALT").ok();
+        let label = format!("{name} compile {}", self.file.display());
+        let recipe = key((name, self, &compiler, &salt))?;
+        let generation = incremental::structure().filter(|_| self.trackable(flags));
+        if let Some(generation) = generation
+            && let Some(hit) = OBJECTS.get(&recipe)
+            && hit.structure == generation
+            && hit.inputs.valid()
+            && let Some(path) = cache::reuse(&label, &hit.id, "unit.o")
+        {
+            trace::span("cc", "depfile").outcome = "hit";
+            return Ok(path);
+        }
         let preprocess = trace::span("cc", "preprocess");
-        let pp = Command::new(exe)
-            .current_dir(&self.directory)
-            .args(flags)
-            .arg("-E")
+        let mut cmd = Command::new(exe);
+        cmd.current_dir(&self.directory).args(flags).arg("-E");
+        let deps =
+            generation.and_then(|n| Some((n, tempfile::NamedTempFile::new_in(".anvix").ok()?)));
+        if let Some((_, file)) = &deps {
+            cmd.args(["-MD", "-MT", "anvix", "-MF"])
+                .arg(file.path().canonicalize()?);
+        }
+        let slot = scheduler::command(&mut cmd)?;
+        let pp = cmd
             .arg(&self.file)
             .stderr(std::process::Stdio::inherit())
             .output()?;
@@ -163,39 +255,47 @@ impl Unit {
             "preprocess failed for {}",
             self.file.display()
         );
+        drop(slot);
         drop(preprocess);
         let id = key((
             "object-v1",
             name,
             self,
-            hash(Path::new(exe))?,
+            compiler,
             blake3::hash(&pp.stdout).to_string(),
-            env::var("ANVIX_CACHE_SALT").ok(),
+            salt,
         ))?;
-        action(
-            &format!("{name} compile {}", self.file.display()),
-            &id,
-            "unit.o",
-            |dir| {
-                let _compile = trace::span("cc", "compile");
-                let dir = dir.canonicalize()?;
-                let src = dir.join(if self.file.extension().is_some_and(|e| e == "c") {
-                    "unit.i"
-                } else {
-                    "unit.ii"
-                });
-                fs::write(&src, pp.stdout)?;
-                run(Command::new(exe)
-                    .current_dir(&self.directory)
-                    .args(flags)
-                    .arg("-c")
-                    .arg(&src)
-                    .arg("-o")
-                    .arg(dir.join("unit.o")))?;
-                fs::remove_file(src)?;
-                Ok(())
-            },
-        )
+        if let Some((structure, file)) = deps
+            && let Some(inputs) = self.dependencies(file.path(), flags)
+        {
+            OBJECTS.insert(
+                recipe,
+                Arc::new(Object {
+                    structure,
+                    inputs,
+                    id: id.clone(),
+                }),
+            );
+        }
+        action(&label, &id, "unit.o", |dir| {
+            let _compile = trace::span("cc", "compile");
+            let dir = dir.canonicalize()?;
+            let src = dir.join(if self.file.extension().is_some_and(|e| e == "c") {
+                "unit.i"
+            } else {
+                "unit.ii"
+            });
+            fs::write(&src, pp.stdout)?;
+            run(Command::new(exe)
+                .current_dir(&self.directory)
+                .args(flags)
+                .arg("-c")
+                .arg(&src)
+                .arg("-o")
+                .arg(dir.join("unit.o")))?;
+            fs::remove_file(src)?;
+            Ok(())
+        })
     }
 }
 

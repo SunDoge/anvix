@@ -3,12 +3,16 @@ mod cc;
 mod cli;
 mod cross;
 mod daemon;
+mod incremental;
+mod typescript;
 use cross::Cross;
 mod engine;
 mod files;
 mod frontend;
 mod graph;
+mod js;
 mod projects;
+mod scheduler;
 mod toolchain;
 mod trace;
 mod uv;
@@ -114,6 +118,10 @@ fn find(tool: &str) -> Result<PathBuf> {
     bail!("missing tool {tool} on PATH")
 }
 fn run(cmd: &mut Command) -> Result<()> {
+    let _slot = scheduler::command(cmd)?;
+    invoke(cmd)
+}
+fn invoke(cmd: &mut Command) -> Result<()> {
     let _process = trace::span("process", "tool");
     let status = cmd.status().with_context(|| format!("starting {cmd:?}"))?;
     ensure!(status.success(), "{cmd:?} exited with {status}");
@@ -123,12 +131,15 @@ fn cpp(c: &Cpp) -> Result<PathBuf> {
     safe(&c.src)?;
     let exe = find("g++")?;
     // Preprocess on each build to include transitive headers, including new shadowing files.
-    let pp = Command::new(&exe)
+    let mut cmd = Command::new(&exe);
+    let slot = scheduler::command(&mut cmd)?;
+    let pp = cmd
         .args(&c.flags)
         .arg("-E")
         .arg(&c.src)
         .stderr(std::process::Stdio::inherit())
         .output()?;
+    drop(slot);
     ensure!(pp.status.success(), "preprocess failed for {}", c.src);
     let id = key((
         "cpp-v1",
@@ -149,7 +160,7 @@ fn cpp(c: &Cpp) -> Result<PathBuf> {
         Ok(())
     })
 }
-fn asset(a: &Asset, ts: &Path) -> Result<PathBuf> {
+fn asset(a: &Asset) -> Result<PathBuf> {
     match a {
         Asset::File { file } => {
             safe(file)?;
@@ -164,7 +175,7 @@ fn asset(a: &Asset, ts: &Path) -> Result<PathBuf> {
         } => {
             safe(output)?;
             let exe = if tool == "tsrs" {
-                ts.to_owned()
+                env::current_exe()?
             } else {
                 find(tool)?
             };
@@ -179,11 +190,7 @@ fn asset(a: &Asset, ts: &Path) -> Result<PathBuf> {
                 "tool-v1",
                 a,
                 hashes,
-                if tool == "tsrs" {
-                    toolchain::fingerprint(&exe)?
-                } else {
-                    hash(&exe)?
-                },
+                hash(&exe)?,
                 env::var("ANVIX_CACHE_SALT").ok(),
             ))?;
             action(
@@ -193,10 +200,12 @@ fn asset(a: &Asset, ts: &Path) -> Result<PathBuf> {
                 |dir| {
                     let dir = dir.canonicalize()?;
                     let dest = dir.join(output);
-                    run(Command::new(exe).args(args.iter().map(|s| {
-                        s.replace("{out}", &dest.to_string_lossy())
-                            .replace("{dir}", &dir.to_string_lossy())
-                    })))
+                    run(Command::new(exe)
+                        .args(typescript::prefix(tool))
+                        .args(args.iter().map(|s| {
+                            s.replace("{out}", &dest.to_string_lossy())
+                                .replace("{dir}", &dir.to_string_lossy())
+                        })))
                 },
             )
         }
@@ -293,9 +302,13 @@ fn main() -> Result<()> {
         }
         Trace { command } => return trace::cli(command),
         Daemon { command } => return daemon::control(command),
-        Worker => return tokio::runtime::Runtime::new()?.block_on(daemon::serve()),
+        Worker { jobs } => {
+            scheduler::select(Some(jobs))?;
+            return scheduler::runtime()?.block_on(daemon::serve());
+        }
         Toolchains { json } => return toolchain::list(json),
-        Bundle { directory } => return toolchain::bundle(&directory, &toolchain::compiler()?),
+        Bundle { directory } => return toolchain::bundle(&directory),
+        Tsrs { args } => return typescript::driver(args),
         Init(dir) => {
             if let Some(dir) = dir.directory {
                 env::set_current_dir(dir)?;
@@ -341,6 +354,9 @@ fn main() -> Result<()> {
 }
 
 fn validate_run(graph: &graph::Graph) -> Result<()> {
+    if !graph.roots.is_empty() && graph.roots.iter().all(|n| graph.nodes[n].kind.service()) {
+        return Ok(());
+    }
     ensure!(graph.roots.len() == 1, "run requires exactly one target");
     ensure!(
         graph.nodes[&graph.roots[0]].kind.runnable(),
@@ -349,14 +365,20 @@ fn validate_run(graph: &graph::Graph) -> Result<()> {
     Ok(())
 }
 
-#[tokio::main]
-async fn execute(op: &str, options: cli::Build, program: Vec<String>) -> Result<()> {
+fn execute(op: &str, options: cli::Build, program: Vec<String>) -> Result<()> {
     let cli::Local {
         selection,
         cargo_native: native,
         daemon: explicit_daemon,
         no_daemon,
     } = options.local;
+    scheduler::select(selection.jobs)?;
+    let scope = js::Scope {
+        filter: selection.filter,
+        since: selection
+            .since
+            .or_else(|| selection.affected.then(|| "HEAD".to_owned())),
+    };
     let release = selection.release || !selection.debug;
     let cross = options.cross.target.map(|target| Cross {
         target,
@@ -398,8 +420,11 @@ async fn execute(op: &str, options: cli::Build, program: Vec<String>) -> Result<
         }
         let args = program.into_iter();
         if !no_daemon {
-            let outputs = daemon::request(targets, release, native, op == "run", cross)?;
+            let outputs = daemon::request(targets, release, native, op == "run", cross, scope)?;
             if op == "run" {
+                if outputs[0].1.service {
+                    return js::services(&outputs, &args.collect::<Vec<_>>());
+                }
                 outputs[0].1.invoke(&outputs[0].0, args)?;
             } else {
                 for (name, path) in outputs {
@@ -409,13 +434,15 @@ async fn execute(op: &str, options: cli::Build, program: Vec<String>) -> Result<
             return Ok(());
         }
         if op == "watch" {
-            let (ts, lock, _index) = workspace()?;
-            let engine = engine::Engine::new().await;
-            return watch(&engine, &ts, &targets, &lock, release, cross.as_ref()).await;
+            let (lock, _index) = workspace()?;
+            return scheduler::runtime()?.block_on(async {
+                let engine = engine::Engine::new().await;
+                watch(&engine, &targets, &lock, release, cross.as_ref(), &scope).await
+            });
         }
         let session = trace::Session::start(op, &targets, release, native, false);
-        let (ts, lock, index) = workspace()?;
-        let mut graph = graph::Graph::load(&ts, &targets, op, cross.as_ref())?;
+        let (lock, index) = workspace()?;
+        let mut graph = graph::Graph::selected(&targets, op, cross.as_ref(), &scope)?;
         if native {
             graph.direct_output()?;
         }
@@ -439,10 +466,12 @@ async fn execute(op: &str, options: cli::Build, program: Vec<String>) -> Result<
             "run" => validate_run(&graph)?,
             _ => (),
         }
-        let paths = engine::Engine::new()
-            .await
-            .build(&graph, release, &ts, op == "compdb")
-            .await?;
+        let paths = scheduler::runtime()?.block_on(async {
+            engine::Engine::new()
+                .await
+                .build(&graph, release, op == "compdb")
+                .await
+        })?;
         if op == "build" {
             for (name, path) in graph.roots.iter().zip(&paths) {
                 println!("{name} {}", path.path.display());
@@ -453,12 +482,18 @@ async fn execute(op: &str, options: cli::Build, program: Vec<String>) -> Result<
         if op == "test" {
             for (name, path) in graph.roots.iter().zip(&paths) {
                 let _test = trace::span("test", name);
-                path.invoke(name, std::iter::empty())?;
+                if !matches!(graph.nodes[name].kind, graph::Kind::JsTask(_)) {
+                    path.test(name)?;
+                }
                 println!("PASS {name}");
             }
         }
         session.finish();
         if op == "run" {
+            if paths[0].service {
+                let outputs = graph.roots.into_iter().zip(paths).collect::<Vec<_>>();
+                return js::services(&outputs, &args.collect::<Vec<_>>());
+            }
             let name = &graph.roots[0];
             paths
                 .into_iter()
@@ -474,7 +509,7 @@ async fn execute(op: &str, options: cli::Build, program: Vec<String>) -> Result<
         "{op} requires BUILD.ts"
     );
     ensure!(
-        cross.is_none() && !native && !explicit_daemon && release,
+        !scope.active() && cross.is_none() && !native && !explicit_daemon && release,
         "build options require BUILD.ts or an automatically discovered project"
     );
     ensure!(
@@ -483,8 +518,8 @@ async fn execute(op: &str, options: cli::Build, program: Vec<String>) -> Result<
     );
     let args = args.chain(program);
     let session = trace::Session::start(op, &[], false, false, false);
-    let (ts, lock, index) = workspace()?;
-    let project = frontend::plan(&ts)?;
+    let (lock, index) = workspace()?;
+    let project = frontend::plan()?;
     if op == "check" {
         session.finish();
         return Ok(());
@@ -508,7 +543,7 @@ async fn execute(op: &str, options: cli::Build, program: Vec<String>) -> Result<
             "bad asset key {name}"
         );
     }
-    let inputs = engine::cargo_inputs(&project, &ts).await?;
+    let inputs = scheduler::runtime()?.block_on(engine::cargo_inputs(&project))?;
     let (objects, assets) = inputs.split_at(project.cpp.len());
     for object in objects {
         cargo
@@ -526,33 +561,28 @@ async fn execute(op: &str, options: cli::Build, program: Vec<String>) -> Result<
     drop(index);
     drop(lock);
     if op == "run" {
-        run(Command::new(exe).args(args))?
+        invoke(Command::new(exe).args(args))?
     }
     Ok(())
 }
 
-fn workspace() -> Result<(PathBuf, fs::File, fingerprint::Index)> {
-    let ts = if cargo::implicit(Path::new(".")) || uv::implicit(Path::new(".")) {
-        PathBuf::new()
-    } else {
-        toolchain::compiler()?
-    };
+fn workspace() -> Result<(fs::File, fingerprint::Index)> {
     let lock = fs::File::create(".anvix/lock")?;
     {
         let _wait = trace::span("phase", "workspace lock");
         lock.lock()?;
     }
     fingerprint::begin(&lock)?;
-    Ok((ts, lock, fingerprint::Index::open()?))
+    Ok((lock, fingerprint::Index::open()?))
 }
 
 async fn watch(
     engine: &engine::Engine,
-    ts: &Path,
     targets: &[String],
     lock: &fs::File,
     release: bool,
     cross: Option<&Cross>,
+    scope: &js::Scope,
 ) -> Result<()> {
     use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
     use std::{sync::mpsc, time::Duration};
@@ -585,8 +615,8 @@ async fn watch(
     loop {
         let attempt = async {
             let session = trace::Session::start("watch", targets, release, false, false);
-            let graph = graph::Graph::load(ts, targets, "watch", cross)?;
-            let paths = engine.build(&graph, release, ts, false).await?;
+            let graph = graph::Graph::selected(targets, "watch", cross, scope)?;
+            let paths = engine.build(&graph, release, false).await?;
             for (name, path) in graph.roots.iter().zip(paths) {
                 println!("{name} {}", path.path.display());
             }
