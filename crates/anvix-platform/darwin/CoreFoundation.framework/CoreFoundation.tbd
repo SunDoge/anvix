@@ -5,14 +5,22 @@ install-name: '/System/Library/Frameworks/CoreFoundation.framework/Versions/A/Co
 exports:
   - targets: [ arm64-macos, x86_64-macos ]
     symbols: [ _CFArrayCreate,
+               _CFArrayGetCount,
                _CFArrayGetValueAtIndex,
                _CFDataCreate,
+               _CFDataGetBytePtr,
+               _CFDataGetLength,
                _CFDateCreate,
+               _CFDictionaryGetValueIfPresent,
+               _CFEqual,
                _CFErrorCopyDescription,
                _CFErrorGetCode,
+               _CFNumberGetValue,
                _CFRelease,
+               _CFRetain,
                _CFStringCreateMutableCopy,
                _CFStringCreateWithBytes,
+               _CFStringCreateWithBytesNoCopy,
                _CFStringCreateWithCString,
                _CFStringFold,
                _CFStringGetBytes,
@@ -23,5 +31,6 @@ exports:
                _CFStringNormalize,
                _kCFAbsoluteTimeIntervalSince1970,
                _kCFAllocatorDefault,
+               _kCFAllocatorNull,
                _kCFTypeArrayCallBacks ]
 ...
