@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3](https://github.com/SunDoge/anvix/compare/v0.1.2...v0.1.3) - 2026-12-14
+
+### Fixed
+
+- *(platform)* declare missing macOS certificate imports for cross-compilation
+
+### Other
+
+- format workspace files with oxfmt
+
 ## [0.1.2](https://github.com/SunDoge/anvix/compare/v0.1.1...v0.1.2) - 2026-12-14
 
 ### Added
