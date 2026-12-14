@@ -168,6 +168,7 @@ pub fn select(base: &str, graph: &mut Graph, rules: &BTreeMap<String, Rule>) -> 
         // A removed glob match, shared rule or undeclared header may affect
         // more than its nearest package. Never guess that it is irrelevant.
         if !known
+            || graph.workspace.is_patch(&file)
             || matches!(
                 file.file_name().and_then(|s| s.to_str()),
                 Some(

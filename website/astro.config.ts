@@ -13,7 +13,10 @@ export default defineConfig({
       customCss: ["./src/styles/site.css"],
       sidebar: [
         { label: "快速开始", items: ["start", "cli", "editor"] },
-        { label: "编写构建脚本", items: ["targets", "typescript", "toolchains", "cross"] },
+        {
+          label: "编写构建脚本",
+          items: ["targets", "typescript", "external", "toolchains", "cross"],
+        },
         { label: "项目指南", items: ["cpp", "cargo", "uv", "workspace"] },
         { label: "构建性能", items: ["cache", "jobs", "trace"] },
         { label: "参与开发", items: ["contributing", "distribution"] },

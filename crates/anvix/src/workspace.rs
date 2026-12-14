@@ -3,12 +3,15 @@
 use super::*;
 mod archive;
 mod bazel;
+mod external;
+mod git;
 mod lock;
 use std::{collections::BTreeSet, sync::Mutex};
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Declaration {
+    External(external::Source),
     Cache {
         remote: cache::Settings,
     },
@@ -77,6 +80,8 @@ pub struct Pin {
 
 #[derive(Default, Serialize)]
 pub struct Config {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    sources: BTreeMap<String, external::Source>,
     pub name: String,
     pub members: Vec<String>,
     pub toolchains: BTreeMap<String, Pin>,
@@ -94,6 +99,15 @@ pub fn load() -> Result<Config> {
     let mut config = Config::default();
     for declaration in frontend::workspace().context("loading WORKSPACE.ts")? {
         match declaration {
+            Declaration::External(source) => {
+                source.validate()?;
+                let name = source.name.clone();
+                ensure!(
+                    !config.sources.contains_key(&name),
+                    "duplicate external source {name}"
+                );
+                config.sources.insert(name, source);
+            }
             Declaration::Cache { remote } => {
                 ensure!(config.remote.is_none(), "duplicate cache declaration");
                 remote.validate()?;

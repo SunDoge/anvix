@@ -519,3 +519,178 @@ yq.toolchain({version:"4.45.2"});
     );
     assert!(!d.join("anvix.lock").exists());
 }
+
+#[test]
+fn git_sources_are_pinned_lazy_and_repatch_offline() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let repo = d.join("upstream");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&repo)
+            .args([
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    fs::write(repo.join("value"), "base\n").unwrap();
+    git(&["add", "value"]);
+    git(&["commit", "-qm", "first"]);
+    let sha = git(&["rev-parse", "HEAD"]);
+    fs::write(repo.join("value"), "newer\n").unwrap();
+    git(&["commit", "-qam", "second"]);
+    let declare = |commit: &str, patches: &str| {
+        fs::write(
+            d.join("WORKSPACE.ts"),
+            format!(
+                r#"
+import {{git}} from "anvix/git";
+workspace({{name:"fixture"}});
+git.repository({{name:"dep",url:"file://{}",commit:"{commit}",patches:{patches}}});
+"#,
+                repo.display()
+            ),
+        )
+        .unwrap();
+    };
+    fs::create_dir(d.join("pkg")).unwrap();
+    fs::write(
+        d.join("pkg/BUILD.ts"),
+        r#"
+import {external} from "anvix/external";
+genrule({name:"copy",srcs:[external("dep").path("value")],tool:"cp",args:["{src:0}","{out}"],out:"copy"});
+"#,
+    )
+    .unwrap();
+    declare("main", "[]");
+    assert!(cli(d, &["fetch"], false).contains("40-digit"));
+    declare(&sha, "[1]");
+    assert!(cli(d, &["fetch"], false).contains("TS2322"));
+    declare(&sha, "[]");
+    cli(d, &["check", "//pkg:copy"], true);
+    assert!(!d.join(".anvix/external").exists());
+    let build = || {
+        let log = cli(d, &["build", "--no-daemon", "//pkg:copy"], true);
+        fs::read_to_string(
+            log.lines()
+                .next()
+                .unwrap()
+                .strip_prefix("//pkg:copy ")
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    assert_eq!(build(), "base\n");
+    std::os::unix::fs::symlink("value", repo.join("link")).unwrap();
+    git(&["add", "link"]);
+    git(&["commit", "-qm", "link"]);
+    declare(&git(&["rev-parse", "HEAD"]), "[]");
+    assert!(cli(d, &["fetch"], false).contains("unsupported Git link"));
+    fs::remove_dir_all(&repo).unwrap();
+    let patch = |file: &str, before: &str, after: &str| {
+        fs::write(d.join(file), format!("diff --git a/value b/value\n--- a/value\n+++ b/value\n@@ -1 +1 @@\n-{before}\n+{after}\n")).unwrap();
+    };
+    patch("a.patch", "base", "one");
+    patch("b.patch", "one", "two");
+    declare(&sha, r#"["a.patch","b.patch"]"#);
+    cli(d, &["fetch", "dep"], true);
+    assert_eq!(build(), "two\n");
+    patch("b.patch", "one", "three");
+    assert_eq!(build(), "three\n");
+    declare(&sha, r#"["b.patch","a.patch"]"#);
+    assert!(cli(d, &["fetch"], false).contains("applying b.patch"));
+    cli(d, &["clean"], true);
+    declare(&sha, r#"["a.patch","b.patch"]"#);
+    assert_eq!(build(), "three\n");
+}
+
+#[test]
+fn external_archive_verifies_mirrors_strips_patches_and_globs() {
+    use sha2::{Digest, Sha256};
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut tar = tar::Builder::new(Vec::new());
+    let mut pax = tar::Header::new_gnu();
+    pax.set_entry_type(tar::EntryType::new(b'g'));
+    let comment = b"16 comment=demo\n";
+    pax.set_size(comment.len() as u64);
+    tar.append_data(&mut pax, "pax_global_header", &comment[..])
+        .unwrap();
+    for name in [
+        "lib/src/value.txt",
+        "lib/src/skip.txt",
+        "lib/src/BUILD.ts",
+        "other/value.txt",
+    ] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(5);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, name, &b"base\n"[..]).unwrap();
+    }
+    let bytes = tar.into_inner().unwrap();
+    let digest = hex::encode(Sha256::digest(&bytes));
+    let upstream = d.join("lib.tar");
+    fs::write(&upstream, bytes).unwrap();
+    fs::write(d.join("bad.tar"), "wrong").unwrap();
+    fs::write(
+        d.join("fix.patch"),
+        "--- a/src/value.txt\n+++ b/src/value.txt\n@@ -1 +1 @@\n-base\n+patched\n",
+    )
+    .unwrap();
+    let declare = |prefix: &str, checksum: &str| {
+        fs::write(
+            d.join("WORKSPACE.ts"),
+            format!(
+                r#"
+import {{http}} from "anvix/http";
+workspace({{name:"demo"}});
+http.archive({{
+  name: "lib", urls: ["file://{0}/bad.tar","file://{0}/lib.tar"],
+  sha256: "{checksum}", stripPrefix: "{prefix}", patches: ["fix.patch"],
+}});
+"#,
+                d.display()
+            ),
+        )
+        .unwrap();
+    };
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"
+import {external} from "anvix/external";
+const lib = external("lib");
+const files = lib.glob(["**/*.txt"], ["src/skip.txt"]);
+if (files.length !== 1 || files[0] !== lib.path("src/value.txt")) throw Error("bad glob");
+genrule({name:"copy",srcs:files,tool:"cp",args:["{src:0}","{out}"],out:"copy"});
+"#,
+    )
+    .unwrap();
+    declare("../escape", &digest);
+    assert!(cli(d, &["fetch"], false).contains("project-relative"));
+    declare("lib", &"0".repeat(64));
+    assert!(cli(d, &["fetch"], false).contains("checksum mismatch"));
+    declare("missing", &digest);
+    assert!(cli(d, &["fetch"], false).contains("missing stripPrefix"));
+    declare("lib", &digest);
+    fs::remove_file(upstream).unwrap();
+    let output = cli(d, &["build", "--no-daemon", ":copy"], true);
+    let path = output
+        .lines()
+        .next()
+        .unwrap()
+        .strip_prefix("//:copy ")
+        .unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), "patched\n");
+    assert!(!d.join("src").exists());
+}

@@ -9,6 +9,7 @@ fn compile<T: serde::de::DeserializeOwned>(
     entry: &str,
     cross: Option<&Cross>,
     generated: Option<String>,
+    workspace: Option<&workspace::Config>,
 ) -> Result<Vec<T>> {
     let _ts = trace::span("frontend", entry);
     let graph = entry != "build.ts";
@@ -151,12 +152,18 @@ fn compile<T: serde::de::DeserializeOwned>(
     {
         incremental::track(|_| None);
     }
+    let external = workspace.map(workspace::Config::external_loader);
     Ok(serde_json::from_str(&evaluate(
         &modules,
         &js,
         package,
         graph,
         cross.map(|c| c.target.as_str()),
+        move |name| {
+            external
+                .as_ref()
+                .context("external glob requires BUILD.ts")?(name)
+        },
     )?)?)
 }
 
@@ -168,14 +175,14 @@ pub fn load(
     let generated = projects::implicit(package)
         .then(|| projects::script(package, cross, config))
         .transpose()?;
-    compile(package, "BUILD.ts", cross, generated)
+    compile(package, "BUILD.ts", cross, generated, Some(config))
 }
 pub fn plan() -> Result<Project> {
-    let mut calls = compile(Path::new(""), "build.ts", None, None)?;
+    let mut calls = compile(Path::new(""), "build.ts", None, None, None)?;
     ensure!(calls.len() == 1, "build.ts must call build() once");
     Ok(calls.remove(0))
 }
 
 pub fn workspace() -> Result<Vec<workspace::Declaration>> {
-    compile(Path::new(""), "WORKSPACE.ts", None, None)
+    compile(Path::new(""), "WORKSPACE.ts", None, None, None)
 }

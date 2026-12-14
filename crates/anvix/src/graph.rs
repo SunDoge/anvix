@@ -196,6 +196,7 @@ pub struct Graph {
 }
 
 struct Loader<'a> {
+    fetch_sources: bool,
     cross: Option<&'a Cross>,
     packages: BTreeSet<String>,
     declarations: BTreeMap<String, Rule>,
@@ -315,7 +316,8 @@ impl Loader<'_> {
     fn host_tool(&mut self, label: &str) -> Result<String> {
         let key = format!("{label}[host]");
         if !self.graph.nodes.contains_key(&key) {
-            let host = Graph::load(&[label.to_owned()], "build", None)?;
+            let op = if self.fetch_sources { "build" } else { "plan" };
+            let host = Graph::load(&[label.to_owned()], op, None)?;
             for (name, mut rule) in host.nodes {
                 for dep in &mut rule.deps {
                     dep.push_str("[host]");
@@ -443,6 +445,7 @@ impl Graph {
         let _analysis = trace::span("phase", "graph analysis");
         let tests = op == "test";
         let mut loader = Loader {
+            fetch_sources: !matches!(op, "check" | "plan" | "query" | "affected"),
             cross,
             packages: Default::default(),
             declarations: Default::default(),
@@ -639,6 +642,10 @@ impl Graph {
             &loader.packages,
             requests.iter().any(|r| r == "//..."),
         );
+        loader
+            .graph
+            .workspace
+            .resolve_sources(&mut loader.graph.nodes, loader.fetch_sources)?;
         trace::roots(&loader.graph.roots);
         Ok(loader.graph)
     }

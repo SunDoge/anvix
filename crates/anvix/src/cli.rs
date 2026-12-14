@@ -24,6 +24,8 @@ pub enum Commands {
     Tsconfig(Directory),
     /// Clear cached actions and file fingerprints
     Clean(Directory),
+    /// Fetch pinned external sources and apply workspace patches
+    Fetch { name: Option<String> },
     /// Export the standalone CLI and third-party notices
     Bundle {
         /// Package an already-built CLI, including a foreign executable

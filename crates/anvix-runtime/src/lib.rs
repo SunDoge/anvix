@@ -16,11 +16,16 @@ pub fn evaluate(
     package: &Path,
     graph: bool,
     target: Option<&str>,
+    source_root: impl Fn(&str) -> Result<String> + 'static,
 ) -> Result<String> {
     let rt = Runtime::new()?;
     rt.set_memory_limit(64 * 1024 * 1024);
     let start = Instant::now();
-    rt.set_interrupt_handler(Some(Box::new(move || start.elapsed().as_secs() > 2)));
+    let io = Rc::new(std::cell::Cell::new(std::time::Duration::ZERO));
+    let paused = io.clone();
+    rt.set_interrupt_handler(Some(Box::new(move || {
+        start.elapsed().saturating_sub(paused.get()).as_secs() > 2
+    })));
     let mut resolver = BuiltinResolver::default();
     let mut loader = BuiltinLoader::default();
     for (name, body) in modules {
@@ -67,6 +72,23 @@ pub fn evaluate(
                 },
             )?;
             ctx.globals().set("__glob", glob)?;
+            let external_glob = Function::new(
+                ctx.clone(),
+                move |ctx: rquickjs::Ctx<'_>, name: String, inc: Vec<String>, exc: Vec<String>| {
+                    // Fetching a declared repository may outlast the rule CPU budget.
+                    let start = Instant::now();
+                    let root = source_root(&name);
+                    io.set(io.get() + start.elapsed());
+                    root.and_then(|path| files::external_glob(Path::new(&path), inc, exc))
+                        .map_err(|e| {
+                            rquickjs::Exception::throw_message(
+                                &ctx,
+                                &format!("external {name}: {e:#}"),
+                            )
+                        })
+                },
+            )?;
+            ctx.globals().set("__externalGlob", external_glob)?;
             ctx.eval::<(), _>(
                 modules
                     .get("anvix.js")
@@ -103,6 +125,16 @@ mod tests {
     fn legacy_build_rejects_modules_outside_the_input_set() {
         let entry = "build.js";
         let modules = BTreeMap::from([(entry.into(), "import './outside.js';".into())]);
-        assert!(evaluate(&modules, entry, Path::new("."), false, None).is_err());
+        assert!(
+            evaluate(
+                &modules,
+                entry,
+                Path::new("."),
+                false,
+                None,
+                |_| unreachable!()
+            )
+            .is_err()
+        );
     }
 }

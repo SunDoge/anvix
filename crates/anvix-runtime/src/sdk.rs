@@ -32,6 +32,9 @@ macro_rules! modules {
 modules!(
     "rust.ts",
     "go.ts",
+    "git.ts",
+    "http.ts",
+    "external.ts",
     "bun.ts",
     "python.ts",
     "yq.ts",

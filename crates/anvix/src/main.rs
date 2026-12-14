@@ -357,6 +357,11 @@ fn main() -> Result<()> {
             }
             return clean();
         }
+        Fetch { name } => {
+            fs::create_dir_all(".anvix")?;
+            let (_lock, _index) = workspace()?;
+            return workspace::load()?.fetch(name.as_deref());
+        }
         Check(a) => ("check", a.into()),
         Affected(mut a) => {
             a.selection.affected = true;
@@ -730,7 +735,11 @@ fn clean() -> Result<()> {
     ensure!(!base.is_symlink(), "refusing to clean symlinked .anvix");
     let lock = fs::File::create(base.join("lock"))?;
     lock.lock()?;
-    for (parent, version) in [("cache", "blake3-v1"), ("cas", "blake3")] {
+    for (parent, version) in [
+        ("cache", "blake3-v1"),
+        ("cas", "blake3"),
+        ("external", "trees"),
+    ] {
         let parent = base.join(parent);
         ensure!(!parent.is_symlink(), "refusing to clean symlinked cache");
         let dir = parent.join(version);

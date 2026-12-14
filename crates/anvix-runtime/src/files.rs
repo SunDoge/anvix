@@ -52,6 +52,23 @@ pub fn ignored(path: &Path) -> bool {
 
 // Walk real directories only. A glob is local to a package, even for **.
 pub fn glob(pkg: &Path, include: Vec<String>, exclude: Vec<String>) -> Result<Vec<String>> {
+    expand(pkg, include, exclude, true)
+}
+
+pub fn external_glob(
+    root: &Path,
+    include: Vec<String>,
+    exclude: Vec<String>,
+) -> Result<Vec<String>> {
+    expand(root, include, exclude, false)
+}
+
+fn expand(
+    pkg: &Path,
+    include: Vec<String>,
+    exclude: Vec<String>,
+    local: bool,
+) -> Result<Vec<String>> {
     fn patterns(raw: Vec<String>) -> Result<Vec<Pattern>> {
         raw.into_iter()
             .map(|s| {
@@ -66,17 +83,20 @@ pub fn glob(pkg: &Path, include: Vec<String>, exclude: Vec<String>) -> Result<Ve
         inc: &[Pattern],
         exc: &[Pattern],
         result: &mut Vec<String>,
+        local: bool,
     ) -> Result<()> {
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let p = entry.path();
             let rel = p.strip_prefix(root)?;
-            if ignored(rel) {
+            if local && ignored(rel) {
                 continue;
             }
             let ty = entry.file_type()?;
-            if ty.is_dir() && !p.join("BUILD.ts").exists() && !p.join(".anvixroot").exists() {
-                visit(root, &p, inc, exc, result)?;
+            if ty.is_dir()
+                && (!local || (!p.join("BUILD.ts").exists() && !p.join(".anvixroot").exists()))
+            {
+                visit(root, &p, inc, exc, result, local)?;
             } else if ty.is_file() {
                 let matches = |pat: &Pattern| {
                     pat.matches_path_with(
@@ -103,6 +123,7 @@ pub fn glob(pkg: &Path, include: Vec<String>, exclude: Vec<String>) -> Result<Ve
         &patterns(include)?,
         &patterns(exclude)?,
         &mut files,
+        local,
     )?;
     files.sort();
     Ok(files)

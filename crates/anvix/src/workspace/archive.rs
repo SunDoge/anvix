@@ -5,10 +5,11 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256, Sha384};
 use std::io::{self, Read, Write};
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Archive {
     pub urls: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub executable: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
@@ -34,6 +35,19 @@ fn update(digest: &mut impl Digest, path: &Path) -> Result<()> {
 impl Archive {
     pub fn validate(&self) -> Result<()> {
         safe(&self.executable)?;
+        self.validate_download()
+    }
+
+    pub fn validate_source(&self) -> Result<()> {
+        self.validate_download()?;
+        ensure!(
+            self.executable.is_empty() && self.format() != "binary",
+            "expected a zip, tar or tar.gz source archive"
+        );
+        Ok(())
+    }
+
+    fn validate_download(&self) -> Result<()> {
         ensure!(!self.urls.is_empty(), "archive requires download URLs");
         for url in &self.urls {
             let parsed = reqwest::Url::parse(url)?;
@@ -105,7 +119,7 @@ impl Archive {
     }
 
     pub fn download(&self) -> Result<PathBuf> {
-        self.validate()?;
+        self.validate_download()?;
         let root = Path::new(".anvix/downloads");
         fs::create_dir_all(root)?;
         let dest = root.join(key((&self.sha256, &self.blake3, &self.integrity))?);
@@ -126,18 +140,23 @@ impl Archive {
         bail!("all download mirrors failed: {}", errors.join(", "))
     }
 
+    pub fn extract(&self, dir: &Path) -> Result<()> {
+        let file = fs::File::open(self.download()?)?;
+        match self.format() {
+            "zip" => unzip(file, dir)?,
+            "tar.gz" => untar(flate2::read::GzDecoder::new(file), dir)?,
+            "tar" => untar(file, dir)?,
+            _ => write_file(dir, Path::new(&self.executable), file, true)?,
+        }
+        Ok(())
+    }
+
     pub fn install(&self, spec: &str) -> Result<PathBuf> {
         self.validate()?;
         let id = key(("archive-v1", self))?;
         let exe = &self.executable;
         action(&format!("toolchain {spec}"), &id, exe, |dir| {
-            let file = fs::File::open(self.download()?)?;
-            match self.format() {
-                "zip" => unzip(file, dir)?,
-                "tar.gz" => untar(flate2::read::GzDecoder::new(file), dir)?,
-                "tar" => untar(file, dir)?,
-                _ => write_file(dir, Path::new(exe), file, true)?,
-            }
+            self.extract(dir)?;
             let path = dir.join(exe);
             ensure!(path.is_file(), "missing archive executable {exe}");
             platform::set_mode(&fs::File::open(path)?, 0o755)?;
@@ -228,7 +247,8 @@ fn untar(reader: impl Read, root: &Path) -> Result<()> {
         let path = entry.path()?.into_owned();
         let path = path.strip_prefix(".").unwrap_or(&path);
         let kind = entry.header().entry_type();
-        if kind.is_dir() && path.as_os_str().is_empty() {
+        // git archive records the commit in a global PAX metadata header.
+        if kind.is_pax_global_extensions() || (kind.is_dir() && path.as_os_str().is_empty()) {
             continue;
         }
         check(path)?;
