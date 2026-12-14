@@ -2,7 +2,7 @@
 title: 从源码构建 Anvix
 ---
 
-Rust 代码使用 Cargo workspace。根包 `anvix` 负责 CLI、构建图和调度。`crates/anvix-typescript` 负责 tsrs 类型检查和增量编译，`crates/anvix-runtime` 提供内置 SDK、文件匹配和 QuickJS 执行环境。`crates/anvix-platform` 封装文件指纹、复制、目录发布、Linux 文件事件和服务进程管理。三个内部库随 CLI 一起交付。可以用 `cargo test --workspace --locked` 测试全部成员，或用 `cargo test -p anvix-runtime` 单独测试一个库。
+Rust 代码使用 Cargo workspace。`crates/anvix` 负责 CLI、构建图和调度。`crates/anvix-typescript` 负责 tsrs 类型检查和增量编译，`crates/anvix-runtime` 提供内置 SDK、文件匹配和 QuickJS 执行环境。`crates/anvix-platform` 封装文件指纹、复制、目录发布、Linux 文件事件和服务进程管理。三个内部库随 CLI 一起交付。可以用 `cargo test --workspace --locked` 测试全部成员，或用 `cargo test -p anvix-runtime` 单独测试一个库。
 
 在 Linux x86_64 glibc 上准备 rustup、GCC/G++、binutils、GNU Make 和 GNU sed。首次启动需要网络或已有依赖缓存。在仓库根目录运行：
 

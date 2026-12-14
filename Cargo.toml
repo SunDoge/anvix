@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+default-members = ["crates/anvix"]
 exclude = ["examples/player", "examples/score"]
 
 [workspace.package]
@@ -11,39 +12,6 @@ edition = "2024"
 anyhow="1"
 serde_json="1"
 glob = "0.3"
-
-[package]
-name="anvix"
-edition.workspace = true
-license.workspace = true
-version = "0.1.1"
-[dependencies]
-anvix-platform = { path = "crates/anvix-platform" }
-anvix-runtime = { path = "crates/anvix-runtime" }
-anvix-typescript = { path = "crates/anvix-typescript" }
-serde={version="1",features=["derive"]}
-serde_json.workspace = true
-anyhow.workspace = true
-cargo_metadata = "0.23.1"
-toml = {version="1",default-features=false,features=["parse","serde","std"]}
-blake3 = "1.8"
-rusqlite = "0.40"
-notify = { version = "8.2", default-features = false, features = ["macos_kqueue"] }
-glob.workspace = true
-rayon = "1.11"
-tempfile = "3"
-dice = { git = "https://github.com/facebook/buck2", rev = "7e13feff11289c4564c0d6b23649c09227af1bd0" }
-pagable = { git = "https://github.com/facebook/buck2", rev = "7e13feff11289c4564c0d6b23649c09227af1bd0" }
-allocative = { git = "https://github.com/facebook/buck2", rev = "7e13feff11289c4564c0d6b23649c09227af1bd0" }
-tokio = { version="1", features=["rt","sync"] }
-async-trait = "0.1"
-derive_more = {version="2", features=["display"]}
-usage-rs = { version = "7.6.0", default-features = false, features = ["help", "diagnostics", "completions"] }
-quick_cache = "0.8.0"
-jobserver = "0.1.35"
-yaml-rust2 = { version = "0.13.2", default-features = false }
-[target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1.1", features = ["fs","net","process","stdio","event"] }
 
 [profile.release]
 opt-level=2

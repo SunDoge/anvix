@@ -438,7 +438,9 @@ fn bundle_checks_types_without_path_or_node() {
     let dir = tmp.path();
     cli(dir, &["bundle", "tools"], true);
     for name in ["LICENSE", "notices/tsrs-LICENSE", "notices/tsrs-NOTICE"] {
-        let original = Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
+        let original = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(name);
         let bundled = dir.join("tools").join(original.file_name().unwrap());
         assert_eq!(fs::read(bundled).unwrap(), fs::read(original).unwrap());
     }
@@ -1795,7 +1797,13 @@ fn editor_projects_are_isolated_and_preserve_user_files() {
     assert_eq!(fs::read_to_string(&config).unwrap(), custom);
     assert_eq!(fs::read_to_string(app.join("rules.ts")).unwrap(), "old");
     let sdk = fs::read_to_string(root.join(".anvix/editor/rules.ts")).unwrap();
-    for file in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk")).unwrap() {
+    for file in fs::read_dir(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("sdk"),
+    )
+    .unwrap()
+    {
         let source = fs::read_to_string(file.unwrap().path()).unwrap();
         assert!(sdk.contains(&source));
     }
@@ -1820,7 +1828,7 @@ fn editor_refreshes_starter_but_keeps_local_edits() {
     fs::write(dir.join("build.ts"), "").unwrap();
     fs::write(dir.join("Cargo.toml"), "").unwrap();
     let path = dir.join("tsconfig.json");
-    fs::write(&path, include_str!("../template.json")).unwrap();
+    fs::write(&path, include_str!("../../../template.json")).unwrap();
     cli(dir, &["tsconfig"], true);
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.contains("./.anvix/editor/anvix.d.ts"));

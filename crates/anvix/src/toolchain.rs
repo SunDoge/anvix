@@ -20,14 +20,17 @@ pub fn bundle(dest: &Path, binary: Option<PathBuf>) -> Result<()> {
         "anvix"
     };
     fs::copy(&source, stage.path().join(binary))?;
-    fs::write(stage.path().join("LICENSE"), include_bytes!("../LICENSE"))?;
+    fs::write(
+        stage.path().join("LICENSE"),
+        include_bytes!("../../../LICENSE"),
+    )?;
     fs::write(
         stage.path().join("tsrs-LICENSE"),
-        include_bytes!("../notices/tsrs-LICENSE"),
+        include_bytes!("../../../notices/tsrs-LICENSE"),
     )?;
     fs::write(
         stage.path().join("tsrs-NOTICE"),
-        include_bytes!("../notices/tsrs-NOTICE"),
+        include_bytes!("../../../notices/tsrs-NOTICE"),
     )?;
     platform::publish_directory(stage.path(), dest)
         .with_context(|| format!("bundle requires a new directory: {}", dest.display()))?;
