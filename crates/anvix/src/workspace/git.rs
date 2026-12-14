@@ -114,7 +114,7 @@ impl Repository {
     }
 }
 
-fn export_files(src: &Path, dest: &Path) -> Result<()> {
+pub(super) fn export_files(src: &Path, dest: &Path) -> Result<()> {
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         if entry.file_name() == ".git" {

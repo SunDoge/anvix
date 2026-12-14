@@ -2032,3 +2032,92 @@ fn shared_cache_restores_across_worktrees_and_rejects_corruption() {
     assert!(build("repair", false, "a").contains("RUN  //:seed"));
     assert_eq!(fs::read_to_string(blob).unwrap(), "bad");
 }
+
+#[test]
+#[cfg(unix)]
+fn cargo_external_sources_follow_patches_without_a_bootstrap_script() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let repo = d.join("upstream");
+    fs::create_dir_all(repo.join("src")).unwrap();
+    fs::write(
+        repo.join("Cargo.toml"),
+        "[package]\nname='dep'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    fs::write(repo.join("src/lib.rs"), "pub const VALUE:u8=1;\n").unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&repo)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "fixture"]);
+    let sha = git(&["rev-parse", "HEAD"]);
+    fs::write(
+        d.join("WORKSPACE.ts"),
+        format!(
+            r#"
+import {{git}} from "anvix/git";
+workspace({{name:"demo"}});
+git.repository({{name:"dep",url:"file://{}",commit:"{sha}",patches:["dep.patch"]}});
+"#,
+            repo.display()
+        ),
+    )
+    .unwrap();
+    fs::write(d.join("Cargo.toml"), "[package]\nname='demo'\nversion='0.1.0'\nedition='2021'\n[dependencies]\ndep={path='.anvix/external/by-name/dep'}\n").unwrap();
+    fs::create_dir(d.join("src")).unwrap();
+    fs::write(
+        d.join("src/main.rs"),
+        r#"fn main(){println!("value={}",dep::VALUE);}"#,
+    )
+    .unwrap();
+    let script = d.join("BUILD.ts");
+    fs::write(
+        &script,
+        r#"cargo_workspace({externalSources:["missing"]});"#,
+    )
+    .unwrap();
+    assert!(cli(d, &["check"], false).contains("unknown external source missing"));
+    fs::write(&script, r#"cargo_workspace({externalSources:["dep"]});"#).unwrap();
+    let patch = |n| {
+        fs::write(d.join("dep.patch"),format!("diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-pub const VALUE:u8=1;\n+pub const VALUE:u8={n};\n")).unwrap()
+    };
+    patch(2);
+    cli(d, &["check"], true);
+    let export = d.join(".anvix/external/by-name/dep");
+    assert!(!export.exists());
+    let run = || cli(d, &["run", "--debug", ":demo"], true);
+    assert!(run().contains("value=2"));
+    fs::remove_dir_all(repo).unwrap();
+    patch(3);
+    assert!(run().contains("value=3"));
+    patch(2);
+    assert!(run().contains("value=2"));
+    fs::write(export.join("generated"), "build output").unwrap();
+    cli(d, &["fetch", "dep"], true);
+    assert!(export.join("generated").is_file());
+    patch(3);
+    cli(d, &["fetch", "dep"], true);
+    assert!(!export.join("generated").exists());
+    fs::remove_dir_all(&export).unwrap();
+    fs::create_dir(&export).unwrap();
+    assert!(cli(d, &["fetch", "dep"], false).contains("refusing to replace"));
+    fs::remove_dir(&export).unwrap();
+    cli(d, &["fetch", "dep"], true);
+    assert!(export.join("Cargo.toml").is_file());
+}

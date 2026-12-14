@@ -122,6 +122,53 @@ fn validate_tree(root: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+// Cargo compares mtimes. Switching a symlink back to an older snapshot can
+// leave a newer binary in use. Export fresh files only when the pin changes,
+// isolating build-script writes from the shared snapshot at the same time.
+fn expose(name: &str, tree: &str) -> Result<()> {
+    const STAMP: &str = ".anvix-source";
+    let base = Path::new(".anvix/external/by-name");
+    fs::create_dir_all(base)?;
+    ensure!(!base.is_symlink(), "refusing symlinked {}", base.display());
+    let dest = base.join(name);
+    let stamp = dest.join(STAMP);
+    let existing = dest.symlink_metadata().is_ok();
+    if existing {
+        ensure!(
+            !dest.is_symlink() && !stamp.is_symlink() && stamp.is_file(),
+            "refusing to replace {}",
+            dest.display()
+        );
+        if fs::read_to_string(&stamp)? == tree {
+            incremental::track(|s| s.add(&stamp));
+            return Ok(());
+        }
+    }
+
+    // The workspace lock serializes publishers. Keep the previous export
+    // available until the replacement has been fully staged.
+    let tmp = tempfile::tempdir_in(base)?;
+    let stage = tmp.path().join("new");
+    fs::create_dir(&stage)?;
+    git::export_files(Path::new(tree), &stage)?;
+    let marker = stage.join(STAMP);
+    ensure!(!marker.exists(), "{name} contains reserved file {STAMP}");
+    fs::write(marker, tree)?;
+    let old = tmp.path().join("old");
+    if existing {
+        fs::rename(&dest, &old)?;
+    }
+    if let Err(err) = fs::rename(&stage, &dest) {
+        if existing {
+            fs::rename(old, &dest)?;
+        }
+        return Err(err.into());
+    }
+    incremental::track(|s| s.add(&stamp));
+    Ok(())
+}
+
 impl Config {
     pub fn external_loader(&self) -> impl Fn(&str) -> Result<String> + use<> {
         let sources = self.sources.clone();
@@ -145,7 +192,9 @@ impl Config {
             None => self.sources.values().collect(),
         };
         for source in sources {
-            println!("{} {}", source.name, source.prepare(true)?);
+            let tree = source.prepare(true)?;
+            expose(&source.name, &tree)?;
+            println!("{} {}", source.name, tree);
         }
         Ok(())
     }
@@ -158,7 +207,20 @@ impl Config {
 
     pub fn resolve_sources(&self, nodes: &mut BTreeMap<String, Rule>, fetch: bool) -> Result<()> {
         let mut paths = BTreeMap::new();
+        let mut exposed = BTreeSet::new();
         for (label, rule) in nodes {
+            if let Some(opts) = rule.kind.cargo() {
+                for name in &opts.external_sources {
+                    if exposed.insert(name.clone()) {
+                        let source = self.source(name)?;
+                        if fetch {
+                            let tree = source.prepare(true)?;
+                            expose(name, &tree)?;
+                            paths.insert(name.clone(), tree);
+                        }
+                    }
+                }
+            }
             let mut resolve = |file: &mut String| -> Result<()> {
                 let Some(reference) = file.strip_prefix("@external/") else {
                     return Ok(());

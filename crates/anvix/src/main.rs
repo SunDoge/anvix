@@ -738,6 +738,7 @@ fn clean() -> Result<()> {
     for (parent, version) in [
         ("cache", "blake3-v1"),
         ("cas", "blake3"),
+        ("external", "by-name"),
         ("external", "trees"),
     ] {
         let parent = base.join(parent);

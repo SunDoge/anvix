@@ -1,4 +1,6 @@
 interface CargoOptions {
+  /** Expose pinned sources under .anvix/external/by-name/<name> for Cargo path dependencies. */
+  externalSources?: readonly string[];
   env?: Readonly<Record<string, string>>;
   manifest?: string;
   package?: string;

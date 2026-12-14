@@ -47,6 +47,25 @@ cargo_test({ name: "api-test", package: "server", test: "api", locked: true });
 
 这些规则还支持 manifest、profile、target、allFeatures 和 noDefaultFeatures。显式 profile 优先于命令行的 debug/release 选择。Cargo.toml 已声明的 Rust 依赖无需重复写入 deps。Anvix 通过 ANVIX_DEP_0、ANVIX_DEP_1 等环境变量传递额外依赖产物，构建二进制或库时还会将 .a、.so、.o 作为链接参数传给 cargo rustc。
 
+## 引用带补丁的外部源码
+
+在 `WORKSPACE.ts` 中用 [Git 或 HTTP 规则](/external/) 声明名为 `airhand` 的源码。在根目录的 `BUILD.ts` 中指定来源。
+
+```ts
+cargo_workspace({ locked: true, externalSources: ["airhand"] });
+```
+
+在根目录的 `Cargo.toml` 中使用固定路径。子目录中的清单需要相应调整相对路径。
+
+```toml
+[dependencies]
+airhand-link = { path = ".anvix/external/by-name/airhand/crates/airhand-link" }
+```
+
+`cargo_binary`、`cargo_library` 和 `cargo_test` 也接受 `externalSources`。构建、运行和测试会自动准备选中目标的源码。提交或补丁变化时，Anvix 会用新的副本替换旧目录。构建脚本生成的文件留在副本中，不影响原始快照。请保留源码根目录的 `.anvix-source` 文件供 Anvix 管理，勿直接编辑副本。
+
+使用 rust-analyzer 或直接调用 Cargo 前，可先执行 `anvix fetch airhand`。此命令也会更新固定路径。`anvix clean` 清理副本和快照。Cargo 在分析阶段就必须能读取工作区成员的清单，因此外部依赖应放在工作区成员之外，必要时用 `workspace.exclude` 排除。
+
 ## 初始化脚本
 
 工作区根目录、多二进制包或纯库运行 init 时生成 BUILD.ts、rules.ts 和 tsconfig.json。单包单二进制项目保留原有 build.ts 入口，适用于需要资源生成的项目。

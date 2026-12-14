@@ -75,6 +75,8 @@ cc_library({
 
 `path()` 和 `root` 只生成引用。`glob()` 需要读取打完补丁的文件列表，因此执行到该表达式时就会准备源码，包括 `check`、`query` 和 `plan`。外部目录中的 `BUILD.ts` 不会被执行。
 
+[Cargo 路径依赖](/cargo/) 可以通过 `externalSources` 引用源码。`anvix fetch` 会在 `.anvix/external/by-name/<name>` 准备固定路径的副本，并继续输出原始快照路径。
+
 ## 维护补丁
 
 在独立的上游工作副本中检出指定提交，修改文件并用 `git add` 暂存。回到 Anvix 工作区根目录导出补丁。

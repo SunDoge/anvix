@@ -10,6 +10,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Options {
     pub manifest: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub external_sources: Vec<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
     pub package: Option<String>,
@@ -553,7 +555,8 @@ pub fn build(
     }
     static ARTIFACTS: LazyLock<quick_cache::sync::Cache<String, Arc<Artifact>>> =
         LazyLock::new(|| quick_cache::sync::Cache::new(128));
-    let eligible = !opts.manifests.is_empty()
+    let eligible = opts.external_sources.is_empty()
+        && !opts.manifests.is_empty()
         && !native
         && !zig
         && opts.target.is_none()
