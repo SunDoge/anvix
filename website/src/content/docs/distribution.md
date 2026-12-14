@@ -15,7 +15,17 @@ env -i PATH=/missing "$PWD/target/anvix-linux-x86_64/anvix" check examples/graph
 
 ## 发布
 
-[release-plz.toml](https://github.com/SunDoge/anvix/blob/main/release-plz.toml) 使用 Git 标签管理版本，仅发布到 GitHub。维护者在 main 运行 `release-plz update`，审核并提交版本、锁文件与变更日志。发布提交标题以 `chore: release v` 开头，例如 `chore: release v0.1.0`。推送到 main 后，[Release 工作流](https://github.com/SunDoge/anvix/blob/main/.github/workflows/release.yml) 在 Ubuntu 上用 `//release:archive` 生成以下五个包。也可以在 main 手动运行工作流。
+[Release 工作流](https://github.com/SunDoge/anvix/blob/main/.github/workflows/release.yml) 在每次推送到 `main` 时运行。日常开发无需手动改版本号或使用特定的提交标题。
+
+1. 普通提交进入 `main` 后，release-plz 根据上一个 Git 标签和提交记录计算下一版本。有可发布的变更时，它会创建或更新 Release PR，其中包含 `Cargo.toml`、`Cargo.lock` 和 `CHANGELOG.md` 的变更。
+2. 维护者审核版本号和变更日志，确认后合并 Release PR。保留机器人创建的 `release-plz-` 分支名前缀，release-plz 通过关联的 PR 识别发布提交。
+3. 合并触发下一次工作流。release-plz 创建 `v<版本号>` 标签和 GitHub Release 草稿，随后 Ubuntu runner 构建并验证五个 CLI 包。
+
+[发布配置](https://github.com/SunDoge/anvix/blob/main/release-plz.toml) 只为根包 `anvix` 创建 GitHub Release。内部 crate 使用各自的 `<crate>-v<版本号>` 标签跟踪变更。即使只修改内部 crate，变更也会纳入 CLI 的版本计算和更新日志。工作区不向 crates.io 发布。
+
+首次启用时，在[仓库的 Actions 设置](https://github.com/SunDoge/anvix/settings/actions)中检查 **Workflow permissions** 下的 **Allow GitHub Actions to create and approve pull requests**。工作流使用内置的 `GITHUB_TOKEN` 创建和更新 PR，合并由维护者决定。
+
+### 发布附件
 
 | 系统 | 架构 | 发布附件 |
 | --- | --- | --- |
@@ -27,7 +37,11 @@ env -i PATH=/missing "$PWD/target/anvix-linux-x86_64/anvix" check examples/graph
 
 工作流验证每个包的二进制格式、架构和许可证，并运行 Linux x86_64 CLI 检查版本和离线类型检查。其余四个包通过 Zig 交叉编译。macOS 和 Windows 支持仍处于实验阶段，工作流没有在这些系统上运行 CLI。
 
-全部构建成功后，release-plz 创建标签和草稿。工作流核对标签指向当前提交，上传五个压缩包和 `SHA256SUMS`，再下载草稿附件并校验。只有全部通过才会公开发布。
+工作流从标签指向的提交构建。上传前再次核对标签与构建提交一致且 Release 仍为草稿，上传五个压缩包和 `SHA256SUMS`，再下载草稿附件并校验。只有全部通过才会公开发布。
+
+### 失败后重试
+
+如果已经创建草稿，但构建或上传失败，在原工作流中选择 **Re-run failed jobs**。重新运行整个工作流时，只有标签指向该次推送的提交或合并提交的第二父提交（Release PR 分支末尾）的同版本草稿才会继续打包。手动在 `main` 运行工作流也遵循相同的发布条件。
 
 ## 许可证
 

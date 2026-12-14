@@ -18,11 +18,15 @@ Rust 代码使用 Cargo workspace。根包 `anvix` 负责 CLI、构建图和调�
 
 [根构建文件](https://github.com/SunDoge/anvix/blob/main/BUILD.ts) 管理本仓库。启动脚本在缺少 `target/release/anvix` 时调用 Cargo 编译第一份 CLI，构建 Anvix 本身无需 npm。之后开发时运行 `./anvix build :anvix` 更新 CLI。修改内置 SDK 或编译器接口导致旧 CLI 无法解析新的 BUILD.ts 时，可以用 `ANVIX_BOOTSTRAP=1 ./anvix build :anvix` 强制引导。
 
+只构建 CLI 时，用 `./anvix build :anvix` 即可。直接运行 `./anvix build` 还会生成运行包并构建文档站，首次运行前请在仓库根目录执行 `bun install --frozen-lockfile`。
+
+Cargo 负责 Rust crate、宏、`build.rs` 和增量编译。构建本仓库时，Anvix 先让 Cargo 判断二进制是否需要更新，再决定能否复用缓存中的产物快照。
+
 | 目标 | 执行内容 |
 | --- | --- |
 | `:anvix` | 调用 cargo build --locked，读取 Cargo 的 JSON 产物消息，保存当前二进制的独立快照 |
 | `:dist` | 生成单文件 CLI、Anvix 许可证及 tsrs 许可和声明文件，输出路径见 `//:dist` 行 |
-| `//release:archive` | 用 GNU tar 将 :dist 打包成可由 mise 安装的 Linux x86_64 压缩包 |
+| `//release:archive` | 在 Linux 上用 GNU tar 打包 `:dist`，可[交叉构建不同平台的 CLI](/cross/) |
 | `:tests` | 执行整个 Cargo 工作区的单元、集成和文档测试 |
 | `:selfhost` | 让刚生成的 CLI 再次构建自身 |
 | `:dist_check` | 用打包的 CLI 在清空环境变量、PATH 不可用时检查示例 |
@@ -31,8 +35,9 @@ Rust 代码使用 Cargo workspace。根包 `anvix` 负责 CLI、构建图和调�
 | `:fmt`、`:lint` | 手动运行 rustfmt、Clippy，需安装对应 rustup 组件 |
 | `:smoke`、`:smoke_full` | 手动使用本次产物回归测试播放器，完整版还覆盖 Vulkan 和 .NET |
 
-
 ## 运行测试
+
+`./anvix test` 默认执行 `:tests`、`:selfhost`、`:dist_check` 和 `:graph_example`。测试依赖的构建产物可以复用，每次调用都会重新运行测试。标记为 `manual` 的目标需要按名称指定。
 
 ```sh
 ./anvix test
@@ -42,6 +47,7 @@ Rust 代码使用 Cargo workspace。根包 `anvix` 负责 CLI、构建图和调�
 ```
 
 集成测试在临时目录中验证增量失效、缓存修复、TS 诊断、C/C++ 编译、Cargo 工具产物和包内测试。最后两个目标需要 FFmpeg，完整版还依赖 .NET 8 和 Vulkan/libplacebo。
+
 ## 开发文档站
 
 文档使用 Bun 工作区和 Astro Starlight，内容在 `website/src/content/docs/`。准备好 Bun 和 Node.js 后，在仓库根目录运行以下命令。

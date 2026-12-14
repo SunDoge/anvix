@@ -4,15 +4,85 @@ on:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: write
-concurrency: anvix-release
+permissions: {}
 
 jobs:
-  publish:
-    if: >-
-      github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'chore: release v'))
+  release:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: read
+    outputs:
+      commit: ${{ steps.cli.outputs.commit }}
+    steps:
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Release merged version changes
+        id: release-plz
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release
+          version: 0.3.172
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Resolve the CLI draft for this push or retry
+        id: cli
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CREATED: ${{ steps.release-plz.outputs.releases_created }}
+        run: |
+          tag="v$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "anvix") | .version')"
+          # A regular merge can tag the PR head. A squash merge tags HEAD.
+          parent=$(git rev-parse --verify --quiet "$GITHUB_SHA^2" || true)
+          if [[ "$CREATED" == true ]]; then
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
+          else
+            # Full checkout already contains the tag on a retry.
+            sha=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}") || exit 0
+          fi
+          if [[ "$sha" != "$GITHUB_SHA" && "$sha" != "$parent" ]]; then
+            [[ "$CREATED" != true ]] || { echo "::error::Unexpected CLI tag target $sha"; exit 1; }
+            exit 0
+          fi
+          draft=$(gh release view "$tag" --json isDraft --jq .isDraft)
+          if [[ "$draft" == true ]]; then
+            echo "commit=$sha" >> "$GITHUB_OUTPUT"
+          fi
+
+  release-pr:
+    needs: release
+    if: needs.release.outputs.commit == ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: release-plz-pr-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - *checkout
+      - name: Create or update the release PR
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release-pr
+          version: 0.3.172
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  publish:
+    needs: release
+    if: needs.release.outputs.commit != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: anvix-publish-${{ needs.release.outputs.commit }}
+      cancel-in-progress: false
     timeout-minutes: 120
     defaults:
       run:
@@ -20,7 +90,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          fetch-depth: 0
+          ref: ${{ needs.release.outputs.commit }}
           persist-credentials: false
       - name: Install verified Linux cross toolchains
         working-directory: ${{ runner.temp }}
@@ -92,18 +162,11 @@ jobs:
           sha256sum anvix-*.tar.gz > SHA256SUMS
           test "$(wc -l < SHA256SUMS)" -eq "${#targets[@]}"
 
-      - name: Create release tag and draft
-        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
-        with:
-          command: release
-          version: 0.3.172
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Upload and publish only the draft for this commit
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$(git rev-parse HEAD)"
           test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
           dist="$RUNNER_TEMP/dist"
           gh release upload "$TAG" "$dist"/anvix-*.tar.gz "$dist/SHA256SUMS" --clobber
