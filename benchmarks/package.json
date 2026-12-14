@@ -1,11 +1,12 @@
 {
-  "name": "anvix-workspace",
+  "name": "@anvix/benchmarks",
   "private": true,
   "license": "Apache-2.0",
-  "packageManager": "bun@1.4.5",
-  "workspaces": ["website"],
   "devDependencies": {
     "@types/bun": "1.4.5",
     "typescript": "6.0.3"
+  },
+  "scripts": {
+    "check": "tsc --noEmit"
   }
 }

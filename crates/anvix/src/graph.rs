@@ -31,6 +31,8 @@ pub struct Cc {
     pub standard: Option<String>,
     #[serde(default)]
     pub clang: bool,
+    #[serde(skip)]
+    pub tools: BTreeMap<String, PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Allocative)]
@@ -183,6 +185,8 @@ pub fn package(label: &str) -> &str {
 
 #[derive(Default, Serialize)]
 pub struct Graph {
+    #[serde(skip_serializing_if = "workspace::Config::is_empty")]
+    pub workspace: workspace::Config,
     #[serde(rename = "cargoPackages", skip_serializing_if = "BTreeMap::is_empty")]
     pub cargo_packages: BTreeMap<String, cargo::PackageInfo>,
     #[serde(rename = "uvPackages", skip_serializing_if = "BTreeMap::is_empty")]
@@ -210,15 +214,33 @@ impl Loader<'_> {
         } else if uv::implicit(dir) {
             vec![uv::discover()]
         } else {
-            frontend::load(dir, self.cross).with_context(|| format!("loading //{pkg}:BUILD.ts"))?
+            frontend::load(dir, self.cross, &self.graph.workspace)
+                .with_context(|| format!("loading //{pkg}:BUILD.ts"))?
         };
-        let rules = cargo::expand(dir, rules, &mut self.graph.cargo_packages)?;
-        let rules = uv::expand(dir, rules, &mut self.graph.uv_packages)?;
+        let rules = cargo::expand(
+            dir,
+            rules,
+            &mut self.graph.cargo_packages,
+            &self.graph.workspace,
+        )?;
+        let rules = uv::expand(
+            dir,
+            rules,
+            &mut self.graph.uv_packages,
+            &self.graph.workspace,
+        )?;
         let mut expanded = vec![];
         for rule in rules {
             if let Kind::JsWorkspace(config) = rule.kind {
-                ensure!(pkg.is_empty(), "declare js_workspace in the root BUILD.ts");
-                expanded.extend(js::expand(config)?);
+                if config.project {
+                    ensure!(
+                        self.graph.workspace.toolchains.contains_key("bun"),
+                        "bun.project() requires a bun toolchain in WORKSPACE.ts"
+                    );
+                } else {
+                    ensure!(pkg.is_empty(), "declare js_workspace in the root BUILD.ts");
+                }
+                expanded.extend(js::expand(config, pkg)?);
             } else {
                 expanded.push(rule);
             }
@@ -424,24 +446,50 @@ impl Graph {
             cross,
             packages: Default::default(),
             declarations: Default::default(),
-            graph: Self::default(),
+            graph: Self {
+                workspace: workspace::load()?,
+                ..Self::default()
+            },
             stack: vec![],
         };
         let defaults = requests.is_empty() && matches!(op, "run" | "build" | "watch" | "test");
         let mut expanded = vec![];
+        let implicit = || {
+            cargo::implicit(Path::new("."))
+                || uv::implicit(Path::new("."))
+                || projects::implicit(Path::new("."))
+        };
         if requests.is_empty() {
-            expanded.push("//:all".into());
+            if files::has_graph(Path::new(".")) || implicit() {
+                expanded.push("//:all".into());
+            }
+            if cross.is_none() && op != "run" {
+                expanded.extend(
+                    loader
+                        .graph
+                        .workspace
+                        .members
+                        .iter()
+                        .map(|m| format!("//{m}:all")),
+                );
+            }
         }
         for request in requests {
-            if request == "//..."
-                && (cargo::implicit(Path::new("."))
-                    || uv::implicit(Path::new("."))
-                    || projects::implicit(Path::new(".")))
-            {
-                expanded.push("//:all".into());
-            } else if request == "//..." {
-                collect_packages(Path::new("."), &mut expanded)?;
-                expanded.sort();
+            if request == "//..." {
+                if implicit() {
+                    expanded.push("//:all".into());
+                    expanded.extend(
+                        loader
+                            .graph
+                            .workspace
+                            .members
+                            .iter()
+                            .map(|m| format!("//{m}:all")),
+                    );
+                } else {
+                    collect_packages(Path::new("."), &mut expanded)?;
+                    expanded.sort();
+                }
             } else {
                 expanded.push(request.clone());
             }
@@ -484,12 +532,19 @@ impl Graph {
                             "test" => rule.name == "test",
                             "run" => s.task.persistent,
                             "build" | "watch" => {
-                                !s.task.persistent && (!defaults || rule.name == "build")
+                                !s.task.persistent
+                                    && (!defaults
+                                        || rule.name == "build"
+                                        || (s.project
+                                            && rule.name == "check"
+                                            && !loader
+                                                .declarations
+                                                .contains_key(&format!("//{}:build", s.dir))))
                             }
                             "compdb" => false,
                             _ => true,
                         };
-                        if enabled && (pkg.is_empty() || pkg == s.dir) {
+                        if enabled && ((pkg.is_empty() && !s.project) || pkg == s.dir) {
                             loader.graph.roots.push(name.clone());
                         }
                         continue;

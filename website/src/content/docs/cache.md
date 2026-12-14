@@ -3,7 +3,7 @@ title: 工具版本与缓存
 ---
 
 - Anvix 本身使用 [固定的 nightly](https://github.com/SunDoge/anvix/blob/main/rust-toolchain.toml)，DICE 使用 [Cargo.toml](https://github.com/SunDoge/anvix/blob/main/crates/anvix/Cargo.toml) 中固定的 Buck2 Git 提交。提交 Cargo.lock 以便 CI 重现 Rust 依赖和 tsrs 版本。
-- 外部工具由 PATH 提供。可用团队的工具管理器或固定的 CI 镜像统一编译器、.NET 和 FFmpeg。缓存包含工具文件摘要。启动器背后的版本、系统 SDK、动态库、驱动和环境未完全追踪，切换这些环境时设置新的 `ANVIX_CACHE_SALT` 或在停止构建后清理项目的 `.anvix/cache`。
+- 外部工具优先使用 [WORKSPACE.ts 声明的工具链](/toolchains/)，其余从 PATH 查找。可用团队的工具管理器或固定的 CI 镜像统一编译器、.NET 和 FFmpeg。缓存包含工具文件摘要。启动器背后的版本、系统 SDK、动态库、驱动和环境未完全追踪，切换这些环境时设置新的 `ANVIX_CACHE_SALT` 或在停止构建后清理项目的 `.anvix/cache`。
 - DICE 为每个标签维护输入和结果，复用共享依赖，并发计算独立目标。`watch` 使用 notify 订阅 Linux 文件事件，合并短时间内的连续变动，忽略 .git、.anvix、target 和 node_modules 下的事件。手动改动缓存或切换外部工具后请重新启动。
 - 文件摘要和动作键使用 BLAKE3。SQLite 在项目的 `.anvix` 下记录设备号、inode、长度和纳秒级 mtime、ctime。只复用时间戳早于本轮构建且元数据一致的记录。daemon 使用 quick_cache 分片缓存约 16,384 条文件指纹。内存未命中时查询 SQLite，再未命中才重算。用 `ANVIX_STATS=1` 或 `anvix trace show` 查看内存和 SQLite 的命中次数，JSON 中的 `anvix.fingerprint_hits` 分别记录 memory 和 sqlite。对至少 512 个源文件的目标，daemon 并行核对元数据，只更新变动文件的摘要，最多保留 16 批。批次命中单独记入 trace。时间戳或文件通知不可靠时可用 `ANVIX_REHASH=1` 关闭这些快速路径，强制重算磁盘文件摘要。
 - `.anvix/cache/blake3-v1` 保存动作清单与可执行产物。该目录与旧 SHA-256 缓存分开，升级后首次构建会重新生成产物。`.anvix/cas/blake3` 按内容去重存储文件，优先使用写时复制，不支持时回退到普通复制。缺失的产物从 CAS 校验恢复并保留权限。已改动的产物、异常清单或无法恢复的文件会触发动作重跑。当前不自动回收历史缓存。
@@ -21,14 +21,26 @@ ANVIX_CACHE_WRITE=1 anvix build //website:build
 | 后端 | ANVIX_CACHE_URL 示例 | 说明 |
 | --- | --- | --- |
 | 共享目录 | `file:///var/cache/anvix/my-project` | 直接读取本地文件，原子写入 |
+| Bazel REAPI | `grpcs://cache.example.org/my-project` | gRPC ActionCache 和 ByteStream |
 | HTTP 对象存储 | `https://cache.example.org/my-project` | OpenDAL 读取，写入需要服务端支持 PUT |
 | S3 或 Cloudflare R2 | `s3://build-cache/my-project` | OpenDAL 原生访问，需预先创建存储桶 |
 
 默认只共享启用缓存的 JS 工作区任务。设置 `ANVIX_CACHE_GENRULES=1` 还会共享 genrule 的完整动作目录，包括未通过 `publish` 暴露的副产物。只对输入完整、产物不含敏感数据或工作区绝对路径的可移植规则开启。Cargo 编译、C++ 编译和任意测试进程不会自动上传。不同工程、工具环境和信任范围应使用独立前缀，工具环境变化时更新 `ANVIX_CACHE_SALT`。
 
-本地未命中时，Anvix 从 `ac/<key>` 读取清单，复用已有 CAS 文件，按需下载 `cas/<blake3>`，验证路径、权限和摘要后才使用。下载失败或内容损坏时回退到本地执行。设置 `ANVIX_CACHE_WRITE=1` 后，新执行的动作会先上传文件，再发布清单。上传失败只发出警告。用 `anvix trace` 查看共享命中数量。
+在共享目录、HTTP 和 S3 后端，本地未命中时，Anvix 从 `ac/<key>` 读取清单，复用已有 CAS 文件，按需下载 `cas/<blake3>`，验证路径、权限和摘要后才使用。下载失败或内容损坏时回退到本地执行。设置 `ANVIX_CACHE_WRITE=1` 后，新执行的动作会先上传文件，再发布清单。上传失败只发出警告。用 `anvix trace` 查看共享命中数量。
 
 只从可信写入者控制的存储读取，摘要校验不能验证发布者身份。不要向不受信任的 PR 提供写入凭据。
+
+### Bazel 远程缓存
+
+对支持 REAPI v2 的服务，可指定 gRPC 端点和可选的实例名。例如在已启动 bazel-remote 的本机运行以下命令。
+
+```sh
+export ANVIX_CACHE_URL=grpc://127.0.0.1:9092/my-project
+ANVIX_CACHE_WRITE=1 anvix build //website:build
+```
+
+`grpc://` 使用明文连接，`grpcs://` 使用 TLS 和系统信任根。Anvix 通过 ByteStream 流式传输 SHA-256 内容寻址的文件，并使用 ActionCache 读写 ActionResult。Anvix 的清单放在 ActionResult 的标准输出字段，下载后还会检查本地 BLAKE3 摘要。动作键包含 Anvix 专用标识，因此可以共享同一套缓存服务和相同文件的存储空间，但不会直接命中 Bazel 的构建动作。当前仅支持缓存读写，未实现远程执行或凭据配置。
 
 ### S3 和 Cloudflare R2
 

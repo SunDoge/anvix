@@ -12,7 +12,7 @@ anvix tsconfig
 
 ## 每个包独立检查
 
-每个含 `BUILD.ts` 的包使用独立的 `tsconfig.json`，包括自己的脚本、`rules/**/*.ts` 和 SDK。这样两个包可以各自声明 `const build`。同时含有 `Cargo.toml` 和小写 `build.ts` 的项目使用对应的 `anvix.d.ts`。
+根目录配置会包含 `WORKSPACE.ts`。生成的 `paths` 将 `anvix/*` 指向内置模块的 TypeScript 源文件，可在 `import { rust } from "anvix/rust"` 上跳转到定义。每个含 `BUILD.ts` 的包使用独立的 `tsconfig.json`，包括自己的脚本、`rules/**/*.ts` 和 SDK。这样两个包可以各自声明 `const build`。同时含有 `Cargo.toml` 和小写 `build.ts` 的项目使用对应的 `anvix.d.ts`。
 
 CLI 优先使用与内置版本一致的 SDK。找不到时会在扫描根目录的 `.anvix/editor/` 写入副本。如果仓库忽略了 `.anvix/`，新克隆后请重新运行命令。
 

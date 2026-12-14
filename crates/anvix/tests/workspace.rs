@@ -1,0 +1,511 @@
+//! No network or system package manager is required by these fixtures.
+#![cfg(unix)]
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use tempfile::tempdir;
+
+fn cli(dir: &Path, args: &[&str], success: bool) -> String {
+    let path = std::env::join_paths([dir.join("bin"), "/usr/bin".into(), "/bin".into()]).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_anvix"))
+        .current_dir(dir)
+        .env("PATH", path)
+        .env("ROOT", dir)
+        .env_remove("ANVIX_CACHE_URL")
+        .args(args)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.success(), success, "{args:?}: {text}");
+    text
+}
+
+fn tool(dir: &Path, name: &str, body: &str) {
+    let path = dir.join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn strict_workspace_precedes_provider_and_target_execution() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"genrule({name:"ok",tool:"touch",args:["ran","{out}"],out:"x"});"#,
+    )
+    .unwrap();
+    tool(d, "bin/mise", "touch provider; exit 1");
+    let file = d.join("WORKSPACE.ts");
+    for (body, expected) in [
+        ("workspace({name: 1});", "TS2322"),
+        (
+            "workspace({name:'x'}); bun.toolchain({version:1});",
+            "TS2322",
+        ),
+        (
+            "workspace({name:'x'}); workspace({name:'y'});",
+            "duplicate workspace",
+        ),
+        (
+            "workspace({name:'x', members:['../site']});",
+            "invalid label",
+        ),
+        (
+            "workspace({name:'x'}); for (let i=0;i<2;i++) bun.toolchain({version:'1.4.5'});",
+            "duplicate toolchain",
+        ),
+        (
+            "workspace({name:'x'}); bun.toolchain({version:'latest'});",
+            "TS2322",
+        ),
+    ] {
+        fs::write(&file, format!("import {{bun}} from 'anvix/bun'; {body}")).unwrap();
+        let log = cli(d, &["build", ":ok"], false);
+        assert!(log.contains(expected), "{log}");
+    }
+    assert!(!d.join("ran").exists());
+    fs::write(
+        file,
+        "import {bun} from 'anvix/bun'; workspace({name:'x'}); bun.toolchain({version:'1.4.5'});",
+    )
+    .unwrap();
+    cli(d, &["build", ":ok"], true);
+    assert!(d.join("ran").exists() && !d.join("provider").exists());
+    cli(d, &["tsconfig"], true);
+    assert!(
+        fs::read_to_string(d.join("tsconfig.json"))
+            .unwrap()
+            .contains("WORKSPACE.ts")
+    );
+    #[cfg(target_os = "linux")]
+    cli(d, &["daemon", "stop"], true);
+}
+
+#[test]
+fn managed_bun_is_lazy_locked_and_invalidated_in_the_daemon() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let site = d.join("site");
+    fs::create_dir(&site).unwrap();
+    let pin = |version: &str| {
+        fs::write(
+            d.join("WORKSPACE.ts"),
+            format!(
+                r#"
+        workspace({{ name: "demo", members: ["site"] }});
+        import {{bun}} from "anvix/bun";
+        bun.toolchain({{version:"{version}"}});
+    "#
+            ),
+        )
+        .unwrap()
+    };
+    pin("1.2.3");
+    fs::write(
+        site.join("package.json"),
+        r#"{"name":"site","scripts":{"check":"check","build":"build"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        site.join("BUILD.ts"),
+        r#"
+        import {bun} from "anvix/bun";
+        const site = bun.project();
+        const check = site.task("check", {inputs:["input"]});
+        site.task("build", {deps:[check], inputs:["input"], outputs:["dist/**"]});
+    "#,
+    )
+    .unwrap();
+    fs::write(site.join("input"), "test").unwrap();
+    tool(d, "bin/bun", "echo wrong-bun; exit 9");
+    tool(
+        d,
+        "bin/mise",
+        r#"
+echo "$*" >> "$ROOT/calls"
+case "$1" in
+  which) test "$2 $3" = "bun --tool"; test -f "$ROOT/$4/ready"; echo "$ROOT/$4/bun";;
+  install) touch "$ROOT/$2/ready";;
+  *) exit 2;;
+esac"#,
+    );
+    for version in ["1.2.3", "1.2.4"] {
+        tool(
+            d,
+            &format!("bun@{version}/bun"),
+            r#"
+version=$(basename "$(dirname "$0")")
+version=${version#bun@}
+if test "$1" = --version; then echo "$version"; exit; fi
+test "$PWD" = "$ROOT/site"
+test "$(command -v bun)" = "$0"
+if test "$1" = install; then
+    test "$2" = --frozen-lockfile
+    test "$(cat bun.lock)" != fail
+    mkdir -p node_modules; cp bun.lock node_modules/installed; exit
+fi
+test "$1 $2" = "--bun run"
+echo "$3" >> "$ROOT/tasks"
+if test "$3" = build; then
+    mkdir -p dist
+    echo "$version $(cat node_modules/installed)" > dist/result
+fi"#,
+        );
+    }
+    assert!(cli(d, &["query"], true).contains("//site:build"));
+    assert!(cli(d, &["plan", "//site:build"], true).contains("1.2.3"));
+    assert!(!d.join("calls").exists());
+    assert!(cli(d, &["build", "//site:build"], false).contains("bun.lock"));
+    let lock = site.join("bun.lock");
+    fs::write(&lock, "a").unwrap();
+    let build = || {
+        cli(d, &["build", "//site:build"], true);
+        fs::read_to_string(site.join("dist/result")).unwrap()
+    };
+    assert_eq!(build(), "1.2.3 a\n");
+    fs::remove_dir_all(site.join("node_modules")).unwrap();
+    assert_eq!(build(), "1.2.3 a\n");
+    assert!(site.join("node_modules/installed").is_file());
+    assert_eq!(
+        fs::read_to_string(d.join("tasks")).unwrap(),
+        "check\nbuild\n"
+    );
+    fs::write(&lock, "b").unwrap();
+    assert_eq!(build(), "1.2.3 b\n");
+    pin("1.2.4");
+    assert_eq!(build(), "1.2.4 b\n");
+    let calls = fs::read_to_string(d.join("calls")).unwrap();
+    assert_eq!(calls.matches("install bun@").count(), 2);
+    fs::write(&lock, "fail").unwrap();
+    assert!(cli(d, &["build", "//site:build"], false).contains("bun install"));
+    assert_eq!(
+        fs::read_to_string(d.join("tasks")).unwrap().lines().count(),
+        6
+    );
+    #[cfg(target_os = "linux")]
+    cli(d, &["daemon", "stop"], true);
+}
+
+#[test]
+fn rustup_provisions_the_requested_tools_without_changing_defaults() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(
+        d.join("WORKSPACE.ts"),
+        "import {rust} from 'anvix/rust'; workspace({name:'demo'}); rust.toolchain({version:'1.90.0'});",
+    )
+    .unwrap();
+    fs::write(
+        d.join("BUILD.ts"),
+        "command_run({name:'compiler',tool:'rustc',args:['--version']});",
+    )
+    .unwrap();
+    tool(
+        d,
+        "bin/rustup",
+        r#"
+case "$*" in
+    'which --toolchain 1.90.0 cargo') test -e "$ROOT/installed"; echo "$ROOT/rust/bin/cargo";;
+    'toolchain install 1.90.0 --profile minimal') touch "$ROOT/installed";;
+    *) exit 2;;
+esac"#,
+    );
+    tool(d, "rust/bin/cargo", "exit 2");
+    tool(
+        d,
+        "rust/bin/rustc",
+        r#"test "$RUSTUP_TOOLCHAIN" = "1.90.0"; test "$(command -v cargo)" = "$ROOT/rust/bin/cargo"; echo selected-rustc"#,
+    );
+    assert!(cli(d, &["run", "--no-daemon", ":compiler"], true).contains("selected-rustc"));
+}
+
+#[test]
+fn embedded_modules_enforce_provider_types_and_dates() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(
+        d.join("BUILD.ts"),
+        "command_run({name:'demo',tool:'echo',args:[]});",
+    )
+    .unwrap();
+    let imports = r#"
+import {rust} from "anvix/rust";
+import {bun} from "anvix/bun";
+import {go} from "anvix/go";
+import {rustup} from "anvix/rustup";
+import {archive} from "anvix/providers/archive";
+import {mise} from "anvix/mise";
+import {system} from "anvix/system";
+import {bazel} from "anvix/providers/bazel";
+workspace({name:"types"});
+"#;
+    for (code, error) in [
+        (
+            "rust.toolchain({channel:'stable',date:'2025-03-01'});",
+            "TS",
+        ),
+        (
+            "rust.toolchain({version:'1.80.0',provider:rustup({components:['invalid']})});",
+            "TS",
+        ),
+        (
+            "rust.toolchain({channel:'nightly',date:'2026-02-29'});",
+            "invalid Rust toolchain date",
+        ),
+        (
+            "toolchain({name:'bun',provider:'mise',version:'1.4.5'});",
+            "TS2304",
+        ),
+        ("import {toolchain} from 'anvix/toolchain';", "TS2305"),
+        ("bun.toolchain({version:'1.4.5',provider:'mise'});", "TS"),
+        (
+            "const conf={version:'1.80.0',components:['clippy']} as const; rust.toolchain(conf);",
+            "TS",
+        ),
+        (
+            "rust.toolchain({channel:'nightly',targets:['aarch64-unknown-linux-gnu']});",
+            "TS",
+        ),
+        (
+            "const conf={profile:'minimal',path:'/bin'} as const; rustup(conf);",
+            "TS",
+        ),
+        (
+            "const conf={package:'bun',components:['clippy']}; mise(conf);",
+            "TS",
+        ),
+        ("system({path:'relative'});", "TS"),
+        ("system().toolchain({name:'rust',version:'1.80.0'});", "TS"),
+        ("bun.toolchain({version:'canary',provider:system()});", "TS"),
+        (
+            "bun.toolchain({version:'1.4.5',provider:bazel.pythonStandalone()});",
+            "TS",
+        ),
+        ("go.toolchain({version:'1.24',provider:system()});", "TS"),
+        (
+            "archive({urls:['https://example.org/tool'],sha256:'a',blake3:'b',executable:'tool'});",
+            "TS",
+        ),
+        ("bun.toolchain({version:'1.4'});", "TS"),
+        ("go.toolchain({version:'1.24',provider:rustup()});", "TS"),
+        (
+            "archive({urls:['https://example.org/tool'],executable:'tool'});",
+            "TS",
+        ),
+        ("import { bad } from 'anvix/unknown';", "TS2307"),
+    ] {
+        fs::write(d.join("WORKSPACE.ts"), format!("{imports}{code}")).unwrap();
+        let msg = cli(d, &["check"], false);
+        assert!(msg.contains(error), "{code}: {msg}");
+    }
+    fs::write(d.join("WORKSPACE.ts"),format!("{imports}rust.toolchain({{version:'1.80.0',provider:rustup({{profile:'default'}})}}); go.toolchain({{version:'1.24'}});")).unwrap();
+    cli(d, &["check"], true);
+}
+
+#[test]
+fn system_provider_checks_versions_and_locks_executable_bytes() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let ws = d.join("WORKSPACE.ts");
+    let set_version = |v: &str| {
+        fs::write(
+            &ws,
+            format!(
+                r#"
+import {{system}} from "anvix/system";
+workspace({{name:"local"}});
+system().toolchain({{name:"demo",version:"{v}"}});
+"#
+            ),
+        )
+        .unwrap()
+    };
+    fs::write(
+        d.join("BUILD.ts"),
+        "command_run({name:'demo',tool:'demo',args:['run']});",
+    )
+    .unwrap();
+    let args = ["run", "--no-daemon", ":demo"];
+    tool(d, "bin/demo", "echo demo 1.2.3");
+    set_version("1.2.4");
+    assert!(cli(d, &args, false).contains("expected demo@1.2.4"));
+    set_version("1.2.3");
+    assert!(cli(d, &args, true).contains("demo 1.2.3"));
+    let lock = fs::read(d.join("anvix.lock")).unwrap();
+    tool(d, "bin/demo", "echo demo 1.2.3 # replacement");
+    assert!(cli(d, &args, false).contains("differs from anvix.lock"));
+    assert_eq!(fs::read(d.join("anvix.lock")).unwrap(), lock);
+}
+
+#[test]
+fn archive_mirrors_checksum_and_offline_recovery() {
+    use sha2::{Digest, Sha256};
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let data = b"#!/bin/sh\necho verified\n";
+    fs::write(d.join("tool"), data).unwrap();
+    fs::write(d.join("bad"), "bad").unwrap();
+    fs::write(
+        d.join("BUILD.ts"),
+        "command_run({name:'demo',tool:'demo',args:[]});",
+    )
+    .unwrap();
+    let declare = |algorithm: &str, digest: &str, exe: &str| {
+        fs::write(d.join("WORKSPACE.ts"),format!(r#"
+import {{archive}} from "anvix/providers/archive";
+workspace({{name:"archives"}});
+const pkg=archive({{urls:["file://{0}/bad","file://{0}/tool"],executable:"{exe}",{algorithm}:"{digest}"}});
+pkg.toolchain({{name:"demo",version:"1"}});
+"#,d.display())).unwrap();
+    };
+    let args = ["run", "--no-daemon", ":demo"];
+    declare("sha256", &"0".repeat(64), "../escape");
+    assert!(cli(d, &args, false).contains("project-relative"));
+    declare("sha256", &"0".repeat(64), "bin/demo");
+    assert!(cli(d, &args, false).contains("checksum mismatch"));
+    declare("sha256", &hex::encode(Sha256::digest(data)), "bin/demo");
+    assert!(cli(d, &args, true).contains("verified"));
+    declare("blake3", &blake3::hash(data).to_string(), "bin/demo");
+    assert!(cli(d, &args, true).contains("verified"));
+    fs::remove_file(d.join("tool")).unwrap();
+    fs::remove_dir_all(d.join(".anvix/cache")).unwrap();
+    assert!(cli(d, &args, true).contains("verified"));
+}
+
+#[test]
+#[ignore = "downloads pinned rules_python and bazel-lib artifacts from GitHub"]
+fn bazel_binary_providers() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(
+        d.join("WORKSPACE.ts"),
+        r#"
+import {python} from "anvix/python";
+import {yq} from "anvix/yq";
+import {bazel} from "anvix/providers/bazel";
+workspace({name:"bazel"});
+python.toolchain({version:"3.13.2",provider:bazel.pythonStandalone()});
+yq.toolchain({version:"4.45.2",provider:bazel.yq()});
+"#,
+    )
+    .unwrap();
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"
+command_run({name:"yq",tool:"yq",args:["--version"]});
+command_run({name:"python",tool:"python3",args:["-c","import ssl, sys; print(sys.version)"]});
+"#,
+    )
+    .unwrap();
+    for (target, version) in [(":yq", "4.45.2"), (":python", "3.13.2")] {
+        for offline in ["0", "1"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_anvix"))
+                .current_dir(d)
+                .env("ANVIX_OFFLINE", offline)
+                .env("PATH", "/missing")
+                .args(["run", "--no-daemon", target])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains(version),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+}
+
+#[test]
+fn rustup_adds_only_missing_components_and_targets() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(
+        d.join("WORKSPACE.ts"),
+        r#"
+import {rust} from "anvix/rust";
+import {rustup} from "anvix/rustup";
+workspace({name:"demo"});
+rust.toolchain({channel:"nightly",date:"2026-10-15",provider:rustup({
+  profile:"default",components:["rustfmt","clippy"],targets:["aarch64-unknown-linux-gnu"]
+})});
+"#,
+    )
+    .unwrap();
+    fs::write(
+        d.join("BUILD.ts"),
+        "command_run({name:'compiler',tool:'rustc',args:[]});",
+    )
+    .unwrap();
+    tool(
+        d,
+        "bin/rustup",
+        r#"
+case "$*" in
+    'which --toolchain nightly-2026-10-15 cargo') test -e "$ROOT/installed"; echo "$ROOT/rust/bin/cargo";;
+    'toolchain install nightly-2026-10-15 --profile default') touch "$ROOT/installed";;
+    'component list --toolchain nightly-2026-10-15 --installed') echo rustfmt-x86_64-unknown-linux-gnu;;
+    'target list --toolchain nightly-2026-10-15 --installed') echo x86_64-unknown-linux-gnu;;
+    'component add --toolchain nightly-2026-10-15 clippy') touch "$ROOT/clippy";;
+    'target add --toolchain nightly-2026-10-15 aarch64-unknown-linux-gnu') touch "$ROOT/target-ready";;
+    *) exit 2;;
+esac"#,
+    );
+    tool(d, "rust/bin/cargo", "exit 2");
+    tool(
+        d,
+        "rust/bin/rustc",
+        r#"test -e "$ROOT/clippy"; test -e "$ROOT/target-ready""#,
+    );
+    cli(d, &["run", "--no-daemon", ":compiler"], true);
+}
+
+#[test]
+fn plan_keeps_each_providers_options_scoped() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(d.join("WORKSPACE.ts"),r#"
+import {bun} from "anvix/bun";
+import {rust} from "anvix/rust";
+import {rustup, type RustupOptions} from "anvix/rustup";
+import {mise} from "anvix/mise";
+import {system} from "anvix/system";
+import {yq} from "anvix/yq";
+workspace({name:"providers"});
+const options = {profile:"minimal",components:["clippy"],targets:["aarch64-unknown-linux-gnu"]} satisfies RustupOptions;
+rust.toolchain({channel:"nightly",date:"2026-10-15",provider:rustup(options)});
+bun.toolchain({version:"1.4.5",provider:mise({package:"bun"})});
+system({path:"/usr/bin/protoc"}).toolchain({name:"protoc",version:"30.2"});
+yq.toolchain({version:"4.45.2"});
+"#).unwrap();
+    fs::write(
+        d.join("BUILD.ts"),
+        "command_run({name:'demo',tool:'echo',args:[]});",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_anvix"))
+        .current_dir(d)
+        .args(["plan", ":demo"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let graph: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        graph["workspace"]["toolchains"],
+        serde_json::json!({
+            "rust":{"version":"nightly-2026-10-15","provider":{"kind":"rustup","profile":"minimal","components":["clippy"],"targets":["aarch64-unknown-linux-gnu"]}},
+            "bun":{"version":"1.4.5","provider":{"kind":"mise","package":"bun"}},
+            "protoc":{"version":"30.2","provider":{"kind":"system","path":"/usr/bin/protoc"}},
+            "yq":{"version":"4.45.2","provider":{"kind":"bazel","rule":"bazel-lib/yq"}}
+        })
+    );
+    assert!(!d.join("anvix.lock").exists());
+}

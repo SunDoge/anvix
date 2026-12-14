@@ -24,6 +24,12 @@ pub fn evaluate(
     let mut resolver = BuiltinResolver::default();
     let mut loader = BuiltinLoader::default();
     for (name, body) in modules {
+        if name.starts_with("anvix/")
+            && let Some(specifier) = name.strip_suffix(".js")
+        {
+            resolver.add_module(specifier);
+            loader.add_module(specifier, body.as_bytes());
+        }
         resolver.add_module(name.as_str());
         loader.add_module(name.as_str(), body.as_bytes());
     }

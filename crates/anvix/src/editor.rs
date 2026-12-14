@@ -20,7 +20,7 @@ fn write(path: &Path, text: &str) -> Result<()> {
 }
 
 fn projects(dir: &Path, out: &mut Vec<(PathBuf, bool)>) -> Result<()> {
-    let graph = files::has_graph(dir);
+    let graph = files::has_graph(dir) || dir.join("WORKSPACE.ts").is_file();
     if graph || dir.join("build.ts").is_file() && dir.join("Cargo.toml").is_file() {
         out.push((dir.to_owned(), graph));
     }
@@ -119,7 +119,13 @@ fn generate(dir: &Path, graph: bool) -> Result<()> {
         vec![".."; depth].join("/")
     };
     let entry = if graph { "BUILD.ts" } else { "build.ts" };
-    let mut files = vec![PathBuf::from(entry)];
+    let mut files = vec![];
+    if dir.join(entry).is_file() {
+        files.push(PathBuf::from(entry));
+    }
+    if graph && dir.join("WORKSPACE.ts").is_file() {
+        files.push("WORKSPACE.ts".into());
+    }
     files.extend(sources.iter().map(|source| Path::new(&root).join(source)));
     let template: Value = serde_json::from_str(sdk::TEMPLATE)?;
     let mut config = json!({
@@ -130,6 +136,27 @@ fn generate(dir: &Path, graph: bool) -> Result<()> {
     if fs::read(base.join("template.json")).is_ok_and(|v| v == sdk::TEMPLATE.as_bytes()) {
         config["extends"] = json!(Path::new(&root).join("template.json"));
         config["compilerOptions"] = json!({});
+    }
+    if graph {
+        let modules = if sdk::MODULES.iter().all(|(name, text)| {
+            fs::read(base.join("sdk/modules").join(name)).is_ok_and(|v| v == text.as_bytes())
+        }) {
+            Path::new(&root).join("sdk/modules")
+        } else {
+            let folder = base.join(".anvix/editor/modules");
+            for part in folder
+                .ancestors()
+                .chain([folder.join("providers").as_path()])
+            {
+                ensure!(!part.is_symlink(), "refusing symlinked editor directory");
+            }
+            fs::create_dir_all(folder.join("providers"))?;
+            for &(name, text) in sdk::MODULES {
+                write(&folder.join(name), text)?;
+            }
+            Path::new(&root).join(folder.strip_prefix(base)?)
+        };
+        config["compilerOptions"]["paths"] = json!({"anvix/*":[modules.join("*.ts")]});
     }
     config["compilerOptions"]["noEmit"] = true.into();
     config["compilerOptions"]["rootDir"] = root.into();
@@ -157,7 +184,10 @@ pub fn run(directory: Option<PathBuf>) -> Result<()> {
     }
     let mut packages = vec![];
     projects(Path::new("."), &mut packages)?;
-    ensure!(!packages.is_empty(), "no BUILD.ts or Cargo build.ts found");
+    ensure!(
+        !packages.is_empty(),
+        "no WORKSPACE.ts, BUILD.ts or Cargo build.ts found"
+    );
     packages.sort();
     for (dir, graph) in &packages {
         generate(dir, *graph)?;

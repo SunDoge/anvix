@@ -2,12 +2,18 @@
   "compilerOptions": {
     "moduleDetection": "legacy",
     "noEmit": true,
+    "paths": {
+      "anvix/*": [
+        "./sdk/modules/*.ts"
+      ]
+    },
     "rootDir": "."
   },
-  "display": "Anvix build scripts (055335fc33a35d8c)",
+  "display": "Anvix build scripts (2aabe8168d7ed59d)",
   "extends": "./template.json",
   "files": [
     "BUILD.ts",
+    "WORKSPACE.ts",
     "./sdk/core.ts",
     "./sdk/cc.ts",
     "./sdk/cargo.ts",

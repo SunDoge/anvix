@@ -18,7 +18,7 @@ Rust 代码使用 Cargo workspace。`crates/anvix` 负责 CLI、构建图和调�
 
 [根构建文件](https://github.com/SunDoge/anvix/blob/main/BUILD.ts) 管理本仓库。启动脚本在缺少 `target/release/anvix` 时调用 Cargo 编译第一份 CLI，构建 Anvix 本身无需 npm。之后开发时运行 `./anvix build :anvix` 更新 CLI。修改内置 SDK 或编译器接口导致旧 CLI 无法解析新的 BUILD.ts 时，可以用 `ANVIX_BOOTSTRAP=1 ./anvix build :anvix` 强制引导。
 
-只构建 CLI 时，用 `./anvix build :anvix` 即可。直接运行 `./anvix build` 还会生成运行包并构建文档站，首次运行前请在仓库根目录执行 `bun install --frozen-lockfile`。
+只构建 CLI 时，用 `./anvix build :anvix` 即可。直接运行 `./anvix build` 还会生成运行包、构建文档站并检查基准脚本。请先安装 mise，Anvix 会按 [WORKSPACE.ts](https://github.com/SunDoge/anvix/blob/main/WORKSPACE.ts) 指定的版本准备 Bun。保留 `rust-toolchain.toml` 是为了让 rustup 在首次编译 CLI 时就能选择相同的 Rust 版本。
 
 Cargo 负责 Rust crate、宏、`build.rs` 和增量编译。构建本仓库时，Anvix 先让 Cargo 判断二进制是否需要更新，再决定能否复用缓存中的产物快照。
 
@@ -32,7 +32,7 @@ Cargo 负责 Rust crate、宏、`build.rs` 和增量编译。构建本仓库时�
 | `:dist_check` | 用打包的 CLI 在清空环境变量、PATH 不可用时检查示例 |
 | `:graph_example` | 用新 CLI 构建并测试跨包 C++ 示例 |
 | `:cross` | 手动验证 Linux ARM64 产物，需 stable Rust 的 aarch64-unknown-linux-gnu 标准库、cargo-zigbuild、Zig、Go 和 readelf |
-| `:fmt`、`:lint` | 手动运行 rustfmt、Clippy，需安装对应 rustup 组件 |
+| `:fmt`、`:lint` | 手动运行 rustfmt、Clippy，Anvix 会通过 rustup 补齐组件 |
 | `:smoke`、`:smoke_full` | 手动使用本次产物回归测试播放器，完整版还覆盖 Vulkan 和 .NET |
 
 ## 运行测试
@@ -40,12 +40,11 @@ Cargo 负责 Rust crate、宏、`build.rs` 和增量编译。构建本仓库时�
 [CI 工作流](https://github.com/SunDoge/anvix/actions/workflows/ci.yml) 在 PR 和推送到 `main` 时运行。要在本地复现检查，请在仓库根目录执行以下命令。
 
 ```sh
-rustup component add rustfmt clippy
 ./anvix check
 ./anvix test :fmt :lint
 ./anvix test
-bun install --frozen-lockfile
 ./anvix build //website:build
+./anvix build //benchmarks:check
 ```
 
 `./anvix test` 默认执行 `:tests`、`:selfhost`、`:dist_check` 和 `:graph_example`。测试依赖的构建产物可以复用，每次调用都会重新运行测试。标记为 `manual` 的目标需要按名称指定。
@@ -59,18 +58,17 @@ bun install --frozen-lockfile
 
 ## 开发文档站
 
-文档使用 Bun 工作区和 Astro Starlight，内容在 `website/src/content/docs/`。准备好 Bun 和 Node.js 后，在仓库根目录运行以下命令。
+文档使用 Astro Starlight，内容在 `website/src/content/docs/`。安装 mise 后，在仓库根目录运行以下命令。
 
 ```sh
-bun install --frozen-lockfile
 ./anvix run //website:dev
 ```
 
 开发服务器支持热更新。停止服务器后，用以下命令检查并构建静态站点。
 
 ```sh
-./anvix test //website:check
+./anvix build //website:check
 ./anvix build //website:build
 ```
 
-根目录的 `BUILD.ts` 用 `js_workspace` 声明站点任务。构建依赖 Astro 和 TypeScript 检查，产物写入 `website/dist/`。在 `website/` 下运行 `bun run preview` 可预览静态站点和搜索功能。
+`website/BUILD.ts` 用 [bun.project()](/workspace/) 声明站点任务。构建依赖 Astro 和 TypeScript 检查，产物写入 `website/dist/`。在仓库根目录运行 `./anvix run //website:preview` 可预览静态站点和搜索功能。

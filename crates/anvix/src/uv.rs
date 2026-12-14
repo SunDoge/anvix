@@ -74,14 +74,18 @@ fn has_tests(dir: &Path, inside_tests: bool, pytest: bool) -> Result<bool> {
     Ok(false)
 }
 
-fn members(root: &Path) -> Result<Vec<Member>> {
+fn members(root: &Path, config: &workspace::Config) -> Result<Vec<Member>> {
     let _meta = trace::span("uv", "workspace");
+    let uv = match config.resolve("uv")? {
+        Some(path) => path,
+        None => find("uv")?,
+    };
     incremental::track(|state| {
-        state.file(&find("uv").ok()?)?;
+        state.file(&uv)?;
         state.add(&root.join("uv.toml"))?;
         state.file(&root.join("pyproject.toml"))
     });
-    let output = Command::new("uv")
+    let output = Command::new(uv)
         .current_dir(root)
         .args(["workspace", "list", "--paths", "--offline"])
         .output()
@@ -204,6 +208,7 @@ pub fn expand(
     dir: &Path,
     rules: Vec<Rule>,
     info: &mut BTreeMap<PathBuf, Member>,
+    config: &workspace::Config,
 ) -> Result<Vec<Rule>> {
     let mut roots = BTreeMap::new();
     let mut out = vec![];
@@ -240,7 +245,7 @@ pub fn expand(
         );
         if !roots.contains_key(&root) {
             let mut paths = vec![];
-            for m in members(&root)? {
+            for m in members(&root, config)? {
                 paths.push(m.path.clone());
                 info.insert(m.path.clone(), m);
             }

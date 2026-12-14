@@ -1,0 +1,336 @@
+//! Check the original bytes before extraction. Never create links in the
+//! output tree: the action cache stores only directories and regular files.
+use super::*;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use sha2::{Digest, Sha256, Sha384};
+use std::io::{self, Read, Write};
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Archive {
+    pub urls: Vec<String>,
+    pub executable: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blake3: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub integrity: Option<String>,
+}
+
+fn update(digest: &mut impl Digest, path: &Path) -> Result<()> {
+    let mut f = fs::File::open(path)?;
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            return Ok(());
+        }
+        digest.update(&buf[..n]);
+    }
+}
+impl Archive {
+    pub fn validate(&self) -> Result<()> {
+        safe(&self.executable)?;
+        ensure!(!self.urls.is_empty(), "archive requires download URLs");
+        for url in &self.urls {
+            let parsed = reqwest::Url::parse(url)?;
+            ensure!(
+                matches!(parsed.scheme(), "https" | "http" | "file"),
+                "unsupported archive URL"
+            );
+        }
+        match (&self.sha256, &self.blake3, &self.integrity) {
+            (Some(d), None, None) | (None, Some(d), None) => ensure!(
+                d.len() == 64 && d.bytes().all(|c| c.is_ascii_hexdigit()),
+                "expected 64 hex digits"
+            ),
+            (None, None, Some(s)) => ensure!(
+                STANDARD
+                    .decode(
+                        s.strip_prefix("sha384-")
+                            .context("expected sha384 integrity")?
+                    )?
+                    .len()
+                    == 48,
+                "invalid sha384 integrity"
+            ),
+            _ => bail!("archive requires exactly one checksum"),
+        }
+        ensure!(
+            matches!(self.format(), "zip" | "tar.gz" | "tar" | "binary"),
+            "unknown archive format"
+        );
+        Ok(())
+    }
+
+    fn format(&self) -> &str {
+        self.format.as_deref().unwrap_or_else(|| {
+            let path = self.urls[0].split(['?', '#']).next().unwrap();
+            if path.ends_with(".zip") {
+                "zip"
+            } else if path.ends_with(".tgz") || path.ends_with(".tar.gz") {
+                "tar.gz"
+            } else if path.ends_with(".tar") {
+                "tar"
+            } else {
+                "binary"
+            }
+        })
+    }
+
+    fn verify(&self, path: &Path) -> Result<()> {
+        let ok = if let Some(expected) = &self.blake3 {
+            let mut hasher = blake3::Hasher::new();
+            hasher.update_reader(fs::File::open(path)?)?;
+            blake3::Hasher::finalize(&hasher)
+                .to_hex()
+                .as_str()
+                .eq_ignore_ascii_case(expected)
+        } else if let Some(expected) = &self.sha256 {
+            let mut digest = Sha256::new();
+            update(&mut digest, path)?;
+            hex::encode(digest.finalize()).eq_ignore_ascii_case(expected)
+        } else {
+            let mut digest = Sha384::new();
+            update(&mut digest, path)?;
+            self.integrity
+                .as_ref()
+                .is_some_and(|s| s == &format!("sha384-{}", STANDARD.encode(digest.finalize())))
+        };
+        ensure!(ok, "archive checksum mismatch");
+        Ok(())
+    }
+
+    pub fn download(&self) -> Result<PathBuf> {
+        self.validate()?;
+        let root = Path::new(".anvix/downloads");
+        fs::create_dir_all(root)?;
+        let dest = root.join(key((&self.sha256, &self.blake3, &self.integrity))?);
+        if dest.is_file() && self.verify(&dest).is_ok() {
+            return Ok(dest);
+        }
+        let mut errors = vec![];
+        for url in &self.urls {
+            let mut tmp = tempfile::NamedTempFile::new_in(root)?;
+            match fetch(url, tmp.as_file_mut()).and_then(|_| self.verify(tmp.path())) {
+                Ok(()) => {
+                    tmp.persist(&dest)?;
+                    return Ok(dest);
+                }
+                Err(e) => errors.push(format!("{e:#}")),
+            }
+        }
+        bail!("all download mirrors failed: {}", errors.join(", "))
+    }
+
+    pub fn install(&self, spec: &str) -> Result<PathBuf> {
+        self.validate()?;
+        let id = key(("archive-v1", self))?;
+        let exe = &self.executable;
+        action(&format!("toolchain {spec}"), &id, exe, |dir| {
+            let file = fs::File::open(self.download()?)?;
+            match self.format() {
+                "zip" => unzip(file, dir)?,
+                "tar.gz" => untar(flate2::read::GzDecoder::new(file), dir)?,
+                "tar" => untar(file, dir)?,
+                _ => write_file(dir, Path::new(exe), file, true)?,
+            }
+            let path = dir.join(exe);
+            ensure!(path.is_file(), "missing archive executable {exe}");
+            platform::set_mode(&fs::File::open(path)?, 0o755)?;
+            Ok(())
+        })
+    }
+}
+
+fn fetch(url: &str, out: &mut fs::File) -> Result<()> {
+    let parsed = reqwest::Url::parse(url)?;
+    if parsed.scheme() == "file" {
+        let path = parsed
+            .to_file_path()
+            .map_err(|_| anyhow::anyhow!("invalid file URL"))?;
+        io::copy(&mut fs::File::open(path)?, out)?;
+        return Ok(());
+    }
+    ensure!(
+        env::var("ANVIX_OFFLINE").as_deref() != Ok("1"),
+        "offline and download not cached"
+    );
+    progress!("DOWNLOAD", "{}", parsed.path());
+    // Tool resolution is synchronous both during analysis and on Rayon.
+    // Isolate network polling so neither context nests the main Tokio runtime.
+    std::thread::scope(|scope| {
+        scope
+            .spawn(move || -> Result<()> {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?
+                    .block_on(async {
+                        let mut response = reqwest::Client::builder()
+                            .user_agent("anvix")
+                            .timeout(std::time::Duration::from_secs(600))
+                            .build()?
+                            .get(parsed)
+                            .send()
+                            .await
+                            .map_err(|e| e.without_url())?
+                            .error_for_status()
+                            .map_err(|e| e.without_url())?;
+                        while let Some(bytes) = response.chunk().await? {
+                            out.write_all(&bytes)?;
+                        }
+                        Ok(())
+                    })
+            })
+            .join()
+            .map_err(|_| anyhow::anyhow!("download worker failed"))?
+    })
+}
+
+fn check(path: &Path) -> Result<()> {
+    let s = path.to_str().context("non UTF-8 archive entry")?;
+    ensure!(!s.contains(['\\', ':']), "invalid archive path {s}");
+    safe(s)
+}
+fn write_file(root: &Path, path: &Path, mut src: impl Read, executable: bool) -> Result<()> {
+    check(path)?;
+    let dest = root.join(path);
+    fs::create_dir_all(dest.parent().unwrap())?;
+    let mut file = fs::File::create_new(dest)?;
+    io::copy(&mut src, &mut file)?;
+    platform::set_mode(&file, if executable { 0o755 } else { 0o644 })?;
+    Ok(())
+}
+
+fn unzip(file: fs::File, root: &Path) -> Result<()> {
+    let mut zip = zip::ZipArchive::new(file)?;
+    for i in 0..zip.len() {
+        let entry = zip.by_index(i)?;
+        let path = PathBuf::from(entry.name()?.as_ref());
+        check(&path)?;
+        if entry.is_dir() {
+            continue;
+        }
+        ensure!(!entry.is_symlink(), "zip symlinks are unsupported");
+        let executable = entry.unix_mode().unwrap_or_default() & 0o111 != 0;
+        write_file(root, &path, entry, executable)?;
+    }
+    Ok(())
+}
+
+fn untar(reader: impl Read, root: &Path) -> Result<()> {
+    let mut links = BTreeMap::new();
+    for item in tar::Archive::new(reader).entries()? {
+        let entry = item?;
+        let path = entry.path()?.into_owned();
+        let path = path.strip_prefix(".").unwrap_or(&path);
+        let kind = entry.header().entry_type();
+        if kind.is_dir() && path.as_os_str().is_empty() {
+            continue;
+        }
+        check(path)?;
+        if kind.is_dir() {
+            continue;
+        }
+        if kind.is_symlink() || kind.is_hard_link() {
+            let to = entry.link_name()?.context("missing link destination")?;
+            let mut target = if kind.is_symlink() {
+                path.parent().unwrap().to_owned()
+            } else {
+                PathBuf::new()
+            };
+            for part in to.components() {
+                use std::path::Component;
+                match part {
+                    Component::Normal(s) => target.push(s),
+                    Component::CurDir => (),
+                    Component::ParentDir if target.pop() => (),
+                    _ => bail!("archive link outside root"),
+                }
+            }
+            check(&target)?;
+            ensure!(
+                links.insert(path.to_owned(), target).is_none(),
+                "duplicate archive link"
+            );
+        } else {
+            ensure!(kind.is_file(), "unsupported tar entry");
+            let executable = entry.header().mode()? & 0o111 != 0;
+            write_file(root, path, entry, executable)?;
+        }
+    }
+    while !links.is_empty() {
+        let mut remaining = BTreeMap::new();
+        let count = links.len();
+        for (dst, src) in links {
+            if root.join(&src).is_file() {
+                let f = fs::File::open(root.join(src))?;
+                let executable = platform::mode(&f.metadata()?) & 0o111 != 0;
+                write_file(root, &dst, f, executable)?;
+            } else {
+                remaining.insert(dst, src);
+            }
+        }
+        ensure!(remaining.len() < count, "dangling or non-file tar link");
+        links = remaining;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zip_extracts_files_and_rejects_parent_paths() {
+        for name in ["bin/tool", "../escape"] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("out");
+            fs::create_dir(&root).unwrap();
+            let path = temp.path().join("fixture.zip");
+            let mut writer = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+            writer
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"binary").unwrap();
+            writer.finish().unwrap();
+            let result = unzip(fs::File::open(path).unwrap(), &root);
+            if name == "bin/tool" {
+                result.unwrap();
+                assert_eq!(fs::read(root.join(name)).unwrap(), b"binary");
+            } else {
+                assert!(result.is_err());
+                assert!(!temp.path().join("escape").exists());
+            }
+        }
+    }
+
+    #[test]
+    fn tar_links_are_copied_only_within_the_archive() {
+        for target in ["../tool", "../../escape"] {
+            let mut tar = tar::Builder::new(Vec::new());
+            let mut file = tar::Header::new_gnu();
+            file.set_size(2);
+            file.set_mode(0o755);
+            tar.append_data(&mut file, "tool", &b"ok"[..]).unwrap();
+            let mut link = tar::Header::new_gnu();
+            link.set_entry_type(tar::EntryType::Symlink);
+            link.set_size(0);
+            tar.append_link(&mut link, "bin/alias", target).unwrap();
+            let temp = tempfile::tempdir().unwrap();
+            let result = untar(tar.into_inner().unwrap().as_slice(), temp.path());
+            let path = temp.path().join("bin/alias");
+            if target == "../tool" {
+                result.unwrap();
+                assert!(!path.is_symlink());
+                assert_eq!(fs::read(path).unwrap(), b"ok");
+            } else {
+                assert!(result.is_err());
+                assert!(!path.exists());
+            }
+        }
+    }
+}

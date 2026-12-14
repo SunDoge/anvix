@@ -55,10 +55,11 @@ fn read(dir: &Path, file: &str) -> Result<Value> {
     serde_json::from_slice(&fs::read(dir.join(file))?).with_context(|| format!("parsing {file}"))
 }
 
-fn go(dir: &Path, cross: Option<&Cross>) -> Result<String> {
+fn go(dir: &Path, cross: Option<&Cross>, config: &workspace::Config) -> Result<String> {
     // Ask Go for main packages instead of guessing from filenames. Discovery
-    // must not install a toolchain or download third-party modules.
-    let mut go = Command::new("go");
+    // uses the selected toolchain without downloading modules or letting
+    // go.mod silently switch to a different compiler.
+    let mut go = Command::new(config.resolve("go")?.unwrap_or_else(|| "go".into()));
     if let Some(c) = cross {
         go.envs(c.go_env()?);
     }
@@ -161,11 +162,11 @@ fn javascript(dir: &Path) -> Result<String> {
     Ok(s)
 }
 
-pub fn script(dir: &Path, cross: Option<&Cross>) -> Result<String> {
+pub fn script(dir: &Path, cross: Option<&Cross>, config: &workspace::Config) -> Result<String> {
     let dir = &Path::new(".").join(dir);
     let has = |file: &str| dir.join(file).is_file();
     if has("go.mod") {
-        return go(dir, cross);
+        return go(dir, cross, config);
     }
     if has("build.zig") {
         return Ok("tool_build({name:'build',tool:'zig',args:['build']});\ncommand_run({name:'app',tool:'zig',args:['build','run','--']});\ncommand_test({name:'test',tool:'zig',args:['build','test']});\n".into());

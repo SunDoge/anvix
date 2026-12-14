@@ -1809,21 +1809,24 @@ fn editor_projects_are_isolated_and_preserve_user_files() {
     assert_eq!(fs::read_to_string(&config).unwrap(), custom);
     assert_eq!(fs::read_to_string(app.join("rules.ts")).unwrap(), "old");
     let sdk = fs::read_to_string(root.join(".anvix/editor/rules.ts")).unwrap();
-    for file in fs::read_dir(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join("sdk"),
-    )
-    .unwrap()
-    {
-        let source = fs::read_to_string(file.unwrap().path()).unwrap();
-        assert!(sdk.contains(&source));
+    for &(_, source) in anvix_runtime::sdk::SOURCES {
+        assert!(sdk.contains(source));
+    }
+    for &(file, source) in anvix_runtime::sdk::MODULES {
+        assert_eq!(
+            fs::read_to_string(root.join(".anvix/editor/modules").join(file)).unwrap(),
+            source
+        );
     }
     let child = app.join("lib/tsconfig.json");
     let value: serde_json::Value = serde_json::from_slice(&fs::read(&child).unwrap()).unwrap();
     assert_eq!(
         value["files"],
         serde_json::json!(["BUILD.ts", "../../.anvix/editor/rules.ts"])
+    );
+    assert_eq!(
+        value["compilerOptions"]["paths"]["anvix/*"],
+        serde_json::json!(["../../.anvix/editor/modules/*.ts"])
     );
     assert_eq!(value["compilerOptions"]["strict"], true);
     assert!(!cli(root, &["tsconfig"], true).contains("Generated"));

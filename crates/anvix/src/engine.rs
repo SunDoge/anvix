@@ -78,6 +78,8 @@ struct Input {
     rule: Rule,
     exe: PathBuf,
     fingerprint: String,
+    #[serde(skip)]
+    managed: BTreeMap<String, String>,
     release: bool,
     includes: Vec<PathBuf>,
 }
@@ -190,6 +192,7 @@ impl Input {
             _ if rule.kind.cc().is_some_and(|c| c.clang) => "clang++",
             _ => "g++",
         };
+        let mut managed = BTreeMap::new();
         let (exe, tool_hash) = if let Some(idx) = tool_index(tool) {
             ensure!(idx < rule.deps.len(), "invalid tool reference for {name}");
             (PathBuf::new(), String::new())
@@ -198,10 +201,39 @@ impl Input {
         } else {
             let path = if tool.contains('/') {
                 std::path::absolute(pkg.join(tool))?
+            } else if let Some(exe) = graph.workspace.resolve(tool)? {
+                managed.insert(
+                    "PATH".into(),
+                    workspace::tool_path(&exe)?
+                        .into_string()
+                        .map_err(|_| anyhow::anyhow!("non-UTF-8 tool PATH"))?,
+                );
+                exe
             } else {
                 find(tool)?
             };
-            let digest = hash(&path)?;
+            if matches!(tool, "cargo" | "rustc" | "cargo-zigbuild")
+                && let Some(version) = graph.workspace.rust_version()
+            {
+                managed.insert("RUSTUP_TOOLCHAIN".into(), version.to_owned());
+                if tool == "cargo-zigbuild"
+                    && let Some(cargo) = graph.workspace.resolve("cargo")?
+                {
+                    managed.insert(
+                        "PATH".into(),
+                        workspace::tool_path(&cargo)?
+                            .into_string()
+                            .map_err(|_| anyhow::anyhow!("non-UTF-8 tool PATH"))?,
+                    );
+                }
+            }
+            if matches!(tool, "python" | "python3") && !managed.is_empty() {
+                managed.insert("PYTHONDONTWRITEBYTECODE".into(), "1".into());
+            }
+            if tool == "go" && !managed.is_empty() {
+                managed.insert("GOTOOLCHAIN".into(), "local".into());
+            }
+            let digest = graph.workspace.identity(tool, hash(&path)?)?;
             (path, digest)
         };
         let tool_hash = if let Kind::JsTask(s) = &rule.kind {
@@ -226,6 +258,7 @@ impl Input {
             rule,
             exe,
             fingerprint,
+            managed,
             release,
             includes,
         })
@@ -273,10 +306,11 @@ impl Input {
                 .collect()
         };
         let environment = |values: &BTreeMap<String, String>| -> Result<BTreeMap<String, String>> {
-            values
-                .iter()
-                .map(|(k, v)| Ok((k.clone(), expand(std::slice::from_ref(v), None)?.remove(0))))
-                .collect()
+            let mut env = self.managed.clone();
+            for (k, v) in values {
+                env.insert(k.clone(), expand(std::slice::from_ref(v), None)?.remove(0));
+            }
+            Ok(env)
         };
         let tool_path = |tool: &str| tool_index(tool).map_or(&self.exe, |idx| &deps[idx]);
         let path = match &self.rule.kind {
@@ -291,7 +325,7 @@ impl Input {
                         in_package: true,
                         service: true,
                         args,
-                        env: BTreeMap::new(),
+                        env: self.managed.clone(),
                     });
                 }
                 script.build(
@@ -401,11 +435,12 @@ impl Input {
                 })?
             }
             Kind::UvRun(opts) | Kind::UvTest(opts) | Kind::UvSync(opts) | Kind::UvWheel(opts) => {
-                let env: BTreeMap<_, _> = deps
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| (format!("ANVIX_DEP_{i}"), p.display().to_string()))
-                    .collect();
+                let mut env = self.managed.clone();
+                env.extend(
+                    deps.iter()
+                        .enumerate()
+                        .map(|(i, p)| (format!("ANVIX_DEP_{i}"), p.display().to_string())),
+                );
                 let mut cmd = Command::new(&self.exe);
                 cmd.envs(&env);
                 match self.rule.kind {
@@ -540,6 +575,7 @@ impl Engine {
         Self { dice, branch }
     }
     pub async fn build(&self, graph: &Graph, release: bool, compdb: bool) -> Result<Vec<Product>> {
+        graph.workspace.prepare(graph)?;
         let prepare = trace::span("phase", "inputs and invalidation");
         // Keep BTreeMap order for deterministic errors and DICE updates.
         let nodes: Vec<_> = graph.nodes.iter().collect();

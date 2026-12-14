@@ -8,18 +8,14 @@ fn compile<T: serde::de::DeserializeOwned>(
     package: &Path,
     entry: &str,
     cross: Option<&Cross>,
+    generated: Option<String>,
 ) -> Result<Vec<T>> {
     let _ts = trace::span("frontend", entry);
-    let graph = entry == "BUILD.ts";
+    let graph = entry != "build.ts";
     let (sdk_name, sdk) = if graph {
         ("anvix.ts", sdk::RULES)
     } else {
         ("anvix.d.ts", sdk::CARGO_DECLARATIONS)
-    };
-    let generated = if graph && projects::implicit(package) {
-        Some(projects::script(package, cross)?)
-    } else {
-        None
     };
     let rules = package.join("rules");
     let mut files = if generated.is_none() && rules.is_dir() {
@@ -65,6 +61,10 @@ fn compile<T: serde::de::DeserializeOwned>(
         );
         sources.push(rule_path(file)?);
     }
+    if graph {
+        config["compilerOptions"]["paths"] = serde_json::json!({"anvix/*":["./anvix/*.ts"]});
+        sources.extend(sdk::MODULES.iter().map(|(path, _)| format!("anvix/{path}")));
+    }
     config["files"] = serde_json::to_value(sources)?;
     config["compilerOptions"]["outDir"] = "/js".into();
     config["compilerOptions"]["incremental"] = true.into();
@@ -76,6 +76,7 @@ fn compile<T: serde::de::DeserializeOwned>(
         &script,
         toolchain::compiler_fingerprint()?,
         sdk,
+        graph.then_some(sdk::MODULES),
         &config,
     ))?;
     let revision = key(&files)?;
@@ -108,6 +109,11 @@ fn compile<T: serde::de::DeserializeOwned>(
                     text.push_str("\nexport {};\n");
                 }
                 src.insert(dest, text);
+            }
+            if graph {
+                for &(path, body) in sdk::MODULES {
+                    src.insert(format!("anvix/{path}"), body.into());
+                }
             }
             src.insert(sdk_name.into(), sdk.into());
             src.insert("tsconfig.json".into(), serde_json::to_string(&config)?);
@@ -154,11 +160,22 @@ fn compile<T: serde::de::DeserializeOwned>(
     )?)?)
 }
 
-pub fn load(package: &Path, cross: Option<&Cross>) -> Result<Vec<Rule>> {
-    compile(package, "BUILD.ts", cross)
+pub fn load(
+    package: &Path,
+    cross: Option<&Cross>,
+    config: &workspace::Config,
+) -> Result<Vec<Rule>> {
+    let generated = projects::implicit(package)
+        .then(|| projects::script(package, cross, config))
+        .transpose()?;
+    compile(package, "BUILD.ts", cross, generated)
 }
 pub fn plan() -> Result<Project> {
-    let mut calls = compile(Path::new(""), "build.ts", None)?;
+    let mut calls = compile(Path::new(""), "build.ts", None, None)?;
     ensure!(calls.len() == 1, "build.ts must call build() once");
     Ok(calls.remove(0))
+}
+
+pub fn workspace() -> Result<Vec<workspace::Declaration>> {
+    compile(Path::new(""), "WORKSPACE.ts", None, None)
 }

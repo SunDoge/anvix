@@ -27,6 +27,26 @@ pub fn resolve(rule: &mut Rule, graph: &Graph) -> Result<Vec<PathBuf>> {
         }
         ordered.push(label.into());
     }
+    let archive = matches!(&rule.kind, Kind::CcLibrary(_));
+    if let Kind::CcLibrary(cfg) | Kind::CcBinary(cfg) | Kind::CcShared(cfg) | Kind::CcTest(cfg) =
+        &mut rule.kind
+    {
+        let mut names = if rule.cross.as_ref().is_some_and(|c| c.zig) {
+            vec!["zig"]
+        } else if rule.cross.is_some() || cfg.clang {
+            vec!["clang", "clang++"]
+        } else {
+            vec!["gcc", "g++"]
+        };
+        if archive && !names.contains(&"zig") {
+            names.push("ar");
+        }
+        for name in names {
+            if let Some(path) = graph.workspace.resolve(name)? {
+                cfg.tools.insert(name.to_owned(), path);
+            }
+        }
+    }
     let mut ordered = vec![];
     let mut seen = BTreeSet::new();
     for dep in rule.deps.iter().rev() {
@@ -59,13 +79,20 @@ fn source(p: &Path) -> bool {
     )
 }
 
+fn executable(rule: &Rule, name: &str) -> Result<PathBuf> {
+    match rule.kind.cc().unwrap().tools.get(name) {
+        Some(path) => Ok(path.clone()),
+        None => find(name),
+    }
+}
+
 // Keep preprocessing, compilation, linking and compile_commands.json on
 // the same driver and target. Zig is a multi-call compiler.
 fn driver(rule: &Rule, c: bool) -> Result<(PathBuf, Vec<String>)> {
     if let Some(cross) = &rule.cross {
         if cross.zig {
             return Ok((
-                find("zig")?,
+                executable(rule, "zig")?,
                 vec![
                     if c { "cc" } else { "c++" }.into(),
                     "-target".into(),
@@ -74,7 +101,7 @@ fn driver(rule: &Rule, c: bool) -> Result<(PathBuf, Vec<String>)> {
             ));
         }
         return Ok((
-            find(if c { "clang" } else { "clang++" })?,
+            executable(rule, if c { "clang" } else { "clang++" })?,
             vec![format!("--target={}", cross.target)],
         ));
     }
@@ -84,7 +111,7 @@ fn driver(rule: &Rule, c: bool) -> Result<(PathBuf, Vec<String>)> {
         (false, true) => "gcc",
         (false, false) => "g++",
     };
-    Ok((find(tool)?, vec![]))
+    Ok((executable(rule, tool)?, vec![]))
 }
 
 fn units(
@@ -314,9 +341,9 @@ pub fn build(
         .collect::<Result<Vec<_>>>()?;
     let (exe, prefix, out) = if matches!(rule.kind, Kind::CcLibrary(_)) {
         let (exe, args) = if rule.cross.as_ref().is_some_and(|c| c.zig) {
-            (find("zig")?, vec!["ar".into()])
+            (executable(rule, "zig")?, vec!["ar".into()])
         } else {
-            (find("ar")?, vec![])
+            (executable(rule, "ar")?, vec![])
         };
         (exe, args, format!("lib{}.a", rule.name))
     } else {

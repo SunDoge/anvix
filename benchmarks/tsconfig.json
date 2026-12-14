@@ -8,5 +8,5 @@
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true
   },
-  "include": ["*.ts"]
+  "include": ["measure.ts"]
 }

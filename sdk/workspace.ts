@@ -45,6 +45,10 @@ function __finishWorkspaces(): void {
 }
 
 function js_workspace(options: JsWorkspaceOptions = {}): JsWorkspace {
+  return __jsWorkspace(options, false);
+}
+
+function __jsWorkspace(options: JsWorkspaceOptions, project: boolean): JsWorkspace {
   const tasks = new Map<string, object>();
   const refs = new Map<WorkspaceTask | UpstreamTask, string>();
 
@@ -72,7 +76,7 @@ function js_workspace(options: JsWorkspaceOptions = {}): JsWorkspace {
   }
 
   __workspaces.push(() => __emit({
-    ...options, kind: "js_workspace", name: "__js", tasks: Object.fromEntries(tasks),
+    ...options, project, kind: "js_workspace", name: "__js", tasks: Object.fromEntries(tasks),
   }));
   return {
     task(name, config = {}) {
@@ -87,4 +91,14 @@ function js_workspace(options: JsWorkspaceOptions = {}): JsWorkspace {
     },
     service(name, config = {}) { return declare(name, config, true); },
   };
+}
+
+// Workspace declarations are evaluated once, separately from package rules.
+interface WorkspaceOptions {
+  readonly name: string;
+  readonly members?: readonly string[];
+}
+
+function workspace(options: WorkspaceOptions): void {
+  __emit({...options, kind: "workspace"});
 }

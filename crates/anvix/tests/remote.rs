@@ -125,3 +125,41 @@ fn signed_s3_cache() {
 fn http_cache_preserves_get_and_put() {
     roundtrip(false);
 }
+
+#[test]
+#[ignore = "set ANVIX_TEST_REAPI_URL to a writable bazel-remote instance"]
+fn reapi_bytestream_roundtrip() {
+    let dir = tempdir().unwrap();
+    let data = vec![13_u8; 6 << 20];
+    for writer in [true, false] {
+        let root = dir.path().join(if writer { "writer" } else { "reader" });
+        fs::create_dir(&root).unwrap();
+        fs::write(
+            root.join("BUILD.ts"),
+            r#"genrule({name:"copy",tool:"cp",srcs:["in"],args:["{src:0}","{out}"],out:"out"});"#,
+        )
+        .unwrap();
+        fs::write(root.join("in"), &data).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_anvix"))
+            .current_dir(root)
+            .env(
+                "ANVIX_CACHE_URL",
+                std::env::var("ANVIX_TEST_REAPI_URL").unwrap(),
+            )
+            .env("ANVIX_CACHE_GENRULES", "1")
+            .env("ANVIX_CACHE_SALT", dir.path())
+            .env("ANVIX_CACHE_WRITE", if writer { "1" } else { "0" })
+            .args(["build", "--no-daemon", ":copy"])
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success()
+                && !log.contains("warning:")
+                && log.contains("REMOTE  //:copy") != writer,
+            "{log}"
+        );
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(fs::read(stdout.trim().strip_prefix("//:copy ").unwrap()).unwrap() == data);
+    }
+}

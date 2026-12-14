@@ -42,7 +42,7 @@ anvix build --target aarch64-unknown-linux-gnu --zig :core
 anvix compdb --target aarch64-unknown-linux-gnu --zig :core
 ```
 
-作为 tool 传入的 Artifact 及其依赖以宿主配置重新分析，在 plan 中带有 `[host]` 后缀。普通 deps 保持目标配置。genrule 的外部命令在宿主机执行，编译第三方 SDK 的脚本仍需自行选择目标工具链和库。可在 args 或 env 中使用 `{target}`，交叉构建时替换为原始三元组。自定义 tool_build 必须显式使用这个占位符。uv wheel 和同步操作暂不支持跨平台。Anvix 不会自动安装交叉编译器、Rust 标准库或 SDK。
+作为 tool 传入的 Artifact 及其依赖以宿主配置重新分析，在 plan 中带有 `[host]` 后缀。普通 deps 保持目标配置。genrule 的外部命令在宿主机执行，编译第三方 SDK 的脚本仍需自行选择目标工具链和库。可在 args 或 env 中使用 `{target}`，交叉构建时替换为原始三元组。自定义 tool_build 必须显式使用这个占位符。uv wheel 和同步操作暂不支持跨平台。可在 [rustup()](/toolchains/) 的 `targets` 中显式声明需要的 Rust 标准库。单独指定构建目标不会自动补齐交叉编译器和 SDK。
 
 ## 从 Linux 交叉构建 Anvix CLI
 

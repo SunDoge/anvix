@@ -22,6 +22,7 @@ use anvix_runtime::{files, files::safe, sdk};
 mod toolchain;
 mod trace;
 mod uv;
+mod workspace;
 use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 mod cache;
@@ -235,7 +236,11 @@ fn init_graph(script: &str) -> Result<()> {
 }
 fn init() -> Result<()> {
     if projects::implicit(Path::new(".")) {
-        return init_graph(&projects::script(Path::new("."), None)?);
+        return init_graph(&projects::script(
+            Path::new("."),
+            None,
+            &Default::default(),
+        )?);
     }
     if uv::implicit(Path::new(".")) {
         return init_graph("uv_workspace();\n");
@@ -264,7 +269,7 @@ fn init() -> Result<()> {
         }
         return Ok(());
     }
-    let meta = cargo::metadata(Path::new("Cargo.toml"), false)?;
+    let meta = cargo::metadata(Path::new("Cargo.toml"), false, &Default::default())?;
     let packages = meta.workspace_packages();
     let bins = packages
         .iter()
@@ -450,9 +455,15 @@ fn execute_inner(
             && Path::new(s).is_dir()
             && (!files::has_graph(Path::new("."))
                 || projects::implicit(Path::new(s))
-                || ["BUILD.ts", "build.ts", "Cargo.toml", "pyproject.toml"]
-                    .iter()
-                    .any(|f| Path::new(s).join(f).is_file()))
+                || [
+                    "WORKSPACE.ts",
+                    "BUILD.ts",
+                    "build.ts",
+                    "Cargo.toml",
+                    "pyproject.toml",
+                ]
+                .iter()
+                .any(|f| Path::new(s).join(f).is_file()))
     }) {
         env::set_current_dir(args.next().unwrap())?;
     }
@@ -461,6 +472,7 @@ fn execute_inner(
     if implicit
         || projects::implicit(Path::new("."))
         || files::has_graph(Path::new("."))
+        || Path::new("WORKSPACE.ts").is_file()
         || args
             .peek()
             .is_some_and(|s| s.starts_with("//") || s.starts_with(':'))

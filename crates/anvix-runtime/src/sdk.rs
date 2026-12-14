@@ -21,3 +21,24 @@ rules!(
 
 pub const CARGO_DECLARATIONS: &str = include_str!("../../../sdk.d.ts");
 pub const TEMPLATE: &str = include_str!("../../../template.json");
+
+macro_rules! modules {
+    ($($file:literal),+ $(,)?) => {
+        pub const MODULES: &[(&str, &str)] = &[
+            $(($file, include_str!(concat!("../../../sdk/modules/", $file))),)+
+        ];
+    };
+}
+modules!(
+    "rust.ts",
+    "go.ts",
+    "bun.ts",
+    "python.ts",
+    "yq.ts",
+    "toolchain.ts",
+    "mise.ts",
+    "system.ts",
+    "rustup.ts",
+    "providers/archive.ts",
+    "providers/bazel.ts"
+);

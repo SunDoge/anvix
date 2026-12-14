@@ -25,8 +25,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install components for the pinned Rust toolchain
-        run: rustup component add rustfmt clippy
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -38,22 +36,18 @@ jobs:
       - name: Test workspace, self-hosting, distribution and C++ example
         run: ./anvix test
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Install the workspace toolchain provider
+        uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5
         with:
-          node-version: 24
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: package.json
+          install: false
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock', 'package.json') }}
-      - name: Install locked website dependencies
-        run: bun install --frozen-lockfile
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('WORKSPACE.ts', 'website/bun.lock', 'benchmarks/bun.lock') }}
       - name: Check and build documentation
         run: ./anvix build //website:build
       - name: Type-check benchmarks
-        run: bun run tsc -p benchmarks
+        run: ./anvix build //benchmarks:check
       - name: Check out the PR base for comparison
         if: github.event_name == 'pull_request'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -67,8 +61,8 @@ jobs:
         run: cargo build --locked --release --target-dir target
       - name: Measure build performance and check invalidation
         run: |
-          args=(target/release/anvix)
+          args=("$PWD/target/release/anvix")
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            args+=(.baseline/target/release/anvix)
+            args+=("$PWD/.baseline/target/release/anvix")
           fi
-          bun benchmarks/build.ts "${args[@]}"
+          ./anvix run //benchmarks:bench -- "${args[@]}"

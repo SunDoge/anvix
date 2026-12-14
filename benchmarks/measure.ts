@@ -77,7 +77,7 @@ function measure(binary: string, count: number) {
 }
 
 const [candidate, baseline] = process.argv.slice(2).map(p => resolve(p));
-if (!candidate) throw Error("Usage: bun benchmarks/build.ts CANDIDATE [BASE]");
+if (!candidate) throw Error("Usage: anvix run //benchmarks:bench -- CANDIDATE [BASE]");
 const rows = ["| Targets | Scenario | Base ms | Wall ms | Change | Engine ms | Peak MiB | Queue ms (sum) | Runs | Restores |",
   "|---:|:---|---:|---:|---:|---:|---:|---:|---:|---:|"];
 for (const n of [100, 1000, 10000]) {

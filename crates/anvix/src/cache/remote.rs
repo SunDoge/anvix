@@ -1,5 +1,6 @@
 //! Trusted directory, HTTP and S3 object stores. Reads fail open to local execution.
 use super::*;
+mod reapi;
 use futures_util::TryStreamExt;
 use opendal::{Operator, services};
 use std::{io::Read, sync::OnceLock, time::Duration};
@@ -15,6 +16,7 @@ struct Remote {
 }
 
 enum Backend {
+    Reapi(reapi::Client),
     Directory(PathBuf),
     Network {
         operator: Operator,
@@ -105,6 +107,7 @@ impl Remote {
 
     fn transfer(&self, key: &str, path: &Path, upload: bool) -> Result<()> {
         match &self.backend {
+            Backend::Reapi(_) => bail!("REAPI requires a digest"),
             Backend::Directory(root) => {
                 let object = root.join(key);
                 if upload {
@@ -147,10 +150,14 @@ impl Remote {
     }
 
     fn fetch(&self, id: &str, dir: &Path, outputs: &Outputs) -> Result<Manifest> {
-        let tmp = NamedTempFile::new_in(".anvix")?;
-        self.transfer(&format!("ac/{id}"), tmp.path(), false)?;
-        let (checksum, entries): (String, Manifest) =
-            serde_json::from_reader(fs::File::open(tmp.path())?)?;
+        let (data, remote_files) = if let Backend::Reapi(client) = &self.backend {
+            tokio::runtime::Handle::try_current()?.block_on(client.fetch(id))?
+        } else {
+            let tmp = NamedTempFile::new_in(".anvix")?;
+            self.transfer(&format!("ac/{id}"), tmp.path(), false)?;
+            (fs::read(tmp.path())?, BTreeMap::new())
+        };
+        let (checksum, entries): (String, Manifest) = serde_json::from_slice(&data)?;
         ensure!(
             key((id, &entries))? == checksum
                 && entries.contains_key(Path::new(match outputs {
@@ -193,7 +200,12 @@ impl Remote {
                 copy_atomic(&src, &dest, entry.mode)?;
             } else {
                 fs::create_dir_all(dest.parent().unwrap())?;
-                self.transfer(&format!("cas/{}", entry.digest), &dest, false)?;
+                if let Backend::Reapi(client) = &self.backend {
+                    let digest = remote_files.get(rel).context("missing REAPI output")?;
+                    tokio::runtime::Handle::try_current()?.block_on(client.read(digest, &dest))?;
+                } else {
+                    self.transfer(&format!("cas/{}", entry.digest), &dest, false)?;
+                }
                 ensure!(hash(&dest)? == entry.digest, "remote digest mismatch");
                 platform::set_mode(&fs::File::open(dest)?, entry.mode)?;
             }
@@ -207,6 +219,10 @@ impl Remote {
 
     // Publish the manifest only after every referenced blob.
     fn upload(&self, id: &str, entries: &Manifest, dir: &Path, outputs: &Outputs) -> Result<()> {
+        if let Backend::Reapi(client) = &self.backend {
+            return tokio::runtime::Handle::try_current()?
+                .block_on(client.upload(id, entries, dir));
+        }
         let mut sent = std::collections::BTreeSet::new();
         for (file, entry) in entries {
             if !(matches!(outputs, Outputs::Script(..)) && file == Path::new("success"))
@@ -221,6 +237,9 @@ impl Remote {
 
 impl Backend {
     fn open(url: &str) -> Result<Self> {
+        if url.starts_with("grpc://") || url.starts_with("grpcs://") {
+            return Ok(Self::Reapi(reapi::Client::open(url)?));
+        }
         if let Some(root) = url.strip_prefix("file://") {
             ensure!(
                 Path::new(root).is_absolute(),
@@ -256,7 +275,7 @@ impl Backend {
         } else {
             ensure!(
                 url.starts_with("http://") || url.starts_with("https://"),
-                "use file://, http(s):// or s3://"
+                "use file://, http(s)://, grpc(s):// or s3://"
             );
             let base = url.trim_end_matches('/');
             (

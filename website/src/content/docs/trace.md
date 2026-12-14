@@ -26,13 +26,11 @@ anvix trace json > build.json     # 导出最近一份记录，也可以在 json
 在 Linux 上用相同的机器和任务并发数运行两个 CLI。第二个路径可省略，省略时只测当前版本。
 
 ```sh
-bun install --frozen-lockfile
-bun run tsc -p benchmarks
-cargo build --release --locked
-bun benchmarks/build.ts target/release/anvix /path/to/baseline/anvix
+./anvix build :anvix
+./anvix run //benchmarks:bench -- "$PWD/target/release/anvix" /path/to/baseline/anvix
 ```
 
-基准用临时工程生成 100、1,000 和 10,000 个目标，测量空缓存首次构建、首次热构建、连续五次无改动构建的中位数、单个叶子变化、删除一个产物后的恢复，以及公共输入改变后的全图重建。工作负载是共享上游的文件复制任务，主要反映调度和缓存成本。
+Anvix 先检查基准脚本的类型，再进入 `benchmarks/` 执行脚本，因此请传入 CLI 的绝对路径。基准用临时工程生成 100、1,000 和 10,000 个目标，测量空缓存首次构建、首次热构建、连续五次无改动构建的中位数、单个叶子变化、删除一个产物后的恢复，以及公共输入改变后的全图重建。工作负载是共享上游的文件复制任务，主要反映调度和缓存成本。
 
 CI 在 PR 中用同一台 runner 编译基准分支和待合并版本，结果写入 Actions 运行摘要。Wall 包含 CLI 启动与通信，Engine 是 trace 记录的服务端耗时。Peak 是 daemon 截至当前场景的峰值常驻内存，Queue 是全体任务累计的调度等待时间，可能超过实际耗时。运行次数、恢复次数、抽查的产物内容或 trace 完整性不符合预期会导致检查失败。耗时变化只报告，避免共享 runner 上的偶发波动阻止合并。
 

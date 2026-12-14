@@ -153,10 +153,16 @@ struct Workspace {
     meta: Arc<Metadata>,
 }
 
-pub fn metadata(manifest: &Path, locked: bool) -> Result<Arc<Metadata>> {
-    static WORKSPACES: LazyLock<quick_cache::sync::Cache<(PathBuf, bool), Arc<Workspace>>> =
+pub fn metadata(
+    manifest: &Path,
+    locked: bool,
+    config: &workspace::Config,
+) -> Result<Arc<Metadata>> {
+    type WorkspaceKey = (PathBuf, bool, Option<PathBuf>);
+    static WORKSPACES: LazyLock<quick_cache::sync::Cache<WorkspaceKey, Arc<Workspace>>> =
         LazyLock::new(|| quick_cache::sync::Cache::new(16));
-    let id = (manifest.to_owned(), locked);
+    let cargo = config.resolve("cargo")?;
+    let id = (manifest.to_owned(), locked, cargo.clone());
     if let Some(layout) = incremental::structure()
         && let Some(entry) = WORKSPACES.get(&id)
         && entry.layout == layout
@@ -167,6 +173,12 @@ pub fn metadata(manifest: &Path, locked: bool) -> Result<Arc<Metadata>> {
     }
     let _meta = trace::span("cargo", "metadata");
     let mut cmd = MetadataCommand::new();
+    if let Some(exe) = cargo {
+        cmd.env("PATH", workspace::tool_path(&exe)?).cargo_path(exe);
+        if let Some(version) = config.rust_version() {
+            cmd.env("RUSTUP_TOOLCHAIN", version);
+        }
+    }
     cmd.manifest_path(manifest).no_deps();
     if locked {
         cmd.other_options(vec!["--locked".into()]);
@@ -346,6 +358,7 @@ pub fn expand(
     pkg: &Path,
     rules: Vec<Rule>,
     info: &mut BTreeMap<String, PackageInfo>,
+    config: &workspace::Config,
 ) -> Result<Vec<Rule>> {
     let mut workspaces = BTreeMap::new();
     let mut out = vec![];
@@ -363,7 +376,7 @@ pub fn expand(
         let meta = match workspaces.entry((manifest.clone(), opts.locked)) {
             std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::btree_map::Entry::Vacant(e) => {
-                let meta = metadata(&manifest, opts.locked)?;
+                let meta = metadata(&manifest, opts.locked, config)?;
                 describe(&meta, info);
                 e.insert(meta)
             }
@@ -545,7 +558,9 @@ pub fn build(
         && !zig
         && opts.target.is_none()
         && opts.env.is_empty()
-        && cmd.get_envs().next().is_none()
+        && cmd
+            .get_envs()
+            .all(|(k, _)| k == "PATH" || k == "RUSTUP_TOOLCHAIN")
         && ["RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"]
             .iter()
             .all(|k| env::var_os(k).is_none());

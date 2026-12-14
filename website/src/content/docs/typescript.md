@@ -30,4 +30,4 @@ import { nativeApp } from "./rules/native.ts";
 const app = nativeApp("hello", ["main.cpp"]);
 ```
 
-在 Anvix 自己的仓库里，`sdk/` 保存内置规则源码，`rules/` 保存这个项目使用的自定义规则。CLI 编译时将内置规则合成一个全局脚本。`anvix init` 生成的 `rules.ts` 是这个脚本的编辑器副本。自定义规则请放在 `rules/` 里，编辑副本不会改变构建行为。
+在 Anvix 自己的仓库里，`sdk/` 保存内置规则源码，`rules/` 保存这个项目使用的自定义规则。`sdk/modules/` 下的模块随 CLI 一起交付，`WORKSPACE.ts` 和 `BUILD.ts` 可用 `import { rust } from "anvix/rust"` 等语句导入。CLI 将其余全局规则合成一个脚本。`anvix init` 生成的 `rules.ts` 是这个脚本的编辑器副本。自定义规则请放在 `rules/` 里，编辑副本不会改变构建行为。

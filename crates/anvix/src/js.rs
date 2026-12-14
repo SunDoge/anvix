@@ -9,6 +9,8 @@ use std::collections::BTreeSet;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Allocative)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Workspace {
+    #[serde(default)]
+    pub project: bool,
     manager: Option<String>,
     packages: Option<Vec<String>>,
     #[serde(default)]
@@ -29,6 +31,7 @@ pub struct Task {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Allocative)]
 pub struct Script {
+    pub project: bool,
     pub manager: String,
     pub package: String,
     pub dir: String,
@@ -88,9 +91,11 @@ fn patterns(raw: &[String]) -> Result<(Vec<String>, Vec<String>)> {
     Ok((inc, exc))
 }
 
-fn members(config: &Workspace, root: &Value) -> Result<BTreeMap<String, Member>> {
+fn members(config: &Workspace, root: &Value, pkg: &str) -> Result<BTreeMap<String, Member>> {
     let workspaces = &root["workspaces"];
-    let raw = if let Some(p) = &config.packages {
+    let raw = if config.project {
+        vec![]
+    } else if let Some(p) = &config.packages {
         p.clone()
     } else if Path::new("pnpm-workspace.yaml").is_file() {
         pnpm()?
@@ -102,7 +107,7 @@ fn members(config: &Workspace, root: &Value) -> Result<BTreeMap<String, Member>>
         vec![]
     };
     let dirs = if raw.is_empty() {
-        vec![String::new()]
+        vec![pkg.to_owned()]
     } else {
         let (inc, exc) = patterns(&raw)?;
         ensure!(
@@ -189,9 +194,9 @@ fn upstream(
     Ok(())
 }
 
-pub fn expand(config: Workspace) -> Result<Vec<Rule>> {
+pub fn expand(config: Workspace, pkg: &str) -> Result<Vec<Rule>> {
     let _span = trace::span("js", "workspace");
-    let root = if Path::new("package.json").is_file() {
+    let root = if !config.project && Path::new("package.json").is_file() {
         read(Path::new("package.json"))?
     } else {
         Value::Null
@@ -222,7 +227,7 @@ pub fn expand(config: Workspace) -> Result<Vec<Rule>> {
         matches!(manager.as_str(), "npm" | "pnpm" | "bun" | "yarn"),
         "unsupported workspace manager {manager}"
     );
-    let packages = members(&config, &root)?;
+    let packages = members(&config, &root, pkg)?;
     let (mut inc, exc) = patterns(&config.global_inputs)?;
     inc.extend(
         [
@@ -239,7 +244,12 @@ pub fn expand(config: Workspace) -> Result<Vec<Rule>> {
         ]
         .map(String::from),
     );
-    let global = files::glob(Path::new(""), inc, exc)?;
+    let global = if config.project {
+        ensure!(manager == "bun", "bun.project() requires Bun");
+        vec![]
+    } else {
+        files::glob(Path::new(""), inc, exc)?
+    };
     let mut outputs = vec![];
     for (name, task) in &config.tasks {
         ensure!(
@@ -279,6 +289,11 @@ pub fn expand(config: Workspace) -> Result<Vec<Rule>> {
     for member in packages.values() {
         for (name, task) in &config.tasks {
             if !member.scripts.contains(name) {
+                ensure!(
+                    !config.project,
+                    "{}: missing package.json script {name}",
+                    member.name
+                );
                 continue;
             }
             let mut deps = BTreeSet::new();
@@ -286,7 +301,7 @@ pub fn expand(config: Workspace) -> Result<Vec<Rule>> {
                 if let Some(script) = dep.strip_prefix('^') {
                     upstream(member, script, &packages, &mut BTreeSet::new(), &mut deps)?;
                 } else if dep.starts_with("//") || dep.starts_with(':') {
-                    deps.insert(graph::label("", dep)?);
+                    deps.insert(graph::label(pkg, dep)?);
                 } else {
                     ensure!(
                         member.scripts.contains(dep),
@@ -312,7 +327,15 @@ pub fn expand(config: Workspace) -> Result<Vec<Rule>> {
             if !srcs.iter().any(|p| p == "package.json") {
                 srcs.push("package.json".into());
             }
+            if config.project {
+                for path in ["bun.lock", "bunfig.toml", ".npmrc"] {
+                    if Path::new(pkg).join(path).is_file() && !srcs.iter().any(|s| s == path) {
+                        srcs.push(path.into());
+                    }
+                }
+            }
             let script = Script {
+                project: config.project,
                 manager: manager.clone(),
                 package: member.name.clone(),
                 dir: member.dir.clone(),
@@ -352,7 +375,11 @@ impl Script {
             .iter()
             .map(|v| v.as_ref().map(|s| s.as_encoded_bytes()))
             .collect::<Vec<_>>();
-        let node = find("node").ok().map(|exe| hash(&exe)).transpose()?;
+        let node = if self.project {
+            None
+        } else {
+            find("node").ok().map(|exe| hash(&exe)).transpose()?
+        };
         key((
             tool,
             global,
@@ -364,7 +391,12 @@ impl Script {
     }
 
     pub fn args(&self, script: &str) -> Vec<String> {
-        vec!["run".to_owned(), script.to_owned()]
+        let mut args = vec![];
+        if self.project {
+            args.push("--bun".into());
+        }
+        args.extend(["run".to_owned(), script.to_owned()]);
+        args
     }
 
     pub fn build(&self, name: &str, exe: &Path, recipe: &str, deps: &[PathBuf]) -> Result<PathBuf> {
@@ -372,6 +404,9 @@ impl Script {
         let script = name.split_once(':').unwrap().1;
         let mut cmd = Command::new(exe);
         cmd.current_dir(&pkg).args(self.args(script));
+        if self.project {
+            cmd.env("PATH", workspace::tool_path(exe)?);
+        }
         let mut tokens = vec![];
         for dep in deps {
             if dep.is_dir() {
