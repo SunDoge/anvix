@@ -13,32 +13,45 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_INCREMENTAL: "0"
+
 jobs:
-  check:
+  lint:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      CARGO_INCREMENTAL: "0"
-      ASTRO_TELEMETRY_DISABLED: "1"
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      # Separate job keys keep Clippy's dev artifacts out of the release cache.
+      - &rust
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           components: rustfmt, clippy
           build-warnings: warn
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
-
       - name: Check workspace versions
         run: |
           cargo metadata --locked --no-deps --format-version 1 |
             jq -e '[.packages[].version] | unique | length == 1'
+      # Match :fmt and :lint without bootstrapping a second release CLI.
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --locked --all-targets -- -D warnings
+
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ASTRO_TELEMETRY_DISABLED: "1"
+    steps:
+      - *checkout
+      - *rust
+      - name: Build the candidate CLI
+        run: cargo build --locked --release --target-dir target
       - name: Type-check build files
         run: ./anvix check
-      - name: Check formatting and run Clippy
-        run: ./anvix test :fmt :lint
       - name: Test workspace, self-hosting, distribution and C++ example
         run: ./anvix test
 
@@ -50,25 +63,50 @@ jobs:
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('WORKSPACE.ts', 'website/bun.lock', 'benchmarks/bun.lock') }}
-      - name: Check and build documentation
-        run: ./anvix build //website:build
-      - name: Type-check benchmarks
-        run: ./anvix build //benchmarks:check
-      - name: Check out the PR base for comparison
+      - name: Build documentation and type-check benchmarks
+        run: ./anvix build //website:build //benchmarks:check
+
+      # Never fall back to a nearby commit for a performance comparison.
+      - name: Restore the exact PR base CLI
         if: github.event_name == 'pull_request'
+        id: baseline
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/anvix-base
+          key: anvix-base-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.event.pull_request.base.sha }}
+      - name: Check out the PR base on cache miss
+        if: &miss github.event_name == 'pull_request' && steps.baseline.outputs.cache-hit != 'true'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           path: .baseline
           persist-credentials: false
-      - name: Build the comparison CLI
-        if: github.event_name == 'pull_request'
-        working-directory: .baseline
-        run: cargo build --locked --release --target-dir target
+      - name: Build the base CLI with the candidate's compiled dependencies
+        if: *miss
+        run: |
+          # Keep the candidate intact and invalidate only local workspace crates.
+          cp target/release/anvix "$RUNNER_TEMP/anvix-candidate"
+          metadata=$(cargo metadata --locked --no-deps --format-version 1)
+          mapfile -t packages < <(jq -r '.packages[] | "-p" + .name' <<< "$metadata")
+          test "${#packages[@]}" -gt 0
+          cargo clean --release --target-dir target "${packages[@]}"
+          (cd .baseline && cargo build --locked --release --target-dir "$GITHUB_WORKSPACE/target")
+          mv target/release/anvix "$RUNNER_TEMP/anvix-base"
+          mv "$RUNNER_TEMP/anvix-candidate" target/release/anvix
       - name: Measure build performance and check invalidation
         run: |
           args=("$PWD/target/release/anvix")
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            args+=("$PWD/.baseline/target/release/anvix")
+            args+=("$RUNNER_TEMP/anvix-base")
           fi
           ./anvix run //benchmarks:bench -- "${args[@]}"
+
+      - name: Stage the tested main CLI for future PRs
+        if: github.event_name == 'push'
+        run: cp target/release/anvix "$RUNNER_TEMP/anvix-base"
+      - name: Cache the main CLI by commit
+        if: github.event_name == 'push'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/anvix-base
+          key: anvix-base-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}

@@ -37,14 +37,17 @@ Cargo 负责 Rust crate、宏、`build.rs` 和增量编译。构建本仓库时�
 
 ## 运行测试
 
-[CI 工作流](https://github.com/SunDoge/anvix/actions/workflows/ci.yml) 在 PR 和推送到 `main` 时运行。要在本地复现检查，请在仓库根目录执行以下命令。
+[CI 工作流](https://github.com/SunDoge/anvix/actions/workflows/ci.yml) 在 PR 和推送到 `main` 时运行。`lint` 直接执行 Cargo 版本检查、rustfmt 和 Clippy，与 `check` 的 Release 构建并行。两个任务分别缓存各自的编译依赖。`check` 使用同一份候选 CLI 检查构建脚本、运行测试、构建文档并执行性能基准。
+
+推送到 `main` 后，CI 按提交 SHA、操作系统和架构缓存通过测试的 CLI。PR 优先使用基线提交对应的 CLI。未命中时，CI 先保留候选 CLI，再清理工作区 crate 的构建产物，复用 Cargo 仍判定有效的第三方依赖来编译基线。两个版本在同一台 runner 上依次运行[性能基准](/trace/)。
+
+要在本地复现检查，请在仓库根目录执行以下命令。
 
 ```sh
 ./anvix check
 ./anvix test :fmt :lint
 ./anvix test
-./anvix build //website:build
-./anvix build //benchmarks:check
+./anvix build //website:build //benchmarks:check
 ```
 
 `./anvix test` 默认执行 `:tests`、`:selfhost`、`:dist_check` 和 `:graph_example`。测试依赖的构建产物可以复用，每次调用都会重新运行测试。标记为 `manual` 的目标需要按名称指定。
