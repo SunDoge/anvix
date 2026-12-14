@@ -8,4 +8,4 @@ publish = false
 [dependencies]
 anyhow.workspace = true
 glob.workspace = true
-rquickjs={version="=0.11.0",features=["loader"]}
+rquickjs = { version = "=0.11.0", features = ["loader"] }

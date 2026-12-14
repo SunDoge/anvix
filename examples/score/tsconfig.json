@@ -1,9 +1,7 @@
 {
   "compilerOptions": {
     "exactOptionalPropertyTypes": true,
-    "lib": [
-      "ES2022"
-    ],
+    "lib": ["ES2022"],
     "module": "ESNext",
     "moduleDetection": "legacy",
     "moduleResolution": "bundler",
@@ -22,11 +20,6 @@
     "types": []
   },
   "display": "Anvix build scripts (195ffed78310512e)",
-  "files": [
-    "build.ts",
-    "./anvix.d.ts"
-  ],
-  "include": [
-    "rules/**/*.ts"
-  ]
+  "files": ["build.ts", "./anvix.d.ts"],
+  "include": ["rules/**/*.ts"]
 }

@@ -5,5 +5,5 @@ export interface ZstdOptions {
 }
 
 export function zstd<const T extends ZstdOptions>(options?: Exact<ZstdOptions, T>) {
-  return {kind: "zstd", level: options?.level ?? 3} as const;
+  return { kind: "zstd", level: options?.level ?? 3 } as const;
 }

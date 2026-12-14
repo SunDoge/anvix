@@ -9,8 +9,8 @@ export type ToolchainOptions<V extends string, P> = {
 };
 
 // Check extra keys even when the caller passes a variable.
-export type Exact<Shape, Input extends Shape> =
-  Input & Record<Exclude<keyof Input, keyof Shape>, never>;
+export type Exact<Shape, Input extends Shape> = Input &
+  Record<Exclude<keyof Input, keyof Shape>, never>;
 
 // Custom executables can be registered directly by their provider. Built-in
 // tools use their language module so release constraints cannot be bypassed.
@@ -18,8 +18,14 @@ type Builtin = "rust" | "rustc" | "cargo" | "python" | "python3" | "bun" | "go" 
 export function namedProvider<const P extends Mise | System | ArchiveProvider>(provider: P) {
   return {
     ...provider,
-    toolchain<const N extends string>({name, version}: {name: N extends Builtin ? never : N; version: string}) {
-      __emit({kind: "toolchain", name, version, provider});
+    toolchain<const N extends string>({
+      name,
+      version,
+    }: {
+      name: N extends Builtin ? never : N;
+      version: string;
+    }) {
+      __emit({ kind: "toolchain", name, version, provider });
     },
   };
 }

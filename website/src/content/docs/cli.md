@@ -4,19 +4,19 @@ title: 命令行与自动补全
 
 ## 常用命令
 
-| 命令 | 用途 |
-| --- | --- |
-| `anvix init` | 为当前目录创建构建脚本 |
-| `anvix tsconfig` | 为编辑器生成 TypeScript 配置 |
-| `anvix check` | 检查脚本和目标依赖 |
-| `anvix query` | 列出目标 |
-| `anvix affected` | 列出 Git 变更影响的目标和下游目标 |
-| `anvix plan :app` | 查看目标的构建图 |
-| `anvix build :app` | 构建目标 |
-| `anvix run :app -- --help` | 运行目标并转发参数 |
-| `anvix test` | 执行默认测试 |
-| `anvix watch :app` | 监听源码变化并重建 |
-| `anvix trace show` | 查看最近一次构建耗时 |
+| 命令                       | 用途                              |
+| -------------------------- | --------------------------------- |
+| `anvix init`               | 为当前目录创建构建脚本            |
+| `anvix tsconfig`           | 为编辑器生成 TypeScript 配置      |
+| `anvix check`              | 检查脚本和目标依赖                |
+| `anvix query`              | 列出目标                          |
+| `anvix affected`           | 列出 Git 变更影响的目标和下游目标 |
+| `anvix plan :app`          | 查看目标的构建图                  |
+| `anvix build :app`         | 构建目标                          |
+| `anvix run :app -- --help` | 运行目标并转发参数                |
+| `anvix test`               | 执行默认测试                      |
+| `anvix watch :app`         | 监听源码变化并重建                |
+| `anvix trace show`         | 查看最近一次构建耗时              |
 
 ## 查找目标
 
@@ -54,13 +54,13 @@ anvix build -q --json :app       # 仅保留产物、错误和汇总事件
 
 `build --json` 每行输出一个独立 JSON 对象，工具输出转到标准错误。使用 `type` 字段分派事件，按进程退出码判断命令是否成功。
 
-| type | 内容 |
-| --- | --- |
-| `action` | 缓存动作的 `name` 和 `status`，包括 HIT、RUN、RESTORE、REMOTE |
-| `progress` | 其他进度的 `status` 和 `message` |
-| `artifact` | 目标 `label` 和产物 `path` |
-| `error` | 构建失败的 `message` |
-| `summary` | `success`、`duration_ms`、返回产物的目标数 `targets`、动作计数 `cache` 和 `reuse_percent`。无缓存动作时复用率为 null |
+| type       | 内容                                                                                                                 |
+| ---------- | -------------------------------------------------------------------------------------------------------------------- |
+| `action`   | 缓存动作的 `name` 和 `status`，包括 HIT、RUN、RESTORE、REMOTE                                                        |
+| `progress` | 其他进度的 `status` 和 `message`                                                                                     |
+| `artifact` | 目标 `label` 和产物 `path`                                                                                           |
+| `error`    | 构建失败的 `message`                                                                                                 |
+| `summary`  | `success`、`duration_ms`、返回产物的目标数 `targets`、动作计数 `cache` 和 `reuse_percent`。无缓存动作时复用率为 null |
 
 ## 解释缓存决策
 

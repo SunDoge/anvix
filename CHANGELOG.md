@@ -11,17 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- *(cache)* compress remote cache artifacts with configurable Zstd providers
+- _(cache)_ compress remote cache artifacts with configurable Zstd providers
 - manage workspaces with typed toolchain providers and support Bazel remote caching
-- *(cli)* add tracing-based progress, JSON output and cache explanations
-- *(cache)* use OpenDAL and rustls for HTTP and S3 artifact storage
+- _(cli)_ add tracing-based progress, JSON output and cache explanations
+- _(cache)_ use OpenDAL and rustls for HTTP and S3 artifact storage
 
 ### Other
 
-- *(release)* synchronize crate versions through workspace inheritance
-- *(daemon)* extend the idle timeout to three hours
-- *(typescript)* compress embedded declarations and load them on demand
-- *(workspace)* move the CLI and integration tests into crates/anvix
+- _(release)_ synchronize crate versions through workspace inheritance
+- _(daemon)_ extend the idle timeout to three hours
+- _(typescript)_ compress embedded declarations and load them on demand
+- _(workspace)_ move the CLI and integration tests into crates/anvix
 
 ## [0.1.1](https://github.com/SunDoge/anvix/compare/v0.1.0...v0.1.1) - 2026-12-14
 

@@ -3,9 +3,7 @@
     "moduleDetection": "legacy",
     "noEmit": true,
     "paths": {
-      "anvix/*": [
-        "./sdk/modules/*.ts"
-      ]
+      "anvix/*": ["./sdk/modules/*.ts"]
     },
     "rootDir": "."
   },
@@ -22,7 +20,5 @@
     "./sdk/scripts.ts",
     "./sdk/workspace.ts"
   ],
-  "include": [
-    "rules/**/*.ts"
-  ]
+  "include": ["rules/**/*.ts"]
 }

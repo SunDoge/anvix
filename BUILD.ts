@@ -8,9 +8,11 @@ if (__host.os === "linux" && __target?.endsWith("-apple-darwin")) {
   const triple = __target.toUpperCase().replaceAll("-", "_");
   cliEnv[`CARGO_TARGET_${triple}_RUSTFLAGS`] = "-Lframework=crates/anvix-platform/darwin";
 }
-const cli = rust.binary({name: "anvix", package: "anvix", locked: true, env: cliEnv});
+const cli = rust.binary({ name: "anvix", package: "anvix", locked: true, env: cliEnv });
 command_test({
-  name: "tests", deps: [cli], tool: "cargo",
+  name: "tests",
+  deps: [cli],
+  tool: "cargo",
   args: ["test", "--workspace", "--locked", "--profile", "{profile}"],
 });
 
@@ -21,7 +23,7 @@ command_test({
 });
 
 // The bundler runs on the host, even when the artifact targets another OS.
-const dist = distribution({name: "dist", cli});
+const dist = distribution({ name: "dist", cli });
 if (__target === undefined) {
   command_test({
     name: "dist_check",
@@ -31,12 +33,14 @@ if (__target === undefined) {
 }
 
 // Run the produced executable on this workspace. Never recurse into test.
-command_test({name: "selfhost", tool: cli, args: ["build", ":anvix"]});
+command_test({ name: "selfhost", tool: cli, args: ["build", ":anvix"] });
 
 // Optional checks have extra host dependencies. Request them by label.
-command_test({name: "fmt", manual: true, tool: "cargo", args: ["fmt", "--all", "--check"]});
+command_test({ name: "fmt", manual: true, tool: "cargo", args: ["fmt", "--all", "--check"] });
 command_test({
-  name: "lint", manual: true, tool: "cargo",
+  name: "lint",
+  manual: true,
+  tool: "cargo",
   args: ["clippy", "--workspace", "--locked", "--all-targets", "--", "-D", "warnings"],
 });
 for (const full of [false, true]) {
@@ -50,11 +54,27 @@ for (const full of [false, true]) {
 }
 
 command_test({
-  name: "toolchains", manual: true, deps: [cli], tool: "cargo",
+  name: "toolchains",
+  manual: true,
+  deps: [cli],
+  tool: "cargo",
   args: ["test", "--locked", "--profile", "{profile}", "--test", "toolchains", "--", "--ignored"],
 });
 
 command_test({
-  name: "cross", manual: true, deps: [cli], tool: "cargo",
-  args: ["test", "--locked", "--profile", "{profile}", "--test", "graph", "cross_arm64_artifacts", "--", "--ignored"],
+  name: "cross",
+  manual: true,
+  deps: [cli],
+  tool: "cargo",
+  args: [
+    "test",
+    "--locked",
+    "--profile",
+    "{profile}",
+    "--test",
+    "graph",
+    "cross_arm64_artifacts",
+    "--",
+    "--ignored",
+  ],
 });

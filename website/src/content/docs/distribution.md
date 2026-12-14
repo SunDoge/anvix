@@ -29,13 +29,13 @@ env -i PATH=/missing "$PWD/target/anvix-linux-x86_64/anvix" check examples/graph
 
 ### 发布附件
 
-| 系统 | 架构 | 发布附件 |
-| --- | --- | --- |
-| Linux GNU | x86_64 | `anvix-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux GNU | ARM64 | `anvix-aarch64-unknown-linux-gnu.tar.gz` |
-| macOS | Apple Silicon | `anvix-aarch64-apple-darwin.tar.gz` |
-| macOS | Intel | `anvix-x86_64-apple-darwin.tar.gz` |
-| Windows GNU | x64 | `anvix-x86_64-pc-windows-gnu.tar.gz` |
+| 系统        | 架构          | 发布附件                                 |
+| ----------- | ------------- | ---------------------------------------- |
+| Linux GNU   | x86_64        | `anvix-x86_64-unknown-linux-gnu.tar.gz`  |
+| Linux GNU   | ARM64         | `anvix-aarch64-unknown-linux-gnu.tar.gz` |
+| macOS       | Apple Silicon | `anvix-aarch64-apple-darwin.tar.gz`      |
+| macOS       | Intel         | `anvix-x86_64-apple-darwin.tar.gz`       |
+| Windows GNU | x64           | `anvix-x86_64-pc-windows-gnu.tar.gz`     |
 
 工作流验证每个包的二进制格式、架构和许可证，并运行 Linux x86_64 CLI 检查版本和离线类型检查。其余四个包通过 Zig 交叉编译。macOS 和 Windows 支持仍处于实验阶段，工作流没有在这些系统上运行 CLI。
 

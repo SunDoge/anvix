@@ -1,5 +1,5 @@
 [package]
-name="anvix"
+name = "anvix"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -7,11 +7,11 @@ version.workspace = true
 anvix-platform = { path = "../anvix-platform" }
 anvix-runtime = { path = "../anvix-runtime" }
 anvix-typescript = { path = "../anvix-typescript" }
-serde={version="1",features=["derive"]}
+serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 anyhow.workspace = true
 cargo_metadata = "0.23.1"
-toml = {version="1",default-features=false,features=["parse","serde","std"]}
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 blake3 = "1.8"
 mzstd = "0.2.17"
 rusqlite = "0.40"
@@ -22,28 +22,44 @@ tempfile = "3"
 dice = { git = "https://github.com/facebook/buck2", rev = "7e13feff11289c4564c0d6b23649c09227af1bd0" }
 pagable = { git = "https://github.com/facebook/buck2", rev = "7e13feff11289c4564c0d6b23649c09227af1bd0" }
 allocative = { git = "https://github.com/facebook/buck2", rev = "7e13feff11289c4564c0d6b23649c09227af1bd0" }
-tokio = { version="1", features=["rt","sync","time","fs","io-util","net"] }
-opendal = { version="0.60", default-features=false, features=["services-s3","services-http","executors-tokio","reqsign-rustcrypto"] }
-opendal-http-transport-reqwest = { version="0.60", default-features=false, features=["rustls"] }
-reqwest = { version="0.13", default-features=false, features=["rustls","stream"] }
-futures-util = { version="0.3", default-features=false }
+tokio = { version = "1", features = ["rt", "sync", "time", "fs", "io-util", "net"] }
+opendal = { version = "0.60", default-features = false, features = [
+  "services-s3",
+  "services-http",
+  "executors-tokio",
+  "reqsign-rustcrypto",
+] }
+opendal-http-transport-reqwest = { version = "0.60", default-features = false, features = [
+  "rustls",
+] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
+futures-util = { version = "0.3", default-features = false }
 async-trait = "0.1"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
-tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt","env-filter"] }
-derive_more = {version="2", features=["display"]}
-usage-rs = { version = "7.6.0", default-features = false, features = ["help", "diagnostics", "completions"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter"] }
+derive_more = { version = "2", features = ["display"] }
+usage-rs = { version = "7.6.0", default-features = false, features = [
+  "help",
+  "diagnostics",
+  "completions",
+] }
 quick_cache = "0.8.0"
 jobserver = "0.1.35"
 yaml-rust2 = { version = "0.13.2", default-features = false }
 sha2 = "0.11"
 hex = "0.4"
 base64 = "0.22"
-tar = {version="0.4",default-features=false}
+tar = { version = "0.4", default-features = false }
 flate2 = "1"
-zip = {version="9",default-features=false,features=["deflate-flate2-zlib-rs"]}
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 prost = "0.14"
-tonic = { version="0.14",default-features=false,features=["channel","codegen","tls-aws-lc","tls-native-roots"] }
+tonic = { version = "0.14", default-features = false, features = [
+  "channel",
+  "codegen",
+  "tls-aws-lc",
+  "tls-native-roots",
+] }
 tonic-prost = "0.14"
-uuid = {version="1",features=["v4"]}
+uuid = { version = "1", features = ["v4"] }
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1.1", features = ["fs","net","process","stdio","event"] }
+rustix = { version = "1.1", features = ["fs", "net", "process", "stdio", "event"] }

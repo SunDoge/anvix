@@ -40,9 +40,9 @@ daemon 复用工作区元数据。对于本机构建，工作区未发生写入�
 需要严格类型检查的自定义流程时，工作区可在 BUILD.ts 里写 `cargo_workspace({locked: true});`。也可以只声明所需的目标，例如下面的配置假设 server 包定义了 tls feature 和名为 api 的集成测试。
 
 ```ts
-cargo_library({name: "core", package: "core-utils"});
-cargo_binary({name: "serve", package: "server", bin: "server", features: ["tls"]});
-cargo_test({name: "api-test", package: "server", test: "api", locked: true});
+cargo_library({ name: "core", package: "core-utils" });
+cargo_binary({ name: "serve", package: "server", bin: "server", features: ["tls"] });
+cargo_test({ name: "api-test", package: "server", test: "api", locked: true });
 ```
 
 这些规则还支持 manifest、profile、target、allFeatures 和 noDefaultFeatures。显式 profile 优先于命令行的 debug/release 选择。Cargo.toml 已声明的 Rust 依赖无需重复写入 deps。Anvix 通过 ANVIX_DEP_0、ANVIX_DEP_1 等环境变量传递额外依赖产物，构建二进制或库时还会将 .a、.so、.o 作为链接参数传给 cargo rustc。
@@ -68,10 +68,12 @@ build({
   assets: {
     DATA: { file: "data.json" },
     GENERATED: {
-      tool: "python3", inputs: ["generate.py", "data.json"],
-      args: ["generate.py", "data.json", "{out}"], output: "generated.txt"
-    }
-  }
+      tool: "python3",
+      inputs: ["generate.py", "data.json"],
+      args: ["generate.py", "data.json", "{out}"],
+      output: "generated.txt",
+    },
+  },
 });
 ```
 

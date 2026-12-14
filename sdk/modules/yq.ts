@@ -11,7 +11,7 @@ export interface YqToolchainOptions {
 
 export const yq = {
   toolchain<const T extends YqToolchainOptions>(options: Exact<YqToolchainOptions, T>) {
-    const {version, provider = bazel.yq()} = options;
-    __emit({kind: "toolchain", name: "yq", version, provider});
+    const { version, provider = bazel.yq() } = options;
+    __emit({ kind: "toolchain", name: "yq", version, provider });
   },
 };

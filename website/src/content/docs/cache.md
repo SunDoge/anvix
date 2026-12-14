@@ -18,12 +18,12 @@ export ANVIX_CACHE_URL="file://$HOME/.cache/anvix/my-project"
 ANVIX_CACHE_WRITE=1 anvix build //website:build
 ```
 
-| 后端 | ANVIX_CACHE_URL 示例 | 说明 |
-| --- | --- | --- |
-| 共享目录 | `file:///var/cache/anvix/my-project` | 直接读取本地文件，原子写入 |
-| Bazel REAPI | `grpcs://cache.example.org/my-project` | gRPC ActionCache 和 ByteStream |
-| HTTP 对象存储 | `https://cache.example.org/my-project` | OpenDAL 读取，写入需要服务端支持 PUT |
-| S3 或 Cloudflare R2 | `s3://build-cache/my-project` | OpenDAL 原生访问，需预先创建存储桶 |
+| 后端                | ANVIX_CACHE_URL 示例                   | 说明                                 |
+| ------------------- | -------------------------------------- | ------------------------------------ |
+| 共享目录            | `file:///var/cache/anvix/my-project`   | 直接读取本地文件，原子写入           |
+| Bazel REAPI         | `grpcs://cache.example.org/my-project` | gRPC ActionCache 和 ByteStream       |
+| HTTP 对象存储       | `https://cache.example.org/my-project` | OpenDAL 读取，写入需要服务端支持 PUT |
+| S3 或 Cloudflare R2 | `s3://build-cache/my-project`          | OpenDAL 原生访问，需预先创建存储桶   |
 
 默认只共享启用缓存的 JS 工作区任务。设置 `ANVIX_CACHE_GENRULES=1` 还会共享 genrule 的完整动作目录，包括未通过 `publish` 暴露的副产物。只对输入完整、产物不含敏感数据或工作区绝对路径的可移植规则开启。Cargo 编译、C++ 编译和任意测试进程不会自动上传。不同工程、工具环境和信任范围应使用独立前缀，工具环境变化时更新 `ANVIX_CACHE_SALT`。
 
@@ -103,9 +103,9 @@ const env = {
   LD_LIBRARY_PATH: "{depdir:0}/lib",
   CARGO_TARGET_DIR: ".anvix/cargo",
 };
-cargo_binary({name: "app", deps, env, locked: true});
-cargo_test({name: "unit", deps, env, locked: true});
-command_run({name: "cargo", tool: "cargo", args: [], deps, env});
+cargo_binary({ name: "app", deps, env, locked: true });
+cargo_test({ name: "unit", deps, env, locked: true });
+command_run({ name: "cargo", tool: "cargo", args: [], deps, env });
 ```
 
 env 只传给相应子进程。若程序离开构建环境后仍需要动态库，应在构建时写入运行时搜索路径，或通过 command_run 指定启动环境。

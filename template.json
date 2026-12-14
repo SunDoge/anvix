@@ -1,8 +1,6 @@
 {
   "compilerOptions": {
-    "lib": [
-      "ES2022"
-    ],
+    "lib": ["ES2022"],
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",
@@ -19,9 +17,5 @@
     "rootDir": ".",
     "noEmitOnError": true
   },
-  "include": [
-    "build.ts",
-    "anvix.d.ts",
-    "rules/**/*.ts"
-  ]
+  "include": ["build.ts", "anvix.d.ts", "rules/**/*.ts"]
 }

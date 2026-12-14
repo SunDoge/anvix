@@ -9,8 +9,8 @@ title: JS 与 TS 工作区
 ```ts
 import { bun } from "anvix/bun";
 
-workspace({name: "anvix", members: ["website", "benchmarks"]});
-bun.toolchain({version: "1.4.5"});
+workspace({ name: "anvix", members: ["website", "benchmarks"] });
+bun.toolchain({ version: "1.4.5" });
 ```
 
 在 `website/BUILD.ts` 中用变量连接同一个包的脚本。每个任务名都要对应 `package.json` 中的一个 script。
@@ -20,10 +20,10 @@ import { bun } from "anvix/bun";
 
 const docs = bun.project();
 const inputs = ["src/**/*", "public/**/*", "astro.config.ts", "tsconfig.json"];
-const check = docs.task("check", {inputs});
-const build = docs.task("build", {inputs, deps: [check], outputs: ["dist/**"]});
+const check = docs.task("check", { inputs });
+const build = docs.task("build", { inputs, deps: [check], outputs: ["dist/**"] });
 docs.service("dev");
-docs.service("preview", {deps: [build]});
+docs.service("preview", { deps: [build] });
 ```
 
 运行 `anvix build //website:build` 时，Anvix 只准备站点的依赖，再按顺序检查类型、生成站点。每次请求对选中的每个 Bun 包执行一次 `bun install --frozen-lockfile`，即使任务命中缓存也能补回已删除的依赖。锁文件缺失或与清单不一致会报错。更新依赖时请在包目录中生成并提交新的锁文件。脚本使用 `bun --bun run` 执行。
@@ -35,7 +35,7 @@ docs.service("preview", {deps: [build]});
 已有项目可以继续在仓库根目录的 `BUILD.ts` 声明一次任务。包管理器继续管理依赖安装和各包已有的 scripts。Anvix 读取 `pnpm-workspace.yaml` 的 packages 或根 `package.json` 的 workspaces，也支持单包项目。使用 `packages: ["apps/*", "packages/*", "!packages/legacy"]` 可显式选择目录。支持通过 `manager` 指定 npm、pnpm、Bun 或 Yarn。
 
 ```ts
-const ws = js_workspace({globalInputs: ["tsconfig.base.json"]});
+const ws = js_workspace({ globalInputs: ["tsconfig.base.json"] });
 const generated = ["dist/**", ".next/**", "!.next/cache/**"] as const;
 
 const build = ws.task("build", {
@@ -44,9 +44,9 @@ const build = ws.task("build", {
   env: ["PUBLIC_API_URL"],
 });
 
-const test = ws.task("test", {deps: [build]});
-const lint = ws.task("lint", {inputs: ["src/**/*.ts", "eslint.config.mjs"]});
-const dev = ws.service("dev", {deps: [build.upstream()]});
+const test = ws.task("test", { deps: [build] });
+const lint = ws.task("lint", { inputs: ["src/**/*.ts", "eslint.config.mjs"] });
+const dev = ws.service("dev", { deps: [build.upstream()] });
 ```
 
 ## 用任务对象建立依赖

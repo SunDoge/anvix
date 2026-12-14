@@ -11,8 +11,8 @@ export type ArchiveOptions = Checksum & {
   readonly executable: string;
   readonly format?: "zip" | "tar.gz" | "tar" | "binary";
 };
-export type ArchiveProvider = ArchiveOptions & {readonly kind: "archive"};
+export type ArchiveProvider = ArchiveOptions & { readonly kind: "archive" };
 
 export function archive<const T extends ArchiveOptions>(options: Exact<ArchiveOptions, T>) {
-  return namedProvider({...options, kind: "archive"});
+  return namedProvider({ ...options, kind: "archive" });
 }

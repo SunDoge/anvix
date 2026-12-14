@@ -4,13 +4,13 @@ import type { System } from "./system.ts";
 import type { Version, Exact, ToolchainOptions } from "./toolchain.ts";
 
 export type GoToolchainOptions =
-  | {readonly version: Version | `${number}.${number}`; readonly provider?: Mise}
+  | { readonly version: Version | `${number}.${number}`; readonly provider?: Mise }
   | ToolchainOptions<Version, System | ArchiveProvider>;
 
 export const go = {
   toolchain<const T extends GoToolchainOptions>(options: Exact<GoToolchainOptions, T>) {
-    const {version, provider = mise()} = options;
-    __emit({kind: "toolchain", name: "go", version, provider});
+    const { version, provider = mise() } = options;
+    __emit({ kind: "toolchain", name: "go", version, provider });
   },
   binary: go_binary,
   test: go_test,

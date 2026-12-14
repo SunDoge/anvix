@@ -20,10 +20,10 @@ anvix test
 `anvix init` 可生成调用 `uv_workspace();` 的 BUILD.ts。也可以用以下规则自定义目标。project 是相对于 BUILD.ts 的目录，package 用于指定成员。locked、groups、extras 传给 uv run 和 uv sync。wheel 构建使用 uv 的独立构建环境。
 
 ```ts
-uv_sync({name: "env", project: "python", locked: true});
-uv_run({name: "serve", project: "python", args: ["python", "main.py"]});
-uv_test({name: "unit", project: "python", groups: ["test"], args: ["pytest", "-q"]});
-const wheel = uv_wheel({name: "dist", project: "packages/lib"});
+uv_sync({ name: "env", project: "python", locked: true });
+uv_run({ name: "serve", project: "python", args: ["python", "main.py"] });
+uv_test({ name: "unit", project: "python", groups: ["test"], args: ["pytest", "-q"] });
+const wheel = uv_wheel({ name: "dist", project: "packages/lib" });
 ```
 
 uv_wheel 返回可供其他目标依赖的 Artifact。uv_run、uv_test 和 uv_sync 可通过 deps 接收 Rust、C++ 等目标的产物，在子进程中按 ANVIX_DEP_0、ANVIX_DEP_1 等环境变量读取。
