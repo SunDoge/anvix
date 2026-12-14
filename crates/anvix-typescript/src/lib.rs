@@ -8,7 +8,10 @@ pub use tsrs_core::version;
 use tsrs_core::{P, tspath::ComparePathsOptions};
 use tsrs_incremental::{self as incremental, emit::ProgramLike};
 use tsrs_tsoptions::ParseConfigHost;
-use tsrs_vfs::{FS, bundled, vfstest};
+use tsrs_vfs::{FS, vfstest};
+
+mod driver;
+mod libraries;
 
 const ROOT: &str = "/src";
 struct Host(Arc<dyn FS>);
@@ -66,7 +69,7 @@ pub fn compile(
             .map(|(name, body)| (format!("{ROOT}/{name}"), body)),
         true,
     );
-    let host = Host(Arc::new(bundled::wrap_fs(fs)));
+    let host = Host(Arc::new(libraries::WithLibraries(fs)));
     let format = diagnosticwriter::FormattingOptions {
         compare_paths_options: ComparePathsOptions {
             current_directory: ROOT.into(),
@@ -94,7 +97,7 @@ pub fn compile(
     report(errors)?;
     let config = config.context("invalid embedded TypeScript configuration")?;
     let compiler_host =
-        compiler::new_cached_fs_compiler_host(ROOT, host.0, &bundled::lib_path(), None, None, None);
+        compiler::new_cached_fs_compiler_host(ROOT, host.0, libraries::ROOT, None, None, None);
     let ctx = compiler::Context::background();
     let config = P::new(config);
     let old = incremental::read_build_info_program(
@@ -186,8 +189,8 @@ pub fn compile(
 // Explicit tool actions need tsc's CLI parsing and real project filesystem.
 // They run in a fresh Anvix process, keeping CLI globals out of the daemon.
 pub fn driver(args: Vec<String>) -> Result<()> {
-    use tsrs_execute::{execute, sys, tsc};
-    let sys = Box::leak(Box::new(sys::new_system()));
+    use tsrs_execute::{execute, tsc};
+    let sys = Box::leak(Box::new(driver::Driver::new()?));
     let result = execute::command_line(&compiler::Context::background(), sys, args);
     tsc::System::flush(sys);
     ensure!(

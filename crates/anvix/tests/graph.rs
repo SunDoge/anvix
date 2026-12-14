@@ -17,6 +17,43 @@ fn cli(dir: &Path, args: &[&str], success: bool) -> String {
 }
 
 #[test]
+fn offline_libraries_follow_the_requested_environment() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let check = |libs: &str, script: &str, success: bool| {
+        fs::write(d.join("input.ts"), script).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_anvix"))
+            .current_dir(d)
+            .env_remove("TSRS_LIB_PATH")
+            .env("PATH", "")
+            .args([
+                "tsrs",
+                "--",
+                "--ignoreConfig",
+                "--noEmit",
+                "--strict",
+                "--lib",
+                libs,
+                "input.ts",
+            ])
+            .output()
+            .unwrap();
+        let diagnostics = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.status.success(), success, "{diagnostics}");
+        diagnostics
+    };
+    let dom = "const title: string = document.title;";
+    assert!(check("ES2022", dom, false).contains("document"));
+    check("ES2022,DOM", dom, true);
+    check("ES2022,WebWorker", "self.postMessage([1,2].at(-1));", true);
+    assert!(check("ES2022", "const n: number = [1].at(0);", false).contains("TS2322"));
+}
+
+#[test]
 fn strict_types_before_execution() {
     let tmp = tempdir().unwrap();
     let dir = tmp.path();

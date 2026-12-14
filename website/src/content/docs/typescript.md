@@ -6,6 +6,8 @@ title: TypeScript 类型检查
 
 两套入口使用内置 [编译选项](https://github.com/SunDoge/anvix/blob/main/template.json) 和对应的 [规则 SDK](https://github.com/SunDoge/anvix/blob/main/sdk/core.ts) 或 [Cargo 声明](https://github.com/SunDoge/anvix/blob/main/sdk.d.ts)。项目 tsconfig 和同名声明文件不会覆盖检查策略。开启 strict、索引访问检查、精确可选属性和声明文件检查。显式 any 和类型断言仍遵循 TypeScript 语义。QuickJS 只能导入本次编译产生的模块。所有选中包及其依赖都通过分析后才调度动作。Anvix 在进程内调用 tsrs，虚拟文件系统只包含本包构建脚本、内置配置、SDK 和标准库。编译器直接把 ESM 交给 QuickJS，并按输入、编译选项、SDK 和 CLI 指纹将模块集合持久化到本地缓存。QuickJS 在每次分析时执行 ESM。
 
+构建脚本默认使用 ES2022 标准库。CLI 按文件压缩内置的 TypeScript 声明，首次读取时解压，后续检查可在同一进程中复用。检查构建脚本无需安装 npm 包或联网。独立运行 `anvix tsrs --` 时仍可通过 `--lib` 选择 DOM 或 WebWorker 等声明。
+
 ## 文件级增量类型检查
 
 每次编译成功后，Anvix 把 tsrs 的 `.tsbuildinfo` 和这次生成的 ESM 一起保存。整个包命中缓存时直接加载模块。修改某个脚本后，tsrs 会根据内容、导入关系和类型签名重新检查受影响的文件，复用其余文件的语义诊断和未变的输出。修改全局声明可能让整个包重查。工作区增删或移动文件时会重新分析并展开 glob。

@@ -170,8 +170,10 @@ name = "anvix-typescript"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "mzstd",
  "serde_json",
  "tsrs_compiler",
+ "tsrs_contentmapper",
  "tsrs_core",
  "tsrs_execute",
  "tsrs_incremental",

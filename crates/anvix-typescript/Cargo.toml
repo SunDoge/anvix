@@ -13,4 +13,10 @@ tsrs_core = "=7.1.0-rc.4"
 tsrs_tsoptions = "=7.1.0-rc.4"
 tsrs_incremental = "=7.1.0-rc.4"
 tsrs_execute = "=7.1.0-rc.4"
+tsrs_vfs = { version = "=7.1.0-rc.4", features = ["noembed"] }
+tsrs_contentmapper = "=7.1.0-rc.4"
+mzstd = "0.2.17"
+
+[build-dependencies]
 tsrs_vfs = "=7.1.0-rc.4"
+mzstd = "0.2.17"
