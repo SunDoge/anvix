@@ -1,6 +1,6 @@
 import { distribution } from "./rules/distribution.ts";
 
-// For Linux -> Darwin, expose just the framework imports needed by tsrs.
+// For Linux -> Darwin, expose just the framework imports needed by tsrs and TLS.
 // Native Apple builds use the platform SDK.
 const cliEnv: Record<string, string> = {};
 if (__host.os === "linux" && __target?.endsWith("-apple-darwin")) {

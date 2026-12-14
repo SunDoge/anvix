@@ -60,4 +60,4 @@ rustup target add x86_64-pc-windows-gnu aarch64-apple-darwin x86_64-apple-darwin
 
 macOS 与 Windows 支持处于实验阶段。两个平台默认前台执行，显式请求 Linux daemon 会报错。Windows 使用 Job Object 管理服务，重新计算文件内容哈希以验证缓存。Linux 保留 inotify、reflink 和常驻进程优化。
 
-Linux 构建 macOS CLI 时，根 `BUILD.ts` 通过目标专属的 Rust 链接参数引入 `crates/anvix-platform/darwin/` 下的文本链接声明，覆盖 tsrs 文件监听使用的 CoreFoundation 和 CoreServices 导入。它们仅描述符号，运行时由 macOS 提供实现。升级 tsrs 后需复核导入表。其他依赖 Apple 框架的项目仍可能需要完整 SDK。
+Linux 构建 macOS CLI 时，根 `BUILD.ts` 通过目标专属的 Rust 链接参数引入 `crates/anvix-platform/darwin/` 下的文本链接声明，覆盖 tsrs 文件监听和 TLS 证书验证使用的 CoreFoundation、CoreServices 和 Security 导入。它们仅描述符号，运行时由 macOS 提供实现。升级 tsrs 或 TLS 依赖后需复核导入表。其他依赖 Apple 框架的项目仍可能需要完整 SDK。

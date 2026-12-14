@@ -51,7 +51,11 @@ pub async fn dispatch<T: Send + 'static>(
 ) -> Result<T> {
     let (send, recv) = tokio::sync::oneshot::channel();
     let queued = trace::span("scheduler", "ready queue");
+    // A synchronous action can poll async storage on this worker while
+    // the main runtime continues driving sockets and timers.
+    let runtime = tokio::runtime::Handle::current();
     rayon::spawn_fifo(move || {
+        let _context = runtime.enter();
         drop(queued);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task))
             .map_err(|err| {

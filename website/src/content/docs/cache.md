@@ -18,17 +18,39 @@ export ANVIX_CACHE_URL="file://$HOME/.cache/anvix/my-project"
 ANVIX_CACHE_WRITE=1 anvix build //website:build
 ```
 
-| 后端 | ANVIX_CACHE_URL 示例 | 所需工具 |
+| 后端 | ANVIX_CACHE_URL 示例 | 说明 |
 | --- | --- | --- |
-| 共享目录 | `file:///var/cache/anvix/my-project` | 无 |
-| HTTP 对象存储 | `https://cache.example.org/my-project` | curl，服务端支持 GET 和 PUT |
-| S3 或 Cloudflare R2 | `rclone://team/build-cache/my-project` | rclone，预先配置名为 `team` 的 remote，使用 `build-cache` 桶 |
+| 共享目录 | `file:///var/cache/anvix/my-project` | 直接读取本地文件，原子写入 |
+| HTTP 对象存储 | `https://cache.example.org/my-project` | OpenDAL 读取，写入需要服务端支持 PUT |
+| S3 或 Cloudflare R2 | `s3://build-cache/my-project` | OpenDAL 原生访问，需预先创建存储桶 |
 
 默认只共享启用缓存的 JS 工作区任务。设置 `ANVIX_CACHE_GENRULES=1` 还会共享 genrule 的完整动作目录，包括未通过 `publish` 暴露的副产物。只对输入完整、产物不含敏感数据或工作区绝对路径的可移植规则开启。Cargo 编译、C++ 编译和任意测试进程不会自动上传。不同工程、工具环境和信任范围应使用独立前缀，工具环境变化时更新 `ANVIX_CACHE_SALT`。
 
 本地未命中时，Anvix 从 `ac/<key>` 读取清单，复用已有 CAS 文件，按需下载 `cas/<blake3>`，验证路径、权限和摘要后才使用。下载失败或内容损坏时回退到本地执行。设置 `ANVIX_CACHE_WRITE=1` 后，新执行的动作会先上传文件，再发布清单。上传失败只发出警告。用 `anvix trace` 查看共享命中数量。
 
-只从可信写入者控制的存储读取，摘要校验不能验证发布者身份。不要向不受信任的 PR 提供写入凭据。rclone 的认证信息由外部配置管理。
+只从可信写入者控制的存储读取，摘要校验不能验证发布者身份。不要向不受信任的 PR 提供写入凭据。
+
+### S3 和 Cloudflare R2
+
+在环境中提供 `AWS_ACCESS_KEY_ID` 和 `AWS_SECRET_ACCESS_KEY`。使用临时凭据时一并设置 `AWS_SESSION_TOKEN`。不要把密钥写入缓存 URL 或构建脚本。
+
+```sh
+# AWS S3，替换为自己的存储桶、项目名和区域
+export ANVIX_CACHE_URL=s3://build-cache/my-project
+export AWS_REGION=us-east-1
+ANVIX_CACHE_WRITE=1 anvix build //website:build
+```
+
+对 Cloudflare R2，使用该桶的 S3 API 端点，并把区域设为 `auto`。下面假定 `CLOUDFLARE_ACCOUNT_ID` 已设置。
+
+```sh
+export ANVIX_CACHE_URL=s3://build-cache/my-project
+export AWS_ENDPOINT_URL_S3="https://${CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com"
+export AWS_REGION=auto
+anvix build //website:build
+```
+
+从旧配置迁移时，把 `rclone://team/build-cache/my-project` 改为 `s3://build-cache/my-project`，为对应的存储服务设置端点、区域和凭据。Anvix 不再读取 rclone 配置。桶、前缀和动作键保持一致时，已有对象仍可复用。HTTP 和 S3 传输均在 CLI 进程内完成，不需要安装 curl 或 rclone。HTTPS 连接使用 rustls 和 AWS-LC，由系统信任库验证服务器证书。
 
 ## 为 Cargo 提供原生 SDK
 
