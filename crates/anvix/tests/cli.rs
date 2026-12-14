@@ -101,3 +101,147 @@ fn forwarded_flags_belong_to_the_program() {
     assert_eq!(invoke(d, &["daemon", "status"], true).trim(), "stopped");
     assert_eq!(log, "<--help>\n<--debug>\n<-->\n<two words>\n<>\n");
 }
+
+#[test]
+fn diagnostics_are_filtered_and_do_not_pollute_stdout_or_require_traces() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("BUILD.ts"),
+        r#"genrule({name:"hello",tool:"touch",args:["{out}"],out:"hello"});"#,
+    )
+    .unwrap();
+    let build = |filter: &str| {
+        let result = Command::new(env!("CARGO_BIN_EXE_anvix"))
+            .current_dir(dir)
+            .args(["build", "--no-daemon", ":hello"])
+            .env("RUST_LOG", filter)
+            .env("ANVIX_TRACE", "0")
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        let stdout = String::from_utf8(result.stdout).unwrap();
+        assert_eq!(stdout.lines().count(), 1);
+        assert!(stdout.starts_with("//:hello "));
+        String::from_utf8(result.stderr).unwrap()
+    };
+    let log = build("anvix::cache=trace");
+    assert!(
+        log.contains("checking action cache") && !log.contains("starting build workers"),
+        "{log}"
+    );
+    let log = build("anvix::scheduler=debug");
+    assert!(
+        !log.contains("checking action cache") && log.contains("starting build workers"),
+        "{log}"
+    );
+    for filter in ["off", "anvix=trace"] {
+        let log = build(filter);
+        assert_eq!(
+            log.lines().filter(|line| *line == " HIT  //:hello").count(),
+            1,
+            "{log}"
+        );
+        assert!(
+            !log.contains('\x1b') && !log.contains("anvix::progress"),
+            "{log}"
+        );
+    }
+    assert!(!dir.join(".anvix/traces").exists());
+}
+
+#[test]
+fn structured_output_and_cache_explanations() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(d.join("input"), "one").unwrap();
+    fs::write(d.join("BUILD.ts"), r#"
+        genrule({name:"copy",srcs:["input"],tool:"sh",args:["-c","echo tool-output; cp {src:0} {out}"],out:"result"});
+        command_test({name:"check",tool:"true",args:[]});
+        genrule({name:"bad",tool:"sh",args:["-c","echo failed-tool; exit 7"],out:"missing"});
+    "#).unwrap();
+    let exec = |args: &[&str], success: bool| {
+        let r = Command::new(env!("CARGO_BIN_EXE_anvix"))
+            .args(args)
+            .current_dir(d)
+            .env("ANVIX_TRACE", "1")
+            .env_remove("RUST_LOG")
+            .output()
+            .unwrap();
+        assert_eq!(r.status.success(), success, "{r:?}");
+        (
+            String::from_utf8(r.stdout).unwrap(),
+            String::from_utf8(r.stderr).unwrap(),
+        )
+    };
+    let events = |out: &str| {
+        out.lines()
+            .map(|s| serde_json::from_str::<serde_json::Value>(s).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let (out, _) = exec(&["query", "--kind", "test", "--json"], true);
+    let rows: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["kind"], "command_test");
+    assert_eq!(rows[0]["actions"]["test"], true);
+    assert_eq!(
+        exec(&["query", "--kind", "genrule"], true).0,
+        "//:bad\n//:copy\n"
+    );
+    let (out, err) = exec(&["build", "--json", ":copy"], true);
+    assert!(err.contains("tool-output"), "{err}");
+    let lines = events(&out);
+    assert!(
+        lines.iter().any(|row| row["type"] == "action"
+            && row["name"] == "//:copy"
+            && row["status"] == "RUN")
+    );
+    let summary = lines.last().unwrap();
+    assert_eq!(summary["type"], "summary");
+    assert_eq!(summary["success"], true);
+    assert_eq!(summary["targets"], 1);
+    assert_eq!(summary["cache"]["run"], 1);
+    let path = lines.iter().find(|l| l["type"] == "artifact").unwrap()["path"]
+        .as_str()
+        .unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), "one");
+    let (out, err) = exec(&["build", "--color", "always", ":copy"], true);
+    assert!(!out.contains('\x1b') && err.contains("\x1b[1;32mHIT"));
+    assert!(
+        exec(&["explain", ":copy"], true)
+            .0
+            .contains("verified local cache hit")
+    );
+    fs::remove_file(path).unwrap();
+    let (out, err) = exec(&["build", "--color", "never", "-v", ":copy"], true);
+    assert!(out.contains("//:copy ") && err.contains("RESTORE") && !err.contains('\x1b'));
+    assert!(
+        exec(&["explain", "--json", ":copy"], true)
+            .0
+            .contains("restored from")
+    );
+    fs::write(d.join("input"), "second").unwrap();
+    assert_eq!(
+        exec(&["build", "-q", ":copy"], true),
+        (String::new(), String::new())
+    );
+    assert!(
+        exec(&["explain", ":copy"], true)
+            .0
+            .contains("cache key changed")
+    );
+    let (out, err) = exec(&["build", "--no-daemon", "--json", ":bad"], false);
+    assert!(err.contains("failed-tool"));
+    let lines = events(&out);
+    assert!(lines.iter().any(|row| row["type"] == "error"));
+    assert_eq!(lines.last().unwrap()["success"], false);
+    assert!(
+        exec(&["build", "-q", ":bad"], false)
+            .1
+            .contains("failed-tool")
+    );
+    exec(&["build", "-v", "-q"], false);
+    exec(&["build", "--color", "bad"], false);
+    #[cfg(target_os = "linux")]
+    exec(&["daemon", "stop"], true);
+}

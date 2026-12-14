@@ -32,6 +32,7 @@ pub fn jobs() -> usize {
 
 pub fn runtime() -> Result<tokio::runtime::Runtime> {
     let count = jobs();
+    tracing::debug!(jobs = count, "starting build workers");
     let server = jobserver::Client::new(count)?;
     rayon::ThreadPoolBuilder::new()
         .num_threads(count)

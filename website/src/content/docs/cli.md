@@ -18,6 +18,59 @@ title: 命令行与自动补全
 | `anvix watch :app` | 监听源码变化并重建 |
 | `anvix trace show` | 查看最近一次构建耗时 |
 
+## 查找目标
+
+```sh
+anvix query --kind build           # 可构建的目标
+anvix query --kind run             # 可运行的目标
+anvix query --kind test            # 包含手动测试
+anvix query --kind cargo_binary    # 按具体规则类型筛选
+anvix query --json //...           # 以 JSON 数组列出整个工作区
+```
+
+默认每行一个标签。`--json` 返回每个目标的 `label`、规则类型 `kind`、直接依赖 `deps` 和能力标记 `actions`。一个目标可以同时支持 build 和 run。查询和命令行补全采用相同的能力判断。
+
+## 构建输出
+
+`anvix build` 将产物路径写入标准输出，进度和汇总写入标准错误。交互终端先显示前五次缓存决策，之后每 250 次更新一次进度。重定向标准错误时保留逐条记录。汇总分别统计入口目标和缓存动作，后者还包含构建脚本编译和产物快照。复用率计入本地命中、恢复和远程命中。
+
+```sh
+anvix build :app                 # 终端简洁输出
+anvix build -v :app              # 展开每次缓存决策和 Cargo 参数
+anvix build -q :app              # 隐藏进度和成功产物路径，失败仍显示诊断
+anvix build --color never :app   # 不使用彩色标签
+anvix build :app 2> build.log    # 保存进度和诊断
+```
+
+`--color` 支持 `auto`、`always` 和 `never`。默认的 `auto` 在标准错误连接终端时着色，设置 `NO_COLOR=1` 或 `TERM=dumb` 可以关闭。显式颜色选项也会传给 Anvix 调用的 Cargo 构建命令。其他工具自行控制颜色。诊断日志由 `RUST_LOG` 控制，性能报告由 `ANVIX_TRACE` 控制，关闭两者仍会显示构建进度。
+
+## 在 CI 和 Agent 中使用
+
+```sh
+anvix build --json :app > build.ndjson
+jq -r 'select(.type == "artifact") | .path' build.ndjson
+anvix build -q --json :app       # 仅保留产物、错误和汇总事件
+```
+
+`build --json` 每行输出一个独立 JSON 对象，工具输出转到标准错误。使用 `type` 字段分派事件，按进程退出码判断命令是否成功。
+
+| type | 内容 |
+| --- | --- |
+| `action` | 缓存动作的 `name` 和 `status`，包括 HIT、RUN、RESTORE、REMOTE |
+| `progress` | 其他进度的 `status` 和 `message` |
+| `artifact` | 目标 `label` 和产物 `path` |
+| `error` | 构建失败的 `message` |
+| `summary` | `success`、`duration_ms`、返回产物的目标数 `targets`、动作计数 `cache` 和 `reuse_percent`。无缓存动作时复用率为 null |
+
+## 解释缓存决策
+
+```sh
+anvix explain :app
+anvix explain --json //lib:core
+```
+
+从当前工作区的本地追踪记录中找到最近一次涉及该目标的构建，必要时对比上一次的动作键及输入指纹。该操作不会重新构建，也不会预测尚未构建的改动。Cargo 的编译结果和 Anvix 的产物快照会分别列出。输入指纹同时包含文件、工具及缓存盐值，无法仅凭指纹确定具体文件。旧记录缺少动作键时，解释会注明缺少比较依据。若关闭了追踪，可先运行 `ANVIX_TRACE=1 anvix build :app`。
+
 ## 按 Git 变更筛选目标
 
 ```sh

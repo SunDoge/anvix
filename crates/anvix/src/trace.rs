@@ -10,9 +10,23 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use tracing::{
+    Subscriber,
+    field::{Field, Visit},
+    span::{Attributes, Id, Record},
+};
+use tracing_subscriber::{
+    Layer,
+    filter::{FilterExt, filter_fn},
+    layer::Context,
+    prelude::*,
+    registry::LookupSpan,
+};
+
 const DIR: &str = ".anvix/traces";
 const KEEP: usize = 100;
 const MAX_EVENTS: usize = 100_000;
+const TARGET: &str = "anvix::build";
 static RECORD: Mutex<Option<(Instant, Report)>> = Mutex::new(None);
 static NEXT_THREAD: AtomicU64 = AtomicU64::new(1);
 thread_local! { static THREAD: u64 = NEXT_THREAD.fetch_add(1,Relaxed); }
@@ -66,34 +80,104 @@ struct Args {
     outcome: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<Box<str>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<Box<str>>,
 }
 
-pub struct Span<'a> {
-    start: Instant,
-    cat: &'static str,
-    name: &'a str,
-    pub outcome: &'static str,
-    pub bytes: Option<u64>,
+fn enabled() -> bool {
+    env::var_os("ANVIX_TRACE").is_none_or(|s| s != "0")
 }
 
-pub fn span<'a>(cat: &'static str, name: &'a str) -> Span<'a> {
-    Span {
-        start: Instant::now(),
-        cat,
-        name,
-        outcome: "",
-        bytes: None,
+pub fn init() {
+    let logs = tracing_subscriber::EnvFilter::try_from_default_env()
+        .ok()
+        .map(|filter| {
+            tracing_subscriber::fmt::layer()
+                .without_time()
+                .with_writer(io::stderr)
+                .with_filter(
+                    filter_fn(|m| !matches!(m.target(), TARGET | progress::TARGET)).and(filter),
+                )
+        });
+    let builds = enabled()
+        .then(|| BuildTrace.with_filter(filter_fn(|m| m.target() == TARGET && m.is_span())));
+    let progress = progress::Progress.with_filter(filter_fn(|m| m.target() == progress::TARGET));
+    tracing_subscriber::registry()
+        .with(builds)
+        .with(logs)
+        .with(progress)
+        .init();
+}
+
+// Measure the span lifetime. Queue spans may close on a different thread,
+// and no entered guard should be held across an await.
+pub fn span(cat: &'static str, name: &str) -> tracing::Span {
+    tracing::trace_span!(target: TARGET, parent: None, "build", cat, name,
+        outcome = tracing::field::Empty, bytes = tracing::field::Empty, key = tracing::field::Empty, reason = tracing::field::Empty)
+}
+
+struct BuildTrace;
+struct Slice {
+    begin: Instant,
+    cat: String,
+    name: String,
+    args: Args,
+}
+
+impl Visit for Slice {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        match field.name() {
+            "cat" => value.clone_into(&mut self.cat),
+            "name" => value.clone_into(&mut self.name),
+            "key" => self.args.key = Some(value.into()),
+            "reason" => self.args.reason = Some(value.into()),
+            "outcome" => value.clone_into(&mut self.args.outcome),
+            _ => {}
+        }
     }
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        if field.name() == "bytes" {
+            self.args.bytes = Some(value);
+        }
+    }
+    fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
 }
 
-impl Drop for Span<'_> {
-    fn drop(&mut self) {
-        let dur = self.start.elapsed().as_micros() as u64;
+impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for BuildTrace {
+    fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, S>) {
+        if let Some(span) = ctx.span(id) {
+            let mut slice = Slice {
+                begin: Instant::now(),
+                cat: String::new(),
+                name: String::new(),
+                args: Args::default(),
+            };
+            attrs.record(&mut slice);
+            span.extensions_mut().insert(slice);
+        }
+    }
+
+    fn on_record(&self, id: &Id, values: &Record<'_>, ctx: Context<'_, S>) {
+        if let Some(span) = ctx.span(id)
+            && let Some(slice) = span.extensions_mut().get_mut::<Slice>()
+        {
+            values.record(slice);
+        }
+    }
+
+    fn on_close(&self, id: Id, ctx: Context<'_, S>) {
+        let Some(span) = ctx.span(&id) else { return };
+        let Some(slice) = span.extensions_mut().remove::<Slice>() else {
+            return;
+        };
+        let dur = slice.begin.elapsed().as_micros() as u64;
         let mut guard = RECORD.lock().unwrap();
         let Some((start, report)) = guard.as_mut() else {
             return;
         };
-        let Some(offset) = self.start.checked_duration_since(*start) else {
+        let Some(offset) = slice.begin.checked_duration_since(*start) else {
             return;
         };
         if report.events.len() >= MAX_EVENTS {
@@ -106,12 +190,9 @@ impl Drop for Span<'_> {
             tid: THREAD.with(|tid| *tid),
             ts: offset.as_micros() as u64,
             dur,
-            cat: self.cat.into(),
-            name: self.name.into(),
-            args: Args {
-                outcome: self.outcome.into(),
-                bytes: self.bytes,
-            },
+            cat: slice.cat,
+            name: slice.name,
+            args: slice.args,
         });
     }
 }
@@ -131,7 +212,7 @@ impl Session {
         native: bool,
         daemon: bool,
     ) -> Self {
-        let enabled = env::var_os("ANVIX_TRACE").is_none_or(|s| s != "0");
+        let enabled = enabled();
         if enabled {
             let summary = Summary {
                 started_us: now_us(),
@@ -401,6 +482,131 @@ fn diff(before: Report, after: Report, out: &mut impl Write) -> io::Result<()> {
     Ok(())
 }
 
+/// Inspect completed builds only. A query or check must not hide the last decision.
+pub fn explain(target: &str, json: bool) -> Result<()> {
+    let label = if graph::valid(target) {
+        format!("//:{target}")
+    } else {
+        graph::label("", target)?
+    };
+    let mut latest = None;
+    let mut previous = None;
+    for id in history()? {
+        let Ok(report) =
+            fs::read(path(&id)).and_then(|bytes| Ok(serde_json::from_slice::<Report>(&bytes)?))
+        else {
+            continue;
+        };
+        if !matches!(
+            report.anvix.command.as_str(),
+            "build" | "run" | "watch" | "test"
+        ) {
+            continue;
+        }
+        if !report.events.iter().any(|e| {
+            e.name == label && matches!(e.cat.as_str(), "target" | "cache" | "cargo-target")
+        }) {
+            continue;
+        }
+        if latest.is_none() {
+            latest = Some(report);
+        } else {
+            previous = Some(report);
+            break;
+        }
+    }
+    let report = latest.context(format!(
+        "no recorded build for {label}; build it with ANVIX_TRACE=1"
+    ))?;
+    let prior = |cat: &str, name: &str| {
+        previous
+            .as_ref()?
+            .events
+            .iter()
+            .find(|e| e.cat == cat && e.name == name)
+    };
+    let fingerprint = report
+        .events
+        .iter()
+        .find(|e| e.cat == "target" && e.name == label)
+        .and_then(|e| e.args.key.as_deref());
+    #[derive(Serialize)]
+    struct Decision<'a> {
+        action: &'a str,
+        category: &'a str,
+        outcome: &'a str,
+        reason: &'a str,
+    }
+    let mut decisions = Vec::new();
+    for e in &report.events {
+        if !matches!(e.cat.as_str(), "cache" | "cargo-target")
+            || !(e.name == label
+                || e.name
+                    .strip_prefix(&label)
+                    .is_some_and(|s| s.starts_with(' ')))
+        {
+            continue;
+        }
+        let reason = match e.args.outcome.as_str() {
+            "hit" => "verified local cache hit",
+            "restore" => "missing output restored from the local content store",
+            "remote" => "fetched from the shared cache",
+            "failed" => "action failed before a result was stored",
+            "fresh" => "Cargo reused the compiled artifact",
+            "built" => "Cargo built the artifact",
+            "dep-info" => "unchanged Cargo dependencies verified by the daemon",
+            "run" if e.args.reason.is_some() => e.args.reason.as_deref().unwrap(),
+            "run" => {
+                let old = prior(&e.cat, &e.name).and_then(|v| v.args.key.as_deref());
+                match (old, e.args.key.as_deref()) {
+                    (Some(a), Some(b)) if a == b => "same cache key, local manifest missing",
+                    (Some(_), Some(_)) => {
+                        let before = prior("target", &label).and_then(|t| t.args.key.as_deref());
+                        if before.is_some() && fingerprint.is_some() && before != fingerprint {
+                            "cache key changed: input files, tool or cache salt changed"
+                        } else {
+                            "cache key changed: check rule, dependencies, inputs or build configuration"
+                        }
+                    }
+                    _ => "no reusable local entry; no previous key available for comparison",
+                }
+            }
+            _ => "no detailed reason recorded",
+        };
+        decisions.push(Decision {
+            action: &e.name,
+            category: &e.cat,
+            outcome: &e.args.outcome,
+            reason,
+        });
+    }
+    if decisions.is_empty() {
+        decisions.push(Decision {
+            action: &label,
+            category: "target",
+            outcome: "unknown",
+            reason: "target evaluated without a recorded cache decision",
+        });
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"label":label,"trace":report.anvix.id,"success":report.anvix.success,"dropped":report.anvix.dropped,"decisions":decisions})
+        );
+    } else {
+        println!("{label}  build {}", report.anvix.id);
+        for d in decisions {
+            println!("  {}  {}  {}", d.outcome, d.action, d.reason);
+        }
+        if report.anvix.dropped > 0 {
+            println!(
+                "  incomplete trace: {} events omitted",
+                report.anvix.dropped
+            );
+        }
+    }
+    Ok(())
+}
 pub fn cli(args: Option<cli::Trace>) -> Result<()> {
     match render(args, &mut io::stdout().lock()) {
         Err(e)

@@ -233,7 +233,7 @@ impl Unit {
             && hit.inputs.valid()
             && let Some(path) = cache::reuse(&label, &hit.id, "unit.o")
         {
-            trace::span("cc", "depfile").outcome = "hit";
+            trace::span("cc", "depfile").record("outcome", "hit");
             return Ok(path);
         }
         let preprocess = trace::span("cc", "preprocess");

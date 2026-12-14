@@ -89,6 +89,29 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub fn tag(&self) -> &'static str {
+        match self {
+            Self::Genrule { .. } => "genrule",
+            Self::CommandTest { .. } => "command_test",
+            Self::ToolBuild { .. } => "tool_build",
+            Self::CommandRun { .. } => "command_run",
+            Self::JsWorkspace { .. } => "js_workspace",
+            Self::JsTask { .. } => "js_task",
+            Self::UvWorkspace { .. } => "uv_workspace",
+            Self::UvRun { .. } => "uv_run",
+            Self::UvTest { .. } => "uv_test",
+            Self::UvWheel { .. } => "uv_wheel",
+            Self::UvSync { .. } => "uv_sync",
+            Self::CargoBinary { .. } => "cargo_binary",
+            Self::CargoLibrary { .. } => "cargo_library",
+            Self::CargoTest { .. } => "cargo_test",
+            Self::CargoWorkspace { .. } => "cargo_workspace",
+            Self::CcBinary { .. } => "cc_binary",
+            Self::CcTest { .. } => "cc_test",
+            Self::CcLibrary { .. } => "cc_library",
+            Self::CcShared { .. } => "cc_shared",
+        }
+    }
     pub fn cargo(&self) -> Option<&cargo::Options> {
         match self {
             Self::CargoBinary(o)

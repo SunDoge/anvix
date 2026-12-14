@@ -1063,6 +1063,7 @@ fn build_traces_capture_cache_failures_and_daemon_requests() {
         let result = Command::new(env!("CARGO_BIN_EXE_anvix"))
             .current_dir(d)
             .env("ANVIX_TRACE", "1")
+            .env("RUST_LOG", "off")
             .env("PRIVATE_ENV", "sensitive-env")
             .args(args)
             .output()
@@ -1090,6 +1091,7 @@ fn build_traces_capture_cache_failures_and_daemon_requests() {
     let log = invoke(&["build", ":hello"], true);
     let path = output_path(&log, "//:hello");
     let first = read();
+    assert_eq!(first["anvix"]["dropped"], 0);
     assert_eq!(first["anvix"]["targets"][0], "//:hello");
     assert_eq!(first["anvix"]["success"], true);
     let id = first["anvix"]["id"].as_str().unwrap();
@@ -1105,6 +1107,16 @@ fn build_traces_capture_cache_failures_and_daemon_requests() {
         })
     };
     assert!(cached(&first, "run"));
+    assert!(
+        events
+            .iter()
+            .any(|e| e["cat"] == "scheduler" && e["name"] == "ready queue")
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| e["cat"] == "hash" && e["args"]["bytes"].is_u64())
+    );
     invoke(&["build", ":hello"], true);
     assert!(cached(&read(), "hit"));
     fs::remove_file(path).unwrap();

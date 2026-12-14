@@ -60,14 +60,14 @@ pub(super) fn shared(
         id,
         name,
         |dir| {
-            let mut event = trace::span("remote", label);
+            let event = trace::span("remote", label);
             let tmp = tempfile::tempdir_in(".anvix")?;
             if let Ok(entries) = remote.fetch(id, tmp.path(), &outputs) {
                 fs::rename(tmp.path(), dir)?;
-                event.outcome = "hit";
+                event.record("outcome", "hit");
                 return Ok(Some(entries));
             }
-            event.outcome = "miss";
+            event.record("outcome", "miss");
             Ok(None)
         },
         |dir| {
@@ -76,7 +76,7 @@ pub(super) fn shared(
         },
     )?;
     if fresh && remote.writable {
-        let mut event = trace::span("remote", label);
+        let event = trace::span("remote", label);
         let base = Path::new(".anvix/cache/blake3-v1").join(id);
         let outcome = match remote.upload(id, &result.1, &base, &outputs) {
             Ok(()) => "uploaded",
@@ -85,7 +85,7 @@ pub(super) fn shared(
                 "failed"
             }
         };
-        event.outcome = outcome;
+        event.record("outcome", outcome);
     }
     Ok(result)
 }

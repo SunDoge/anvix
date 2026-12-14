@@ -35,3 +35,12 @@ bun benchmarks/build.ts target/release/anvix /path/to/baseline/anvix
 基准用临时工程生成 100、1,000 和 10,000 个目标，测量空缓存首次构建、首次热构建、连续五次无改动构建的中位数、单个叶子变化、删除一个产物后的恢复，以及公共输入改变后的全图重建。工作负载是共享上游的文件复制任务，主要反映调度和缓存成本。
 
 CI 在 PR 中用同一台 runner 编译基准分支和待合并版本，结果写入 Actions 运行摘要。Wall 包含 CLI 启动与通信，Engine 是 trace 记录的服务端耗时。Peak 是 daemon 截至当前场景的峰值常驻内存，Queue 是全体任务累计的调度等待时间，可能超过实际耗时。运行次数、恢复次数、抽查的产物内容或 trace 完整性不符合预期会导致检查失败。耗时变化只报告，避免共享 runner 上的偶发波动阻止合并。
+
+## 诊断日志
+
+构建计时和诊断日志都使用 Rust 的 `tracing`。性能报告只收集 Anvix 的构建 span，`RUST_LOG=off` 也会保留报告。用 `RUST_LOG` 按模块打开诊断日志。日志写入标准错误，标准输出仍可供脚本读取。日志与构建追踪独立，关闭追踪后也可以排查缓存问题。
+
+```sh
+ANVIX_TRACE=0 RUST_LOG=anvix::cache=trace anvix build
+RUST_LOG=anvix::scheduler=debug,anvix::daemon=debug anvix build
+```

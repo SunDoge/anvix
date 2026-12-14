@@ -1,6 +1,7 @@
 //! Action manifests are committed last. CAS blobs never share a writable inode
 //! with action outputs, even when two different actions generate identical bytes.
 use super::*;
+use progress::Action;
 use std::{io::Write, sync::Mutex};
 use tempfile::NamedTempFile;
 mod remote;
@@ -54,14 +55,15 @@ fn blob(entry: &Entry) -> Result<PathBuf> {
 }
 
 fn copy_atomic(src: &Path, dest: &Path, mode: u32) -> Result<()> {
-    let mut copy = trace::span("io", "copy");
+    let copy = trace::span("io", "copy");
     let parent = dest.parent().unwrap();
     fs::create_dir_all(parent)?;
     let temp = NamedTempFile::new_in(parent)?;
     let input = fs::File::open(src)?;
     let meta = input.metadata()?;
-    copy.bytes = Some(meta.len());
-    copy.outcome = platform::copy_data(&input, temp.as_file(), fingerprint::recent(&meta))?;
+    copy.record("bytes", meta.len());
+    let outcome = platform::copy_data(&input, temp.as_file(), fingerprint::recent(&meta))?;
+    copy.record("outcome", outcome);
     platform::set_mode(temp.as_file(), mode)?;
     temp.persist(dest)?;
     Ok(())
@@ -140,12 +142,24 @@ pub fn remember(series: &str, revision: &str) -> Result<()> {
 // the object exactly as for an ordinary action before skipping preprocessing.
 pub fn reuse(label: &str, id: &str, name: &str) -> Option<PathBuf> {
     let dir = Path::new(".anvix/cache/blake3-v1").join(id);
-    let mut event = trace::span("cache", label);
-    event.outcome = "miss";
+    let event = trace::span("cache", label);
+    event.record("outcome", "miss");
     let (restored, _) = lookup(&dir, &dir.with_extension("json"), id, name).ok()?;
-    event.outcome = if restored { "restore" } else { "hit" };
-    eprintln!(" {}  {label}", if restored { "RESTORE" } else { "HIT" });
+    event.record("outcome", if restored { "restore" } else { "hit" });
+    log_reuse(label, restored);
     dir.join(name).canonicalize().ok()
+}
+
+fn log_reuse(label: &str, restored: bool) {
+    tracing::debug!(target_label = label, restored, "reusing cached action");
+    progress::action(
+        if restored {
+            Action::Restore
+        } else {
+            Action::Hit
+        },
+        label,
+    );
 }
 
 fn cached(
@@ -165,18 +179,29 @@ fn cached_with_fetch(
     build: impl FnOnce(&Path) -> Result<Manifest>,
 ) -> Result<(PathBuf, Manifest)> {
     let dir = Path::new(".anvix/cache/blake3-v1").join(id);
-    let mut cache = trace::span("cache", label);
-    cache.outcome = "failed";
+    let cache = trace::span("cache", label);
+    cache.record("key", id);
+    cache.record("outcome", "failed");
+    tracing::trace!(target_label = label, key = id, "checking action cache");
     let stamp = dir.with_extension("json");
     let output = dir.join(name);
     if stamp.is_file() {
         match lookup(&dir, &stamp, id, name) {
             Ok((restored, entries)) => {
-                cache.outcome = if restored { "restore" } else { "hit" };
-                eprintln!(" {}  {label}", if restored { "RESTORE" } else { "HIT" });
+                cache.record("outcome", if restored { "restore" } else { "hit" });
+                log_reuse(label, restored);
                 return Ok((output.canonicalize()?, entries));
             }
-            Err(err) => eprintln!(" MISS  {label}: {err}"),
+            Err(err) => {
+                let reason = match err.to_string().as_str() {
+                    "modified outputs" => "cached outputs were modified",
+                    "invalid CAS blob" => "cached content failed checksum verification",
+                    "invalid manifest" => "invalid local cache manifest",
+                    _ => "local cache verification or restoration failed",
+                };
+                cache.record("reason", reason);
+                progress!("MISS", "{label}: {err}");
+            }
         }
         fs::remove_file(&stamp)?;
     }
@@ -185,15 +210,16 @@ fn cached_with_fetch(
     }
     fs::create_dir_all(&dir)?;
     let (entries, outcome) = if let Some(entries) = fetch(&dir)? {
-        eprintln!(" REMOTE  {label}");
+        progress::action(Action::Remote, label);
         (entries, "remote")
     } else {
-        eprintln!(" RUN  {label}");
+        progress::action(Action::Run, label);
         (build(&dir)?, "run")
     };
     ensure!(output.is_file(), "missing output {}", output.display());
     store(&dir, &stamp, id, &entries)?;
-    cache.outcome = outcome;
+    tracing::debug!(target_label = label, outcome, "action completed");
+    cache.record("outcome", outcome);
     Ok((output.canonicalize()?, entries))
 }
 
@@ -216,7 +242,8 @@ static GENERATED: Mutex<BTreeMap<String, Vec<String>>> = Mutex::new(BTreeMap::ne
 
 // A verified product is a DICE hit only if the recipe was not evaluated
 // again (a changed dependency may still invalidate a verified output).
-static VERIFIED: Mutex<BTreeMap<String, Vec<bool>>> = Mutex::new(BTreeMap::new());
+type Verified = Vec<(String, bool)>;
+static VERIFIED: Mutex<BTreeMap<String, Verified>> = Mutex::new(BTreeMap::new());
 
 pub fn begin_verification() {
     VERIFIED.lock().unwrap().clear();
@@ -225,14 +252,16 @@ pub fn begin_verification() {
 #[cfg(target_os = "linux")]
 pub fn report_reuse() {
     for (name, restored) in std::mem::take(&mut *VERIFIED.lock().unwrap()) {
-        for (i, restored) in restored.into_iter().enumerate() {
+        for (i, (id, restored)) in restored.into_iter().enumerate() {
             let label = if i == 0 {
                 name.clone()
             } else {
                 format!("{name} publish")
             };
-            trace::span("cache", &label).outcome = if restored { "restore" } else { "hit" };
-            eprintln!(" {}  {label}", if restored { "RESTORE" } else { "HIT" });
+            trace::span("cache", &label)
+                .record("key", id.as_str())
+                .record("outcome", if restored { "restore" } else { "hit" });
+            log_reuse(&label, restored);
         }
     }
 }
@@ -244,17 +273,20 @@ pub fn dirty(label: &str, out: &str) -> bool {
     let mut restored = Vec::new();
     for id in ids {
         let dir = Path::new(".anvix/cache/blake3-v1").join(&id);
-        let mut check = trace::span("verify", label);
+        let check = trace::span("verify", label);
         let result = lookup(&dir, &dir.with_extension("json"), &id, out);
-        check.outcome = match &result {
-            Ok((true, _)) => "restore",
-            Ok((false, _)) => "valid",
-            Err(_) => "invalid",
-        };
+        check.record(
+            "outcome",
+            match &result {
+                Ok((true, _)) => "restore",
+                Ok((false, _)) => "valid",
+                Err(_) => "invalid",
+            },
+        );
         let Ok((changed, _)) = result else {
             return true;
         };
-        restored.push(changed);
+        restored.push((id, changed));
     }
     VERIFIED.lock().unwrap().insert(label.to_owned(), restored);
     false
@@ -403,7 +435,7 @@ pub fn script(
             continue;
         }
         copy_atomic(&base.join(&rel), &dest, entry.mode)?;
-        eprintln!(" RESTORE  {label} {}", file.display());
+        progress!("RESTORE", "{label} {}", file.display());
     }
     Ok(marker)
 }

@@ -92,8 +92,9 @@ impl Drop for Index {
         DB.lock().unwrap().take();
         if env::var_os("ANVIX_STATS").is_some() {
             let (hashed, _, hits) = stats();
-            eprintln!(
-                " BLAKE3  reused={} hashed={hashed} memory={} sqlite={}",
+            progress!(
+                "BLAKE3",
+                "reused={} hashed={hashed} memory={} sqlite={}",
                 hits.total(),
                 hits.memory,
                 hits.sqlite
@@ -135,8 +136,8 @@ pub fn digest(path: &Path, meta: &fs::Metadata) -> Result<blake3::Hash> {
         }
     }
 
-    let mut span = trace::span("hash", "BLAKE3");
-    span.bytes = Some(meta.len());
+    let span = trace::span("hash", "BLAKE3");
+    span.record("bytes", meta.len());
     let mut file = fs::File::open(path)?;
     let digest = blake3::Hasher::new().update_reader(&mut file)?.finalize();
     ensure!(

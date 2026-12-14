@@ -162,17 +162,21 @@ pub fn request(
         &mut msg,
         SendFlags::NOSIGNAL,
     )?;
-    stream.write_all(&serde_json::to_vec(&Request {
-        targets,
-        release,
-        native,
-        run,
-        cross,
-        scope,
-    })?)?;
+    stream.write_all(&serde_json::to_vec(&(
+        progress::mode(),
+        Request {
+            targets,
+            release,
+            native,
+            run,
+            cross,
+            scope,
+        },
+    ))?)?;
     stream.shutdown(Shutdown::Write)?;
-    let result: Result<Outputs, String> =
+    let (result, counts): (Result<Outputs, String>, progress::Counts) =
         serde_json::from_reader(io::BufReader::new(stream)).context("lost daemon reply")?;
+    progress::reset(progress::mode(), counts);
     result.map_err(anyhow::Error::msg)
 }
 
@@ -183,6 +187,11 @@ struct Resident {
 }
 
 async fn build(engine: &engine::Engine, resident: &mut Resident, req: Request) -> Result<Outputs> {
+    tracing::debug!(
+        targets = req.targets.len(),
+        release = req.release,
+        "build request"
+    );
     let session = trace::Session::start(
         if req.run { "run" } else { "build" },
         &req.targets,
@@ -280,18 +289,19 @@ async fn handle(
     };
     let out = fds.next().context("missing stdout")?;
     let err = fds.next().context("missing stderr")?;
-    let req: Request =
+    let (mode, req): (progress::Mode, Request) =
         serde_json::from_reader(io::BufReader::new((&stream).take(4 * 1024 * 1024)))?;
     let null = fs::File::options().write(true).open("/dev/null")?;
     dup2_stdout(out)?;
     dup2_stderr(err)?;
+    progress::reset(mode, Default::default());
     let result = build(engine, resident, req)
         .await
         .map_err(|e| format!("{e:#}"));
     let _ = io::stdout().flush();
     dup2_stdout(&null)?;
     dup2_stderr(&null)?;
-    stream.write_all(&serde_json::to_vec(&result)?)?;
+    stream.write_all(&serde_json::to_vec(&(result, progress::counts()))?)?;
     Ok(None)
 }
 

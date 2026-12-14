@@ -104,7 +104,7 @@ fn batch_fingerprint(
         LazyLock::new(|| quick_cache::sync::Cache::new(16));
     let id = key((pkg, srcs, headers, tool, &salt))?;
     let previous = BATCHES.get(&id);
-    let mut event = trace::span("inputs", "batch");
+    let event = trace::span("inputs", "batch");
     let mut entries;
     let mut stable = true;
     if let Some(batch) = previous {
@@ -123,10 +123,10 @@ fn batch_fingerprint(
             })
             .collect::<Result<Vec<_>>>()?;
         if changes.is_empty() {
-            event.outcome = "hit";
+            event.record("outcome", "hit");
             return Ok(batch.digest.clone());
         }
-        event.outcome = "update";
+        event.record("outcome", "update");
         entries = batch.entries.clone();
         for (i, path, meta) in changes {
             stable &= !fingerprint::recent(&meta);
@@ -136,7 +136,7 @@ fn batch_fingerprint(
             );
         }
     } else {
-        event.outcome = "miss";
+        event.record("outcome", "miss");
         entries = Vec::with_capacity(srcs.len() + headers.len());
         for file in srcs.iter().chain(headers) {
             let path = pkg.join(file);
@@ -232,7 +232,8 @@ impl Input {
     }
 
     fn execute(&self, name: &str, deps: &[PathBuf]) -> Result<Product> {
-        let _target = trace::span("target", name);
+        let target = trace::span("target", name);
+        target.record("key", self.fingerprint.as_str());
         let pkg = Path::new(".").join(package(name));
         let expand = |args: &[String], dir: Option<(&Path, &Path)>| -> Result<Vec<String>> {
             args.iter()

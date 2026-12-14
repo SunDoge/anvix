@@ -50,7 +50,24 @@ pub enum Commands {
     /// List targets affected by Git changes, including dependents
     Affected(Analysis),
     /// List available target labels
-    Query(Analysis),
+    Query {
+        #[usage(flatten)]
+        analysis: Analysis,
+        /// Filter by capability (build, run, test) or rule type (e.g. cargo_binary)
+        #[usage(long)]
+        kind: Option<String>,
+        /// Print target metadata as a JSON array
+        #[usage(long)]
+        json: bool,
+    },
+    /// Explain the latest recorded cache decision for one target
+    Explain {
+        #[usage(complete=targets)]
+        target: String,
+        /// Print the explanation as JSON
+        #[usage(long)]
+        json: bool,
+    },
     /// Build targets and print their artifact paths
     Build(Build),
     /// Build and run one target. Forward program arguments after --
@@ -127,6 +144,15 @@ pub struct Directory {
 #[derive(Args)]
 #[usage(unknown_flags = "error", args_override_self = false)]
 pub struct Selection {
+    /// Show each action and Cargo argument list
+    #[usage(short = 'v', long, conflicts = "--quiet")]
+    pub verbose: bool,
+    /// Suppress build progress and successful build paths
+    #[usage(short = 'q', long)]
+    pub quiet: bool,
+    /// Color progress labels (auto, always, never)
+    #[usage(long)]
+    pub color: Option<String>,
     /// Maximum concurrent build jobs (default ANVIX_JOBS or available CPUs)
     #[usage(short = 'j', long)]
     pub jobs: Option<usize>,
@@ -178,6 +204,9 @@ pub struct Analysis {
 #[derive(Args)]
 #[usage(unknown_flags = "error", args_override_self = false)]
 pub struct Build {
+    /// Stream progress, artifacts and final status as newline-delimited JSON
+    #[usage(long)]
+    pub json: bool,
     #[usage(flatten)]
     pub local: Local,
     #[usage(flatten)]
@@ -251,7 +280,6 @@ pub fn index(
     packages: &BTreeSet<String>,
     full: bool,
 ) -> std::io::Result<()> {
-    use crate::graph::Kind;
     let old = labels(Path::new("."));
     let mut names = Index::new();
     if !full {
@@ -262,19 +290,7 @@ pub fn index(
         }
     }
     for (label, rule) in rules {
-        let kind = &rule.kind;
-        let test = kind.is_test() || matches!(kind, Kind::JsTask(_) if rule.name=="test");
-        let build =
-            !kind.service() && !test && !matches!(kind, Kind::CommandRun { .. } | Kind::UvRun(_));
-        names.insert(
-            label.clone(),
-            Actions {
-                build,
-                run: kind.runnable(),
-                test,
-                cc: kind.cc().is_some(),
-            },
-        );
+        names.insert(label.clone(), actions(rule));
     }
     if names == old {
         return Ok(());
@@ -292,7 +308,12 @@ fn targets<T>(_: &T, ctx: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {
     let mut words = ctx.command_words.iter();
     let first = loop {
         match words.next() {
-            Some(s) if s == "--target" => {
+            Some(s)
+                if matches!(
+                    s.as_str(),
+                    "--target" | "--color" | "--kind" | "--filter" | "--since" | "--jobs" | "-j"
+                ) =>
+            {
                 words.next();
             }
             Some(s) if s.starts_with('-') => continue,
@@ -341,6 +362,7 @@ fn targets<T>(_: &T, ctx: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {
 impl From<Analysis> for Build {
     fn from(a: Analysis) -> Self {
         Self {
+            json: false,
             local: Local {
                 selection: a.selection,
                 cargo_native: false,
@@ -350,4 +372,51 @@ impl From<Analysis> for Build {
             cross: a.cross,
         }
     }
+}
+
+fn actions(rule: &crate::graph::Rule) -> Actions {
+    use crate::graph::Kind;
+    let kind = &rule.kind;
+    let test = kind.is_test() || matches!(kind, Kind::JsTask(_) if rule.name=="test");
+    Actions {
+        build: !kind.service()
+            && !test
+            && !matches!(kind, Kind::CommandRun { .. } | Kind::UvRun(_)),
+        run: kind.runnable(),
+        test,
+        cc: kind.cc().is_some(),
+    }
+}
+
+pub fn query(graph: &crate::graph::Graph, filter: Option<&str>, json: bool) -> anyhow::Result<()> {
+    let mut rows = Vec::new();
+    for (label, rule) in &graph.nodes {
+        if filter.is_none() && !json {
+            println!("{label}");
+            continue;
+        }
+        let actions = actions(rule);
+        let kind = rule.kind.tag();
+        let matches = match filter {
+            None => true,
+            Some("build") => actions.build,
+            Some("run") => actions.run,
+            Some("test") => actions.test,
+            Some(other) => other == kind,
+        };
+        if !matches {
+            continue;
+        }
+        if json {
+            rows.push(
+                serde_json::json!({"label":label,"kind":kind,"actions":actions,"deps":rule.deps}),
+            );
+        } else {
+            println!("{label}");
+        }
+    }
+    if json {
+        println!("{}", serde_json::to_string(&rows)?);
+    }
+    Ok(())
 }

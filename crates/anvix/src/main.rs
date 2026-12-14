@@ -14,7 +14,9 @@ mod engine;
 mod frontend;
 mod graph;
 mod js;
+mod progress;
 mod projects;
+use progress::progress;
 mod scheduler;
 use anvix_runtime::{files, files::safe, sdk};
 mod toolchain;
@@ -108,12 +110,33 @@ fn find(tool: &str) -> Result<PathBuf> {
 }
 fn run(cmd: &mut Command) -> Result<()> {
     let _slot = scheduler::command(cmd)?;
+    let mode = progress::mode();
+    if mode.json {
+        cmd.stdout(std::io::stderr());
+    } else if mode.quiet {
+        // Keep failed tool diagnostics without buffering large successful builds in memory.
+        use std::io::Seek;
+        let mut log = tempfile::tempfile()?;
+        cmd.stdout(log.try_clone()?).stderr(log.try_clone()?);
+        let result = invoke(cmd);
+        if result.is_err() {
+            log.rewind()?;
+            std::io::copy(&mut log, &mut std::io::stderr())?;
+        }
+        return result;
+    }
     invoke(cmd)
 }
 fn invoke(cmd: &mut Command) -> Result<()> {
     let _process = trace::span("process", "tool");
-    let status = cmd.status().with_context(|| format!("starting {cmd:?}"))?;
-    ensure!(status.success(), "{cmd:?} exited with {status}");
+    let status = cmd
+        .status()
+        .with_context(|| format!("starting {:?}", cmd.get_program()))?;
+    ensure!(
+        status.success(),
+        "{:?} exited with {status}",
+        cmd.get_program()
+    );
     Ok(())
 }
 fn cpp(c: &Cpp) -> Result<PathBuf> {
@@ -281,6 +304,8 @@ fn create_files(files: [(&str, &str); 3]) -> Result<()> {
 }
 fn main() -> Result<()> {
     use cli::Commands::*;
+    trace::init();
+    let mut kind = None;
     let (op, options) = match cli::Anvix::parse().command {
         Completion(c) => {
             return Ok(c.run_split("anvix", &mut std::io::stdout(), &mut std::io::stderr())?);
@@ -332,7 +357,17 @@ fn main() -> Result<()> {
             a.selection.affected = true;
             ("affected", a.into())
         }
-        Query(a) => ("query", a.into()),
+        Query {
+            analysis,
+            kind: filter,
+            json,
+        } => {
+            kind = filter;
+            let mut options: cli::Build = analysis.into();
+            options.json = json;
+            ("query", options)
+        }
+        Explain { target, json } => return trace::explain(&target, json),
         Plan(a) => ("plan", a.into()),
         Compdb(a) => ("compdb", a.into()),
         Watch(a) => ("watch", a.into()),
@@ -349,14 +384,16 @@ fn main() -> Result<()> {
             return execute(
                 "run",
                 cli::Build {
+                    json: false,
                     local,
                     cross: Default::default(),
                 },
                 args,
+                None,
             );
         }
     };
-    execute(op, options, vec![])
+    execute(op, options, vec![], kind.as_deref())
 }
 
 fn validate_run(graph: &graph::Graph) -> Result<()> {
@@ -371,7 +408,22 @@ fn validate_run(graph: &graph::Graph) -> Result<()> {
     Ok(())
 }
 
-fn execute(op: &str, options: cli::Build, program: Vec<String>) -> Result<()> {
+fn execute(op: &str, options: cli::Build, program: Vec<String>, kind: Option<&str>) -> Result<()> {
+    let start = Instant::now();
+    progress::configure(&options.local.selection, op == "build" && options.json)?;
+    let result = execute_inner(op, options, program, kind);
+    if op == "build" {
+        progress::finish(start, &result);
+    }
+    result
+}
+
+fn execute_inner(
+    op: &str,
+    options: cli::Build,
+    program: Vec<String>,
+    kind: Option<&str>,
+) -> Result<()> {
     let cli::Local {
         selection,
         cargo_native: native,
@@ -440,7 +492,7 @@ fn execute(op: &str, options: cli::Build, program: Vec<String>) -> Result<()> {
                 outputs[0].1.invoke(&outputs[0].0, args)?;
             } else {
                 for (name, path) in outputs {
-                    println!("{name} {}", path.path.display());
+                    progress::artifact(&name, &path.path);
                 }
             }
             return Ok(());
@@ -472,9 +524,7 @@ fn execute(op: &str, options: cli::Build, program: Vec<String>) -> Result<()> {
                 return Ok(());
             }
             "query" => {
-                for name in graph.nodes.keys() {
-                    println!("{name}");
-                }
+                cli::query(&graph, kind, options.json)?;
                 session.finish();
                 return Ok(());
             }
@@ -493,7 +543,7 @@ fn execute(op: &str, options: cli::Build, program: Vec<String>) -> Result<()> {
         })?;
         if op == "build" {
             for (name, path) in graph.roots.iter().zip(&paths) {
-                println!("{name} {}", path.path.display());
+                progress::artifact(name, &path.path);
             }
         }
         drop(index);
@@ -575,10 +625,13 @@ fn execute(op: &str, options: cli::Build, program: Vec<String>) -> Result<()> {
     for (name, path) in project.assets.keys().zip(assets) {
         cargo.env(name, path);
     }
-    let exe = cargo::artifact(&mut cargo, None, Some(&project.bin))?;
+    let exe = cargo::artifact(&mut cargo, &project.bin, None, Some(&project.bin))?;
     session.finish();
     drop(index);
     drop(lock);
+    if op == "build" {
+        progress::artifact(&project.bin, &exe);
+    }
     if op == "run" {
         invoke(Command::new(exe).args(args))?
     }
@@ -647,7 +700,7 @@ async fn watch(
             eprintln!("Error: {e:#}");
         }
         lock.unlock()?;
-        eprintln!(" WATCH  waiting for changes");
+        progress!("WATCH", "waiting for changes");
         events.recv()?;
         std::thread::sleep(Duration::from_millis(35));
         let _ = events.try_recv();

@@ -114,8 +114,8 @@ fn compile<T: serde::de::DeserializeOwned>(
             let previous = cache::previous(&series, "modules.json")
                 .and_then(|dir| typescript::Snapshot::read(&dir).ok());
             let snapshot = typescript::compile(src, previous, |relative, reused| {
-                trace::span("ts-check", &package.join(relative).to_string_lossy()).outcome =
-                    if reused { "reused" } else { "checked" };
+                trace::span("ts-check", &package.join(relative).to_string_lossy())
+                    .record("outcome", if reused { "reused" } else { "checked" });
             })
             .with_context(|| format!("checking {}", script.display()))?;
             snapshot.write(dir)?;

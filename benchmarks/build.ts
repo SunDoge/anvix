@@ -12,6 +12,7 @@ function measure(binary: string, count: number) {
   const cwd = mkdtempSync(join(tmpdir(), "anvix-bench-"));
   const env: NodeJS.ProcessEnv = { ...process.env, ANVIX_TRACE: "1" };
   delete env.ANVIX_CACHE_URL;
+  delete env.RUST_LOG;
   function run(...args: string[]) {
     const result = spawnSync(binary, args, { cwd, env, encoding: "utf8", maxBuffer: 64 << 20 });
     if (result.status !== 0) throw result.error ?? Error(result.stderr.slice(-2000));

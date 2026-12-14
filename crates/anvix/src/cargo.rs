@@ -162,7 +162,7 @@ pub fn metadata(manifest: &Path, locked: bool) -> Result<Arc<Metadata>> {
         && entry.layout == layout
         && entry.config.valid()
     {
-        trace::span("cargo", "metadata reuse").outcome = "hit";
+        trace::span("cargo", "metadata reuse").record("outcome", "hit");
         return Ok(entry.meta.clone());
     }
     let _meta = trace::span("cargo", "metadata");
@@ -555,11 +555,12 @@ pub fn build(
         && Some(hit.epoch) == incremental::epoch()
         && hit.inputs.valid()
     {
-        trace::span("cargo", "dep-info").outcome = "hit";
-        eprintln!(" HIT  {}", hit.path.display());
+        trace::span("cargo-target", name).record("outcome", "dep-info");
+        trace::span("cargo", "dep-info").record("outcome", "hit");
+        progress!("HIT", "{}", hit.path.display());
         hit.path.clone()
     } else {
-        let binary = artifact(&mut cmd, Some(&opts.package_id), opts.bin.as_deref())?;
+        let binary = artifact(&mut cmd, name, Some(&opts.package_id), opts.bin.as_deref())?;
         if eligible
             && let Some(dir) = cmd.get_current_dir().and_then(|d| d.canonicalize().ok())
             && let Some(entry) = remember_artifact(opts, &dir, &binary)
@@ -578,10 +579,33 @@ pub fn build(
     cache::snapshot_file(name, &binary, file)
 }
 
-pub fn artifact(cmd: &mut Command, package_id: Option<&str>, bin: Option<&str>) -> Result<PathBuf> {
-    let mut event = trace::span("cargo", "compile");
-    event.outcome = "failed";
-    eprintln!(" CARGO  {cmd:?}");
+pub fn artifact(
+    cmd: &mut Command,
+    label: &str,
+    package_id: Option<&str>,
+    bin: Option<&str>,
+) -> Result<PathBuf> {
+    let target = trace::span("cargo-target", label);
+    target.record("outcome", "failed");
+    let event = trace::span("cargo", "compile");
+    event.record("outcome", "failed");
+    let mode = progress::mode();
+    if mode.verbose {
+        progress!(
+            "CARGO",
+            "{:?} {:?}",
+            cmd.get_program(),
+            cmd.get_args().collect::<Vec<_>>()
+        );
+    } else {
+        progress!("CARGO", "{}", bin.or(package_id).unwrap_or("build"));
+    }
+    if let Some(color) = mode.cargo_color {
+        cmd.env("CARGO_TERM_COLOR", if color { "always" } else { "never" });
+    }
+    if mode.quiet || mode.json {
+        cmd.env("CARGO_TERM_QUIET", "true");
+    }
     let _slot = scheduler::command(cmd)?;
     let out = cmd.stderr(std::process::Stdio::inherit()).output()?;
     ensure!(out.status.success(), "Cargo build failed");
@@ -603,8 +627,13 @@ pub fn artifact(cmd: &mut Command, package_id: Option<&str>, bin: Option<&str>) 
             _ => None,
         };
         if let Some(p) = path {
-            event.outcome = if a.fresh { "fresh" } else { "built" };
-            eprintln!(" {}  {p}", if a.fresh { "HIT" } else { "BUILT" });
+            target.record("outcome", if a.fresh { "fresh" } else { "built" });
+            event.record("outcome", if a.fresh { "fresh" } else { "built" });
+            if a.fresh {
+                progress!("HIT", "{p}");
+            } else {
+                progress!("BUILT", "{p}");
+            }
             return Ok(p.into_std_path_buf());
         }
     }
