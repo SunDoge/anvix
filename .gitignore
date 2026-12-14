@@ -7,3 +7,6 @@ bin/
 
 /website/.astro/
 /website/dist/
+/website/.wrangler/
+/website/.dev.vars*
+/website/.env*
