@@ -9,6 +9,9 @@ use std::{collections::BTreeSet, sync::Mutex};
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Declaration {
+    Cache {
+        remote: cache::Settings,
+    },
     Workspace {
         name: String,
         #[serde(default)]
@@ -77,6 +80,8 @@ pub struct Config {
     pub name: String,
     pub members: Vec<String>,
     pub toolchains: BTreeMap<String, Pin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote: Option<cache::Settings>,
 }
 
 pub fn load() -> Result<Config> {
@@ -89,6 +94,11 @@ pub fn load() -> Result<Config> {
     let mut config = Config::default();
     for declaration in frontend::workspace().context("loading WORKSPACE.ts")? {
         match declaration {
+            Declaration::Cache { remote } => {
+                ensure!(config.remote.is_none(), "duplicate cache declaration");
+                remote.validate()?;
+                config.remote = Some(remote);
+            }
             Declaration::Workspace { name, members } => {
                 ensure!(config.name.is_empty(), "duplicate workspace declaration");
                 ensure!(graph::valid(&name), "invalid workspace name {name}");

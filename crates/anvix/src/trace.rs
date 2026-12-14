@@ -81,6 +81,8 @@ struct Args {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    compressed_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     key: Option<Box<str>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reason: Option<Box<str>>,
@@ -115,7 +117,7 @@ pub fn init() {
 // and no entered guard should be held across an await.
 pub fn span(cat: &'static str, name: &str) -> tracing::Span {
     tracing::trace_span!(target: TARGET, parent: None, "build", cat, name,
-        outcome = tracing::field::Empty, bytes = tracing::field::Empty, key = tracing::field::Empty, reason = tracing::field::Empty)
+        outcome = tracing::field::Empty, bytes = tracing::field::Empty, compressed_bytes=tracing::field::Empty, key = tracing::field::Empty, reason = tracing::field::Empty)
 }
 
 struct BuildTrace;
@@ -140,6 +142,8 @@ impl Visit for Slice {
     fn record_u64(&mut self, field: &Field, value: u64) {
         if field.name() == "bytes" {
             self.args.bytes = Some(value);
+        } else if field.name() == "compressed_bytes" {
+            self.args.compressed_bytes = Some(value);
         }
     }
     fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}

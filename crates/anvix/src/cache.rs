@@ -5,6 +5,7 @@ use progress::Action;
 use std::{io::Write, sync::Mutex};
 use tempfile::NamedTempFile;
 mod remote;
+pub use remote::Settings;
 use remote::{Outputs, shared};
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -299,10 +300,11 @@ pub fn generated(
     id: &str,
     out: &str,
     publish: &[String],
+    remote: Option<&Settings>,
     build: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<PathBuf> {
     VERIFIED.lock().unwrap().remove(label);
-    let (path, mut entries) = shared(label, id, out, Outputs::Generated(out), |dir| {
+    let (path, mut entries) = shared(label, id, out, Outputs::Generated(out), remote, |dir| {
         build(dir)?;
         manifest(dir)
     })?;
@@ -386,6 +388,7 @@ pub fn script(
     pkg: &Path,
     include: &[String],
     exclude: &[String],
+    remote: Option<&Settings>,
     build: impl FnOnce() -> Result<()>,
 ) -> Result<PathBuf> {
     let (marker, entries) = shared(
@@ -393,6 +396,7 @@ pub fn script(
         id,
         "success",
         Outputs::Script(include, exclude),
+        remote,
         |dir| {
             build()?;
             let paths = files::glob(pkg, include.to_vec(), exclude.to_vec())?;

@@ -9,7 +9,7 @@ use std::{
 };
 use tempfile::tempdir;
 
-fn serve(listener: TcpListener, s3: bool) -> Vec<String> {
+fn serve(listener: TcpListener, s3: bool, compressed: bool, corrupt: bool) -> Vec<String> {
     let mut objects = HashMap::<String, Vec<u8>>::new();
     let mut requests = Vec::new();
     for stream in listener.incoming() {
@@ -23,6 +23,9 @@ fn serve(listener: TcpListener, s3: bool) -> Vec<String> {
         let method = parts.next().unwrap();
         let path = parts.next().unwrap().split('?').next().unwrap();
         let key = path.strip_prefix("/bucket/cache/").unwrap();
+        if key.starts_with("cas/") {
+            assert_eq!(key.starts_with("cas/zstd/"), compressed, "{key}");
+        }
         let mut signed = false;
         let mut len = 0;
         for line in reader.by_ref().lines() {
@@ -42,6 +45,13 @@ fn serve(listener: TcpListener, s3: bool) -> Vec<String> {
             "PUT" => {
                 let mut data = vec![0; len];
                 reader.read_exact(&mut data).unwrap();
+                if key.starts_with("cas/zstd/") {
+                    assert!(data.starts_with(b"\x28\xb5\x2f\xfd"));
+                    assert!(data.len() < 8192);
+                    if corrupt {
+                        data.truncate(data.len() / 2);
+                    }
+                }
                 objects.insert(key.into(), data);
                 ("200 OK", &[][..])
             }
@@ -57,10 +67,10 @@ fn serve(listener: TcpListener, s3: bool) -> Vec<String> {
     requests
 }
 
-fn roundtrip(s3: bool) {
+fn roundtrip(s3: bool, input: &[u8], level: Option<u8>, compressed: bool, corrupt: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let server = thread::spawn(move || serve(listener, s3));
+    let server = thread::spawn(move || serve(listener, s3, compressed, corrupt));
     let url = if s3 {
         "s3://bucket/cache".to_string()
     } else {
@@ -75,10 +85,44 @@ fn roundtrip(s3: bool) {
             r#"genrule({name:"copy",tool:"cp",srcs:["in"],args:["{src:0}","{out}"],out:"out"});"#,
         )
         .unwrap();
-        fs::write(root.join("in"), "portable").unwrap();
-        let result = Command::new(env!("CARGO_BIN_EXE_anvix"))
+        fs::write(root.join("in"), input).unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_anvix"));
+        cmd.env_remove("ANVIX_CACHE_ZSTD_LEVEL")
+            .env_remove("ANVIX_CACHE_URL");
+        if let Some(l) = level {
+            let backend = if s3 {
+                r#"s3({bucket:"bucket",prefix:"cache",compression:codec})"#.to_string()
+            } else {
+                format!(r#"http({{url:"{url}",compression:codec}})"#)
+            };
+            let codec = if l == 0 {
+                "false".to_string()
+            } else {
+                format!("zstd({{level:{l}}})")
+            };
+            fs::write(
+                root.join("WORKSPACE.ts"),
+                format!(
+                    r#"
+                import {{zstd}} from "anvix/compression/zstd";
+                import {{http}} from "anvix/cache/http";
+                import {{s3}} from "anvix/cache/s3";
+                workspace({{name:"example"}});
+                const codec={codec};
+                cache({{remote:{backend}}});
+            "#
+                ),
+            )
+            .unwrap();
+        } else {
+            cmd.env("ANVIX_CACHE_URL", &url);
+        }
+        if project == "reader" {
+            // Even readers with compression disabled must read compressed entries.
+            cmd.env("ANVIX_CACHE_ZSTD_LEVEL", if compressed { "0" } else { "3" });
+        }
+        let result = cmd
             .current_dir(root)
-            .env("ANVIX_CACHE_URL", &url)
             .env("ANVIX_CACHE_GENRULES", "1")
             .env(
                 "ANVIX_CACHE_WRITE",
@@ -100,13 +144,13 @@ fn roundtrip(s3: bool) {
         );
         assert_eq!(
             log.contains("REMOTE  //:copy"),
-            project == "reader",
+            project == "reader" && !corrupt,
             "{log}"
         );
         let out = String::from_utf8(result.stdout).unwrap();
         assert_eq!(
-            fs::read_to_string(out.trim().strip_prefix("//:copy ").unwrap()).unwrap(),
-            "portable"
+            fs::read(out.trim().strip_prefix("//:copy ").unwrap()).unwrap(),
+            input
         );
     }
     drop(TcpStream::connect(address).unwrap());
@@ -118,19 +162,44 @@ fn roundtrip(s3: bool) {
 
 #[test]
 fn signed_s3_cache() {
-    roundtrip(true);
+    roundtrip(true, b"portable", None, false, false);
 }
 
 #[test]
 fn http_cache_preserves_get_and_put() {
-    roundtrip(false);
+    roundtrip(false, b"portable", None, false, false);
+}
+
+#[test]
+fn zstd_http_and_signed_s3() {
+    let payload = "cache payload ".repeat(100_000);
+    roundtrip(false, payload.as_bytes(), None, true, false);
+    roundtrip(true, payload.as_bytes(), Some(1), true, false);
+    roundtrip(false, payload.as_bytes(), Some(3), true, true);
+}
+
+#[test]
+fn zstd_bypass() {
+    roundtrip(false, &[42; 4095], None, false, false);
+    roundtrip(false, &[42; 4096], Some(3), true, false);
+    roundtrip(false, &[42; 8192], Some(0), false, false);
+    let mut gzip = vec![0; 8192];
+    gzip[..2].copy_from_slice(&[0x1f, 0x8b]);
+    roundtrip(true, &gzip, None, false, false);
+    let mut random = [0; 8192];
+    blake3::Hasher::new().finalize_xof().fill(&mut random);
+    roundtrip(false, &random, None, false, false);
 }
 
 #[test]
 #[ignore = "set ANVIX_TEST_REAPI_URL to a writable bazel-remote instance"]
 fn reapi_bytestream_roundtrip() {
     let dir = tempdir().unwrap();
-    let data = vec![13_u8; 6 << 20];
+    let mut data = vec![0; 6 << 20];
+    blake3::Hasher::new()
+        .update(dir.path().as_os_str().as_encoded_bytes())
+        .finalize_xof()
+        .fill(&mut data[..1 << 20]);
     for writer in [true, false] {
         let root = dir.path().join(if writer { "writer" } else { "reader" });
         fs::create_dir(&root).unwrap();

@@ -2,6 +2,8 @@
 title: 构建性能追踪
 ---
 
+远程缓存的 Zstd 编解码事件位于 `compression` 类别。编码事件的 `bytes` 和 `compressed_bytes` 分别表示原始大小和试压后的大小，包含最终选择原样上传的试压结果。解码事件耗时包含等待网络数据的时间。
+
 每次构建默认在工作区 `.anvix/traces/` 保存一份 Chrome Trace Event JSON。无需提前加参数。在运行构建的项目根目录执行以下命令。
 
 ```sh

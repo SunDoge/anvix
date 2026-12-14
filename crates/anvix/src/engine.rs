@@ -80,6 +80,8 @@ struct Input {
     fingerprint: String,
     #[serde(skip)]
     managed: BTreeMap<String, String>,
+    #[serde(skip)]
+    remote: Option<cache::Settings>,
     release: bool,
     includes: Vec<PathBuf>,
 }
@@ -254,7 +256,12 @@ impl Input {
                 .collect::<Result<Vec<_>>>()?;
             key((files, tool_hash, salt))?
         };
+        let remote = match rule.kind {
+            Kind::JsTask(_) | Kind::Genrule { .. } => graph.workspace.remote.clone(),
+            _ => None,
+        };
         Ok(Self {
+            remote,
             rule,
             exe,
             fingerprint,
@@ -333,6 +340,7 @@ impl Input {
                     &self.exe,
                     &key((&self.rule, &self.fingerprint, self.release))?,
                     deps,
+                    self.remote.as_ref(),
                 )?
             }
             Kind::ToolBuild {
@@ -397,7 +405,7 @@ impl Input {
                 // Opted-in portable recipes identify immutable dependencies by
                 // their action key and output path, not the checkout location.
                 let shared = env::var("ANVIX_CACHE_GENRULES").as_deref() == Ok("1")
-                    && env::var_os("ANVIX_CACHE_URL").is_some();
+                    && (self.remote.is_some() || env::var_os("ANVIX_CACHE_URL").is_some());
                 let portable;
                 let (version, inputs) = if shared {
                     let root = env::current_dir()?;
@@ -421,7 +429,7 @@ impl Input {
                     env::consts::OS,
                     env::consts::ARCH,
                 ))?;
-                cache::generated(name, &id, out, publish, |dir| {
+                cache::generated(name, &id, out, publish, self.remote.as_ref(), |dir| {
                     let dir = dir.canonicalize()?;
                     let dest = dir.join(out);
                     if args.iter().any(|s| s.contains("{out}")) {

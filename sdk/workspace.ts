@@ -102,3 +102,17 @@ interface WorkspaceOptions {
 function workspace(options: WorkspaceOptions): void {
   __emit({...options, kind: "workspace"});
 }
+
+type ZstdLevel = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+declare const __remoteBrand: unique symbol;
+interface RemoteCacheOptions {
+  readonly compression?: false | {readonly kind: "zstd"; readonly level: ZstdLevel};
+}
+function __remoteCache(url: string, compression: RemoteCacheOptions["compression"]) {
+  return {url, level: compression === false ? 0 : compression?.level ?? 3} as {
+    readonly url: string; readonly level: number; readonly [__remoteBrand]: true;
+  };
+}
+function cache({remote}: {remote: ReturnType<typeof __remoteCache>}): void {
+  __emit({kind: "cache", remote});
+}

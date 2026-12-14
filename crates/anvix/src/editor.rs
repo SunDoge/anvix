@@ -144,15 +144,15 @@ fn generate(dir: &Path, graph: bool) -> Result<()> {
             Path::new(&root).join("sdk/modules")
         } else {
             let folder = base.join(".anvix/editor/modules");
-            for part in folder
-                .ancestors()
-                .chain([folder.join("providers").as_path()])
-            {
-                ensure!(!part.is_symlink(), "refusing symlinked editor directory");
-            }
-            fs::create_dir_all(folder.join("providers"))?;
             for &(name, text) in sdk::MODULES {
-                write(&folder.join(name), text)?;
+                let path = folder.join(name);
+                let parent = path.parent().unwrap();
+                ensure!(
+                    !parent.ancestors().any(Path::is_symlink),
+                    "refusing symlinked editor directory"
+                );
+                fs::create_dir_all(parent)?;
+                write(&path, text)?;
             }
             Path::new(&root).join(folder.strip_prefix(base)?)
         };

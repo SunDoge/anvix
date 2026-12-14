@@ -241,6 +241,9 @@ import {archive} from "anvix/providers/archive";
 import {mise} from "anvix/mise";
 import {system} from "anvix/system";
 import {bazel} from "anvix/providers/bazel";
+import {s3} from "anvix/cache/s3";
+import {reapi} from "anvix/cache/reapi";
+import {zstd} from "anvix/compression/zstd";
 workspace({name:"types"});
 "#;
     for (code, error) in [
@@ -296,13 +299,20 @@ workspace({name:"types"});
             "archive({urls:['https://example.org/tool'],executable:'tool'});",
             "TS",
         ),
+        ("zstd({level:10});", "TS"),
+        (
+            "const opts={bucket:'demo',url:'https://example.org'}; s3(opts);",
+            "TS",
+        ),
+        ("reapi({url:'https://example.org'});", "TS"),
+        ("cache({remote:{url:'grpc://example.org',level:2}});", "TS"),
         ("import { bad } from 'anvix/unknown';", "TS2307"),
     ] {
         fs::write(d.join("WORKSPACE.ts"), format!("{imports}{code}")).unwrap();
         let msg = cli(d, &["check"], false);
         assert!(msg.contains(error), "{code}: {msg}");
     }
-    fs::write(d.join("WORKSPACE.ts"),format!("{imports}rust.toolchain({{version:'1.80.0',provider:rustup({{profile:'default'}})}}); go.toolchain({{version:'1.24'}});")).unwrap();
+    fs::write(d.join("WORKSPACE.ts"),format!("{imports}cache({{remote:reapi({{url:'grpc://example.org',compression:zstd()}})}}); rust.toolchain({{version:'1.80.0',provider:rustup({{profile:'default'}})}}); go.toolchain({{version:'1.24'}});")).unwrap();
     cli(d, &["check"], true);
 }
 

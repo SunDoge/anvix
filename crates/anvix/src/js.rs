@@ -399,7 +399,14 @@ impl Script {
         args
     }
 
-    pub fn build(&self, name: &str, exe: &Path, recipe: &str, deps: &[PathBuf]) -> Result<PathBuf> {
+    pub fn build(
+        &self,
+        name: &str,
+        exe: &Path,
+        recipe: &str,
+        deps: &[PathBuf],
+        remote: Option<&cache::Settings>,
+    ) -> Result<PathBuf> {
         let pkg = Path::new(".").join(&self.dir);
         let script = name.split_once(':').unwrap().1;
         let mut cmd = Command::new(exe);
@@ -428,7 +435,7 @@ impl Script {
         }
         let id = key(("js-script-v1", name, recipe, tokens))?;
         let (inc, exc) = patterns(&self.task.outputs)?;
-        cache::script(name, &id, &pkg, &inc, &exc, || run(&mut cmd))
+        cache::script(name, &id, &pkg, &inc, &exc, remote, || run(&mut cmd))
     }
 }
 

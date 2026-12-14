@@ -39,6 +39,10 @@ modules!(
     "mise.ts",
     "system.ts",
     "rustup.ts",
+    "compression/zstd.ts",
+    "cache/http.ts",
+    "cache/s3.ts",
+    "cache/reapi.ts",
     "providers/archive.ts",
     "providers/bazel.ts"
 );

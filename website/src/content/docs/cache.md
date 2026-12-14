@@ -27,9 +27,35 @@ ANVIX_CACHE_WRITE=1 anvix build //website:build
 
 默认只共享启用缓存的 JS 工作区任务。设置 `ANVIX_CACHE_GENRULES=1` 还会共享 genrule 的完整动作目录，包括未通过 `publish` 暴露的副产物。只对输入完整、产物不含敏感数据或工作区绝对路径的可移植规则开启。Cargo 编译、C++ 编译和任意测试进程不会自动上传。不同工程、工具环境和信任范围应使用独立前缀，工具环境变化时更新 `ANVIX_CACHE_SALT`。
 
-在共享目录、HTTP 和 S3 后端，本地未命中时，Anvix 从 `ac/<key>` 读取清单，复用已有 CAS 文件，按需下载 `cas/<blake3>`，验证路径、权限和摘要后才使用。下载失败或内容损坏时回退到本地执行。设置 `ANVIX_CACHE_WRITE=1` 后，新执行的动作会先上传文件，再发布清单。上传失败只发出警告。用 `anvix trace` 查看共享命中数量。
+在共享目录、HTTP 和 S3 后端，本地未命中时，Anvix 从 `ac/<key>` 读取清单，复用已有 CAS 文件，按需下载 `cas/<blake3>` 或 `cas/zstd/<blake3>`，验证路径、权限和摘要后才使用。下载失败或内容损坏时回退到本地执行。设置 `ANVIX_CACHE_WRITE=1` 后，新执行的动作会先上传文件，再发布清单。上传失败只发出警告。用 `anvix trace` 查看共享命中数量。
 
 只从可信写入者控制的存储读取，摘要校验不能验证发布者身份。不要向不受信任的 PR 提供写入凭据。
+
+### 远程压缩
+
+HTTP、S3 和支持 Zstd 的 REAPI 服务默认使用 mzstd 等级 3。可在 `WORKSPACE.ts` 中配置后端和压缩等级。
+
+```ts
+import { s3 } from "anvix/cache/s3";
+import { zstd } from "anvix/compression/zstd";
+
+workspace({ name: "demo" });
+cache({
+  remote: s3({
+    bucket: "anvix-cache",
+    prefix: "demo",
+    compression: zstd({ level: 3 }),
+  }),
+});
+```
+
+也可以从 `anvix/cache/http` 导入 `http`，或从 `anvix/cache/reapi` 导入 `reapi`。两者均接受 `url` 和可选的 `compression`。压缩等级可取 1 到 9，高速局域网可尝试 1。设置 `compression: false` 关闭压缩上传，仍可读取 HTTP 和 S3 已压缩的对象。
+
+环境变量 `ANVIX_CACHE_URL` 和 `ANVIX_CACHE_ZSTD_LEVEL` 分别覆盖地址和等级，等级 0 表示关闭。写入仍需显式设置 `ANVIX_CACHE_WRITE=1`。若单独设置了 `ANVIX_JS_CACHE_URL`，JS 任务使用 `ANVIX_JS_CACHE_ZSTD_LEVEL` 和 `ANVIX_JS_CACHE_WRITE`。
+
+上传时跳过小于 4 KiB 的文件及可识别的 gzip、ZIP、PNG 等格式。Anvix 在 `.anvix` 下逐文件暂存压缩结果，只在体积变小时上传压缩数据。本地 CAS 和 `file://` 保持原样，摘要始终按原始内容计算。新版 CLI 能读取旧清单。旧版 CLI 无法读取含压缩对象的 HTTP 和 S3 清单，混用版本时可先关闭压缩上传。
+
+REAPI 通过 `GetCapabilities` 协商 Zstd，支持时使用 ByteStream 的 `compressed-blobs/zstd`。未声明支持或压缩传输失败时回退到普通 `blobs`。
 
 ### Bazel 远程缓存
 

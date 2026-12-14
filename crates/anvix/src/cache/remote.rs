@@ -1,9 +1,14 @@
 //! Trusted directory, HTTP and S3 object stores. Reads fail open to local execution.
 use super::*;
+mod compression;
 mod reapi;
 use futures_util::TryStreamExt;
 use opendal::{Operator, services};
-use std::{io::Read, sync::OnceLock, time::Duration};
+use std::{
+    io::Read,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 
 pub(super) enum Outputs<'a> {
     Script(&'a [String], &'a [String]),
@@ -13,6 +18,7 @@ pub(super) enum Outputs<'a> {
 struct Remote {
     backend: Backend,
     writable: bool,
+    level: u8,
 }
 
 enum Backend {
@@ -25,24 +31,76 @@ enum Backend {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, allocative::Allocative)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    url: String,
+    level: u8,
+}
+impl Settings {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(self.level <= 9, "invalid zstd compression level");
+        let url = reqwest::Url::parse(&self.url)?;
+        ensure!(
+            matches!(url.scheme(), "s3" | "http" | "https" | "grpc" | "grpcs")
+                && url.host().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "expected remote cache URL without credentials, query or fragment"
+        );
+        Ok(())
+    }
+}
+
 impl Outputs<'_> {
-    fn remote(&self) -> Option<&'static Remote> {
-        // Worker processes restart when the client environment changes.
-        static SHARED: OnceLock<Option<Remote>> = OnceLock::new();
-        static JS: OnceLock<Option<Remote>> = OnceLock::new();
-        if matches!(self, Self::Script(..)) && env::var_os("ANVIX_JS_CACHE_URL").is_some() {
-            return JS
-                .get_or_init(|| Remote::configured("ANVIX_JS_CACHE"))
-                .as_ref();
-        }
+    fn remote(&self, settings: Option<&Settings>) -> Option<Arc<Remote>> {
         if matches!(self, Self::Generated(_))
             && env::var("ANVIX_CACHE_GENRULES").as_deref() != Ok("1")
         {
             return None;
         }
-        SHARED
-            .get_or_init(|| Remote::configured("ANVIX_CACHE"))
-            .as_ref()
+        let prefix =
+            if matches!(self, Self::Script(..)) && env::var_os("ANVIX_JS_CACHE_URL").is_some() {
+                "ANVIX_JS_CACHE"
+            } else {
+                "ANVIX_CACHE"
+            };
+        let url = env::var(format!("{prefix}_URL"))
+            .ok()
+            .or_else(|| settings.map(|s| s.url.clone()))?;
+        let writable = env::var(format!("{prefix}_WRITE")).as_deref() == Ok("1");
+        let level = match env::var(format!("{prefix}_ZSTD_LEVEL")) {
+            Ok(value) => match value.parse::<u8>() {
+                Ok(level @ 0..=9) => level,
+                _ => {
+                    eprintln!("warning: invalid {prefix}_ZSTD_LEVEL; expected 0..9");
+                    return None;
+                }
+            },
+            Err(_) => settings.map_or(3, |s| s.level),
+        };
+        // A daemon may see several WORKSPACE.ts revisions. Pool connections
+        // by effective settings without including transport options in action keys.
+        type Pool = quick_cache::sync::Cache<(Settings, bool), Option<Arc<Remote>>>;
+        static CLIENTS: LazyLock<Pool> = LazyLock::new(|| Pool::new(8));
+        let key = (Settings { url, level }, writable);
+        CLIENTS
+            .get_or_insert_with(&key, || {
+                Ok::<_, std::convert::Infallible>(match Backend::open(&key.0.url) {
+                    Ok(backend) => Some(Arc::new(Remote {
+                        backend,
+                        writable,
+                        level,
+                    })),
+                    Err(err) => {
+                        eprintln!("warning: disabling remote cache: {err}");
+                        None
+                    }
+                })
+            })
+            .unwrap()
     }
 }
 
@@ -51,9 +109,10 @@ pub(super) fn shared(
     id: &str,
     name: &str,
     outputs: Outputs<'_>,
+    settings: Option<&Settings>,
     build: impl FnOnce(&Path) -> Result<Manifest>,
 ) -> Result<(PathBuf, Manifest)> {
-    let Some(remote) = outputs.remote() else {
+    let Some(remote) = outputs.remote(settings) else {
         return cached(label, id, name, build);
     };
     let mut fresh = false;
@@ -93,19 +152,13 @@ pub(super) fn shared(
 }
 
 impl Remote {
-    fn configured(prefix: &str) -> Option<Self> {
-        let url = env::var(format!("{prefix}_URL")).ok()?;
-        let writable = env::var(format!("{prefix}_WRITE")).as_deref() == Ok("1");
-        match Backend::open(&url) {
-            Ok(backend) => Some(Self { backend, writable }),
-            Err(err) => {
-                eprintln!("warning: disabling {prefix}_URL: {err}");
-                None
-            }
-        }
-    }
-
-    fn transfer(&self, key: &str, path: &Path, upload: bool) -> Result<()> {
+    fn transfer(
+        &self,
+        key: &str,
+        path: &Path,
+        upload: bool,
+        decoded_size: Option<u64>,
+    ) -> Result<()> {
         match &self.backend {
             Backend::Reapi(_) => bail!("REAPI requires a digest"),
             Backend::Directory(root) => {
@@ -122,8 +175,21 @@ impl Remote {
                     if !upload {
                         let mut stream = operator.reader(key).await?.into_bytes_stream(..).await?;
                         let mut dest = fs::File::create(path)?;
-                        while let Some(bytes) = stream.try_next().await? {
-                            dest.write_all(&bytes)?;
+                        if let Some(size) = decoded_size {
+                            let _event = trace::span("compression", "zstd decode");
+                            let mut decoder = compression::decoder(size);
+                            let mut writer = decoder.writer(&mut dest);
+                            while let Some(bytes) = stream.try_next().await? {
+                                writer.write_all(&bytes)?;
+                            }
+                            writer
+                                .finish()
+                                .map_err(|e| anyhow::anyhow!("decoding zstd: {e}"))?;
+                            ensure!(dest.metadata()?.len() == size, "truncated remote blob");
+                        } else {
+                            while let Some(bytes) = stream.try_next().await? {
+                                dest.write_all(&bytes)?;
+                            }
                         }
                     } else if let Some((client, base)) = http_put {
                         let file = tokio::fs::File::open(path).await?;
@@ -154,16 +220,37 @@ impl Remote {
             tokio::runtime::Handle::try_current()?.block_on(client.fetch(id))?
         } else {
             let tmp = NamedTempFile::new_in(".anvix")?;
-            self.transfer(&format!("ac/{id}"), tmp.path(), false)?;
+            self.transfer(&format!("ac/{id}"), tmp.path(), false, None)?;
             (fs::read(tmp.path())?, BTreeMap::new())
         };
-        let (checksum, entries): (String, Manifest) = serde_json::from_slice(&data)?;
+        // Old manifests refer only to identity blobs. A compressed manifest
+        // records original sizes by digest and checks the mapping with
+        // the same checksum scheme as the original action manifest.
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Index {
+            Raw(String, Manifest),
+            Zstd(String, Manifest, BTreeMap<String, u64>),
+        }
+        let (entries, sizes) = match serde_json::from_slice(&data)? {
+            Index::Raw(checksum, entries) => {
+                ensure!(key((id, &entries))? == checksum, "invalid remote checksum");
+                (entries, BTreeMap::new())
+            }
+            Index::Zstd(checksum, entries, sizes) => {
+                ensure!(
+                    matches!(self.backend, Backend::Network { .. })
+                        && key((id, &entries, &sizes))? == checksum,
+                    "invalid zstd manifest"
+                );
+                (entries, sizes)
+            }
+        };
         ensure!(
-            key((id, &entries))? == checksum
-                && entries.contains_key(Path::new(match outputs {
-                    Outputs::Script(..) => "success",
-                    Outputs::Generated(out) => out,
-                })),
+            entries.contains_key(Path::new(match outputs {
+                Outputs::Script(..) => "success",
+                Outputs::Generated(out) => out,
+            })),
             "invalid remote manifest"
         );
         let matches = |list: &[String], file: &Path| {
@@ -202,9 +289,15 @@ impl Remote {
                 fs::create_dir_all(dest.parent().unwrap())?;
                 if let Backend::Reapi(client) = &self.backend {
                     let digest = remote_files.get(rel).context("missing REAPI output")?;
-                    tokio::runtime::Handle::try_current()?.block_on(client.read(digest, &dest))?;
+                    tokio::runtime::Handle::try_current()?.block_on(client.read(
+                        digest,
+                        &dest,
+                        self.level != 0,
+                    ))?;
                 } else {
-                    self.transfer(&format!("cas/{}", entry.digest), &dest, false)?;
+                    let size = sizes.get(&entry.digest).copied();
+                    let prefix = if size.is_some() { "cas/zstd" } else { "cas" };
+                    self.transfer(&format!("{prefix}/{}", entry.digest), &dest, false, size)?;
                 }
                 ensure!(hash(&dest)? == entry.digest, "remote digest mismatch");
                 platform::set_mode(&fs::File::open(dest)?, entry.mode)?;
@@ -221,17 +314,39 @@ impl Remote {
     fn upload(&self, id: &str, entries: &Manifest, dir: &Path, outputs: &Outputs) -> Result<()> {
         if let Backend::Reapi(client) = &self.backend {
             return tokio::runtime::Handle::try_current()?
-                .block_on(client.upload(id, entries, dir));
+                .block_on(client.upload(id, entries, dir, self.level));
         }
+        let mut sizes = BTreeMap::new();
+        let mut encoder = compression::Encoder::new(self.level);
         let mut sent = std::collections::BTreeSet::new();
         for (file, entry) in entries {
             if !(matches!(outputs, Outputs::Script(..)) && file == Path::new("success"))
                 && sent.insert(&entry.digest)
             {
-                self.transfer(&format!("cas/{}", entry.digest), &blob(entry)?, true)?;
+                let src = blob(entry)?;
+                if matches!(self.backend, Backend::Network { .. })
+                    && let Some(temp) = encoder.encode(&src)?
+                {
+                    self.transfer(
+                        &format!("cas/zstd/{}", entry.digest),
+                        temp.path(),
+                        true,
+                        None,
+                    )?;
+                    sizes.insert(&entry.digest, src.metadata()?.len());
+                } else {
+                    self.transfer(&format!("cas/{}", entry.digest), &src, true, None)?;
+                }
             }
         }
-        self.transfer(&format!("ac/{id}"), &dir.with_extension("json"), true)
+        let key_path = format!("ac/{id}");
+        if sizes.is_empty() {
+            self.transfer(&key_path, &dir.with_extension("json"), true, None)
+        } else {
+            let mut tmp = NamedTempFile::new_in(".anvix")?;
+            serde_json::to_writer(&mut tmp, &(key((id, entries, &sizes))?, entries, sizes))?;
+            self.transfer(&key_path, tmp.path(), true, None)
+        }
     }
 }
 
