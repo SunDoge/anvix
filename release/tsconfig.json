@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "moduleDetection": "legacy",
+    "noEmit": true,
+    "rootDir": ".."
+  },
+  "display": "Anvix build scripts (9dcf579114df55f8)",
+  "extends": "../template.json",
+  "files": [
+    "BUILD.ts",
+    "../sdk/core.ts",
+    "../sdk/cc.ts",
+    "../sdk/cargo.ts",
+    "../sdk/uv.ts",
+    "../sdk/tools.ts",
+    "../sdk/scripts.ts",
+    "../sdk/workspace.ts"
+  ],
+  "include": [
+    "rules/**/*.ts"
+  ]
+}

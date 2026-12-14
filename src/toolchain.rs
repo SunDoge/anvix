@@ -1,13 +1,26 @@
 use super::*;
 
-pub fn bundle(dest: &Path) -> Result<()> {
+pub fn bundle(dest: &Path, binary: Option<PathBuf>) -> Result<()> {
     let parent = dest
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     fs::create_dir_all(parent)?;
     let stage = tempfile::tempdir_in(parent)?;
-    fs::copy(env::current_exe()?, stage.path().join("anvix"))?;
+    let source = match binary {
+        Some(path) => path,
+        None => platform::running_image()?,
+    };
+    let binary = if source
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
+    {
+        "anvix.exe"
+    } else {
+        "anvix"
+    };
+    fs::copy(&source, stage.path().join(binary))?;
+    fs::write(stage.path().join("LICENSE"), include_bytes!("../LICENSE"))?;
     fs::write(
         stage.path().join("tsrs-LICENSE"),
         include_bytes!("../notices/tsrs-LICENSE"),
@@ -16,15 +29,9 @@ pub fn bundle(dest: &Path) -> Result<()> {
         stage.path().join("tsrs-NOTICE"),
         include_bytes!("../notices/tsrs-NOTICE"),
     )?;
-    rustix::fs::renameat_with(
-        rustix::fs::CWD,
-        stage.path(),
-        rustix::fs::CWD,
-        dest,
-        rustix::fs::RenameFlags::NOREPLACE,
-    )
-    .with_context(|| format!("bundle requires a new directory: {}", dest.display()))?;
-    println!("{}", dest.join("anvix").display());
+    platform::publish_directory(stage.path(), dest)
+        .with_context(|| format!("bundle requires a new directory: {}", dest.display()))?;
+    println!("{}", dest.join(binary).display());
     Ok(())
 }
 
@@ -38,9 +45,34 @@ pub fn list(json: bool) -> Result<()> {
         version: String,
     }
     let tools = [
-        "rustc", "cargo", "gcc", "g++", "clang", "clang++", "python3", "uv", "go", "zig", "java",
-        "javac", "jar", "dotnet", "dart", "node", "npm", "pnpm", "bun", "deno", "perl", "tclsh",
-        "bash", "protoc", "buf", "flatc", "tsrs",
+        "rustc",
+        "cargo",
+        "cargo-zigbuild",
+        "gcc",
+        "g++",
+        "clang",
+        "clang++",
+        "python3",
+        "uv",
+        "go",
+        "zig",
+        "java",
+        "javac",
+        "jar",
+        "dotnet",
+        "dart",
+        "node",
+        "npm",
+        "pnpm",
+        "bun",
+        "deno",
+        "perl",
+        "tclsh",
+        "bash",
+        "protoc",
+        "buf",
+        "flatc",
+        "tsrs",
     ];
     let installed: BTreeMap<_, _> = tools
         .par_iter()
@@ -50,7 +82,7 @@ pub fn list(json: bool) -> Result<()> {
                     name,
                     Installed {
                         path: env::current_exe().ok()?,
-                        version: format!("embedded TypeScript {}", tsrs_core::version()),
+                        version: format!("embedded TypeScript {}", typescript::version()),
                     },
                 ));
             }
@@ -99,4 +131,12 @@ pub fn list(json: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+pub fn prefix(tool: &str) -> &'static [&'static str] {
+    if tool == "tsrs" { &["tsrs", "--"] } else { &[] }
+}
+
+pub fn compiler_fingerprint() -> Result<String> {
+    hash(&platform::running_image()?)
 }

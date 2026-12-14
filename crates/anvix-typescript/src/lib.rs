@@ -1,8 +1,10 @@
 //! In-process TypeScript frontend. Only the declared files and embedded libs
 //! exist in this filesystem, including during module and config resolution.
-use super::*;
+use anyhow::{Context as _, Result, bail, ensure};
 use std::sync::{Arc, Mutex};
+use std::{collections::BTreeMap, fs, path::Path};
 use tsrs_compiler::{self as compiler, diagnosticwriter};
+pub use tsrs_core::version;
 use tsrs_core::{P, tspath::ComparePathsOptions};
 use tsrs_incremental::{self as incremental, emit::ProgramLike};
 use tsrs_tsoptions::ParseConfigHost;
@@ -44,7 +46,11 @@ impl Snapshot {
     }
 }
 
-pub fn compile(mut files: Modules, previous: Option<Snapshot>, package: &Path) -> Result<Snapshot> {
+pub fn compile(
+    mut files: Modules,
+    previous: Option<Snapshot>,
+    mut on_check: impl FnMut(&str, bool),
+) -> Result<Snapshot> {
     let mut saved = previous.unwrap_or_default();
     // A BOM-only edit changes the action hash but not tsrs's normalized
     // input. With no affected files tsrs emits neither new JS nor new info.
@@ -141,8 +147,7 @@ pub fn compile(mut files: Modules, previous: Option<Snapshot>, package: &Path) -
             let reused = old
                 .and_then(|p| p.snapshot.semantic_diagnostics_per_file.load(path))
                 .is_some_and(|before| Arc::ptr_eq(&before, &now));
-            trace::span("ts-check", &package.join(relative).to_string_lossy()).outcome =
-                if reused { "reused" } else { "checked" };
+            on_check(relative, reused);
         }
         report(errors)?;
         let output = Mutex::new(saved);
@@ -193,10 +198,18 @@ pub fn driver(args: Vec<String>) -> Result<()> {
     Ok(())
 }
 
-pub fn prefix(tool: &str) -> &'static [&'static str] {
-    if tool == "tsrs" { &["tsrs", "--"] } else { &[] }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-pub fn fingerprint() -> Result<String> {
-    hash(&env::current_exe()?)
+    #[test]
+    fn unused_rule_files_still_receive_semantic_checks() {
+        let files = Modules::from([
+            ("tsconfig.json".into(), r#"{"compilerOptions":{"strict":true,"incremental":true,"tsBuildInfoFile":"anvix.tsbuildinfo","outDir":"/js"},"files":["BUILD.ts","rules/unused.ts"]}"#.into()),
+            ("BUILD.ts".into(), "export {};".into()),
+            ("rules/unused.ts".into(), "export const bad: number = 'bad';".into()),
+        ]);
+        let error = compile(files, None, |_, _| {}).err().expect("type error");
+        assert!(error.to_string().contains("TS2322"), "{error}");
+    }
 }

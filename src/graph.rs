@@ -344,11 +344,12 @@ impl Loader<'_> {
 }
 
 fn collect_packages(dir: &Path, requests: &mut Vec<String>) -> Result<()> {
-    if dir.join("BUILD.ts").is_file() {
+    if files::has_graph(dir) {
         let path = dir
             .strip_prefix(".")?
             .to_str()
-            .context("non-UTF8 package")?;
+            .context("non-UTF8 package")?
+            .replace(std::path::MAIN_SEPARATOR, "/");
         requests.push(format!("//{path}:all"));
     }
     for entry in fs::read_dir(dir)? {
@@ -422,7 +423,7 @@ impl Graph {
                 expanded.push(request.clone());
             }
         }
-        if Path::new("BUILD.ts").is_file()
+        if files::has_graph(Path::new("."))
             && (scope.active()
                 || requests
                     .iter()

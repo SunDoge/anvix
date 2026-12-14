@@ -1,129 +1,15 @@
-//! Daemon-local freshness guards. Drain the kernel queue synchronously under
-//! the build lock, before looking up any work from an earlier request.
 use super::*;
-use inotify::{EventMask, Inotify, WatchMask};
-use std::{
-    cell::RefCell,
-    io,
-    sync::atomic::{AtomicU64, Ordering::Relaxed},
-};
+#[cfg(target_os = "linux")]
+pub use platform::changes::{Workspace, epoch, structure};
+use std::{cell::RefCell, io};
 
-static EPOCH: AtomicU64 = AtomicU64::new(0);
-static STRUCTURE: AtomicU64 = AtomicU64::new(0);
-
+#[cfg(not(target_os = "linux"))]
 pub fn epoch() -> Option<u64> {
-    let n = EPOCH.load(Relaxed);
-    (n != 0).then_some(n)
+    None
 }
+#[cfg(not(target_os = "linux"))]
 pub fn structure() -> Option<u64> {
-    epoch().map(|_| STRUCTURE.load(Relaxed))
-}
-
-#[derive(Default)]
-pub struct Workspace {
-    queue: Option<Inotify>,
-    generation: u64,
-}
-
-fn watch_tree(queue: &Inotify, dir: &Path) -> io::Result<()> {
-    queue.watches().add(
-        dir,
-        WatchMask::ATTRIB
-            | WatchMask::CREATE
-            | WatchMask::DELETE
-            | WatchMask::MOVE
-            | WatchMask::MODIFY
-            | WatchMask::CLOSE_WRITE
-            | WatchMask::DELETE_SELF
-            | WatchMask::MOVE_SELF
-            | WatchMask::DONT_FOLLOW
-            | WatchMask::ONLYDIR,
-    )?;
-    for item in fs::read_dir(dir)? {
-        let item = item?;
-        if item.file_type()?.is_dir() && !files::ignored(&item.path()) {
-            watch_tree(queue, &item.path())?;
-        }
-    }
-    Ok(())
-}
-
-#[derive(Default)]
-struct Changes {
-    data: bool,
-    structure: bool,
-}
-
-fn drain(queue: &mut Inotify) -> io::Result<Changes> {
-    let mut changes = Changes::default();
-    let mut buf = [0u8; 16384];
-    loop {
-        match queue.read_events(&mut buf) {
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(changes),
-            Err(e) => return Err(e),
-            Ok(events) => {
-                for event in events {
-                    let Some(name) = event.name else {
-                        // Includes queue overflow, unmount and lost watches.
-                        return Err(io::Error::other("watch invalidated"));
-                    };
-                    if files::ignored(Path::new(name)) {
-                        continue;
-                    }
-                    changes.data = true;
-                    if event.mask.intersects(
-                        EventMask::CREATE
-                            | EventMask::DELETE
-                            | EventMask::MOVED_FROM
-                            | EventMask::MOVED_TO,
-                    ) {
-                        if event.mask.contains(EventMask::ISDIR) {
-                            return Err(io::Error::other("directory tree changed"));
-                        }
-                        changes.structure = true;
-                    }
-                }
-            }
-        }
-    }
-}
-
-impl Workspace {
-    pub fn same_layout(&mut self) -> bool {
-        if env::var_os("ANVIX_REHASH").is_some() {
-            return false;
-        }
-        let mut layout = false;
-        if let Some(q) = self.queue.as_mut()
-            && let Ok(changes) = drain(q)
-        {
-            if !changes.data {
-                return true;
-            }
-            layout = !changes.structure;
-            if changes.structure {
-                STRUCTURE.fetch_add(1, Relaxed);
-            }
-        } else {
-            self.queue = Inotify::init()
-                .and_then(|q| {
-                    watch_tree(&q, Path::new("."))?;
-                    Ok(q)
-                })
-                .ok();
-            STRUCTURE.fetch_add(1, Relaxed);
-        }
-        self.generation += 1;
-        EPOCH.store(
-            if self.queue.is_some() {
-                self.generation
-            } else {
-                0
-            },
-            Relaxed,
-        );
-        layout
-    }
+    None
 }
 
 // Verify external configuration, tool choices and explicit dependencies even
@@ -158,9 +44,11 @@ impl Snapshot {
 }
 
 thread_local! { static ANALYSIS: RefCell<Option<Snapshot>> = const {RefCell::new(None)}; }
+#[cfg(target_os = "linux")]
 pub fn start_analysis() {
     ANALYSIS.set(epoch().map(|_| Snapshot::default()));
 }
+#[cfg(target_os = "linux")]
 pub fn finish_analysis() -> Option<Snapshot> {
     ANALYSIS.take()
 }
@@ -229,21 +117,5 @@ mod tests {
         ] {
             assert!(parse(s).is_none());
         }
-    }
-
-    #[test]
-    fn lost_directory_watch_requires_rescan() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut queue = Inotify::init().unwrap();
-        watch_tree(&queue, tmp.path()).unwrap();
-        assert!(!drain(&mut queue).unwrap().data);
-        let file = tmp.path().join("file");
-        fs::write(&file, "first").unwrap();
-        assert!(drain(&mut queue).unwrap().structure);
-        fs::write(file, "second").unwrap();
-        let changes = drain(&mut queue).unwrap();
-        assert!(changes.data && !changes.structure);
-        tmp.close().unwrap();
-        assert!(drain(&mut queue).is_err());
     }
 }

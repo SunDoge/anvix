@@ -437,6 +437,11 @@ fn bundle_checks_types_without_path_or_node() {
     let tmp = tempdir().unwrap();
     let dir = tmp.path();
     cli(dir, &["bundle", "tools"], true);
+    for name in ["LICENSE", "notices/tsrs-LICENSE", "notices/tsrs-NOTICE"] {
+        let original = Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
+        let bundled = dir.join("tools").join(original.file_name().unwrap());
+        assert_eq!(fs::read(bundled).unwrap(), fs::read(original).unwrap());
+    }
     cli(dir, &["bundle", "tools"], false);
     fs::write(
         dir.join("BUILD.ts"),
@@ -1760,4 +1765,74 @@ fn workspace_handles_compose_with_native_rules_and_typed_helpers() {
         nodes["//packages/lib:build"]["deps"],
         serde_json::json!(["//:sdk"])
     );
+}
+
+#[test]
+fn editor_projects_are_isolated_and_preserve_user_files() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    for name in ["app", "app/lib", "node_modules/dep", "target/output"] {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("BUILD.ts"), "throw new Error('never execute');").unwrap();
+    }
+    let app = root.join("app");
+    let config = app.join("tsconfig.json");
+    let custom = "// app\n{\"include\":[\"src\"]}";
+    fs::write(&config, custom).unwrap();
+    fs::write(app.join("rules.ts"), "old").unwrap();
+    let output = cli(root, &["tsconfig", "."], true);
+    assert!(output.contains("Checked 2"));
+    assert_eq!(fs::read_to_string(&config).unwrap(), custom);
+    assert_eq!(fs::read_to_string(app.join("rules.ts")).unwrap(), "old");
+    let sdk = fs::read_to_string(root.join(".anvix/editor/rules.ts")).unwrap();
+    for file in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk")).unwrap() {
+        let source = fs::read_to_string(file.unwrap().path()).unwrap();
+        assert!(sdk.contains(&source));
+    }
+    let child = app.join("lib/tsconfig.json");
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(&child).unwrap()).unwrap();
+    assert_eq!(
+        value["files"],
+        serde_json::json!(["BUILD.ts", "../../.anvix/editor/rules.ts"])
+    );
+    assert_eq!(value["compilerOptions"]["strict"], true);
+    assert!(!cli(root, &["tsconfig"], true).contains("Generated"));
+    let sidecar = app.join("tsconfig.anvix.json");
+    fs::write(&sidecar, "{}").unwrap();
+    assert!(cli(root, &["tsconfig"], false).contains("refusing to overwrite"));
+    assert_eq!(fs::read_to_string(sidecar).unwrap(), "{}");
+}
+
+#[test]
+fn editor_refreshes_starter_but_keeps_local_edits() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("build.ts"), "").unwrap();
+    fs::write(dir.join("Cargo.toml"), "").unwrap();
+    let path = dir.join("tsconfig.json");
+    fs::write(&path, include_str!("../template.json")).unwrap();
+    cli(dir, &["tsconfig"], true);
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("./.anvix/editor/anvix.d.ts"));
+    let edited = text.replace("\"strict\": true", "\"strict\": false");
+    fs::write(&path, &edited).unwrap();
+    cli(dir, &["tsconfig"], true);
+    assert_eq!(fs::read_to_string(path).unwrap(), edited);
+    assert!(dir.join("tsconfig.anvix.json").exists());
+}
+
+#[test]
+fn bundle_foreign_executable_without_running_it() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("foreign.exe"), b"foreign binary").unwrap();
+    cli(dir, &["bundle", "dist", "--binary", "foreign.exe"], true);
+    assert_eq!(
+        fs::read(dir.join("dist/anvix.exe")).unwrap(),
+        b"foreign binary"
+    );
+    assert!(dir.join("dist/LICENSE").is_file());
+    assert!(!dir.join("dist/anvix").exists());
+    cli(dir, &["bundle", "dist", "--binary", "foreign.exe"], false);
 }

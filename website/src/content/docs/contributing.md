@@ -1,0 +1,61 @@
+---
+title: 从源码构建 Anvix
+---
+
+Rust 代码使用 Cargo workspace。根包 `anvix` 负责 CLI、构建图和调度。`crates/anvix-typescript` 负责 tsrs 类型检查和增量编译，`crates/anvix-runtime` 提供内置 SDK、文件匹配和 QuickJS 执行环境。`crates/anvix-platform` 封装文件指纹、复制、目录发布、Linux 文件事件和服务进程管理。三个内部库随 CLI 一起交付。可以用 `cargo test --workspace --locked` 测试全部成员，或用 `cargo test -p anvix-runtime` 单独测试一个库。
+
+在 Linux x86_64 glibc 上准备 rustup、GCC/G++、binutils、GNU Make 和 GNU sed。首次启动需要网络或已有依赖缓存。在仓库根目录运行：
+
+```sh
+./anvix check
+./anvix query
+./anvix plan :dist
+./anvix build :anvix
+./anvix run :anvix -- --version
+./anvix test
+./anvix test :fmt :lint
+```
+
+[根构建文件](https://github.com/SunDoge/anvix/blob/main/BUILD.ts) 管理本仓库。启动脚本在缺少 `target/release/anvix` 时调用 Cargo 编译第一份 CLI，构建 Anvix 本身无需 npm。之后开发时运行 `./anvix build :anvix` 更新 CLI。修改内置 SDK 或编译器接口导致旧 CLI 无法解析新的 BUILD.ts 时，可以用 `ANVIX_BOOTSTRAP=1 ./anvix build :anvix` 强制引导。
+
+| 目标 | 执行内容 |
+| --- | --- |
+| `:anvix` | 调用 cargo build --locked，读取 Cargo 的 JSON 产物消息，保存当前二进制的独立快照 |
+| `:dist` | 生成单文件 CLI、Anvix 许可证及 tsrs 许可和声明文件，输出路径见 `//:dist` 行 |
+| `//release:archive` | 用 GNU tar 将 :dist 打包成可由 mise 安装的 Linux x86_64 压缩包 |
+| `:tests` | 执行整个 Cargo 工作区的单元、集成和文档测试 |
+| `:selfhost` | 让刚生成的 CLI 再次构建自身 |
+| `:dist_check` | 用打包的 CLI 在清空环境变量、PATH 不可用时检查示例 |
+| `:graph_example` | 用新 CLI 构建并测试跨包 C++ 示例 |
+| `:cross` | 手动验证 Linux ARM64 产物，需 stable Rust 的 aarch64-unknown-linux-gnu 标准库、cargo-zigbuild、Zig、Go 和 readelf |
+| `:fmt`、`:lint` | 手动运行 rustfmt、Clippy，需安装对应 rustup 组件 |
+| `:smoke`、`:smoke_full` | 手动使用本次产物回归测试播放器，完整版还覆盖 Vulkan 和 .NET |
+
+
+## 运行测试
+
+```sh
+./anvix test
+./anvix test :fmt :lint
+./anvix test :smoke
+./anvix test :smoke_full
+```
+
+集成测试在临时目录中验证增量失效、缓存修复、TS 诊断、C/C++ 编译、Cargo 工具产物和包内测试。最后两个目标需要 FFmpeg，完整版还依赖 .NET 8 和 Vulkan/libplacebo。
+## 开发文档站
+
+文档使用 Bun 工作区和 Astro Starlight，内容在 `website/src/content/docs/`。准备好 Bun 和 Node.js 后，在仓库根目录运行以下命令。
+
+```sh
+bun install --frozen-lockfile
+./anvix run //website:dev
+```
+
+开发服务器支持热更新。停止服务器后，用以下命令检查并构建静态站点。
+
+```sh
+./anvix test //website:check
+./anvix build //website:build
+```
+
+根目录的 `BUILD.ts` 用 `js_workspace` 声明站点任务。构建依赖 Astro 和 TypeScript 检查，产物写入 `website/dist/`。在 `website/` 下运行 `bun run preview` 可预览静态站点和搜索功能。

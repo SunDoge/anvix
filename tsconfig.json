@@ -1,5 +1,22 @@
 {
+  "compilerOptions": {
+    "moduleDetection": "legacy",
+    "noEmit": true,
+    "rootDir": "."
+  },
+  "display": "Anvix build scripts (055335fc33a35d8c)",
   "extends": "./template.json",
-  "compilerOptions": { "noEmit": true },
-  "include": ["BUILD.ts", "release/BUILD.ts", "rules.ts", "rules/**/*.ts"]
+  "files": [
+    "BUILD.ts",
+    "./sdk/core.ts",
+    "./sdk/cc.ts",
+    "./sdk/cargo.ts",
+    "./sdk/uv.ts",
+    "./sdk/tools.ts",
+    "./sdk/scripts.ts",
+    "./sdk/workspace.ts"
+  ],
+  "include": [
+    "rules/**/*.ts"
+  ]
 }

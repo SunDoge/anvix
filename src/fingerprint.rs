@@ -1,21 +1,20 @@
-//! Persistent fingerprints for a single Linux workspace. The project lock
+//! Persistent fingerprints for one workspace. The project lock
 //! serializes writers across processes. Only the SQLite connection needs a global lock.
 use super::*;
 use rusqlite::{Connection, OptionalExtension, params};
-use std::{
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
-    sync::{
-        Mutex, OnceLock,
-        atomic::{AtomicU64, Ordering::Relaxed},
-    },
+use std::sync::{
+    Mutex, OnceLock,
+    atomic::{AtomicU64, Ordering::Relaxed},
 };
 
 // The worker handles exactly one workspace. Keep a bounded set of stable
 // fingerprints between requests, without keeping a SQLite connection open.
+#[cfg(target_os = "linux")]
 const HOT_CAPACITY: usize = 16_384;
 type HotIndex = quick_cache::sync::Cache<[u8; 56], blake3::Hash>;
 static HOT: OnceLock<HotIndex> = OnceLock::new();
 
+#[cfg(target_os = "linux")]
 pub fn enable_memory_index() {
     HOT.get_or_init(|| HotIndex::new(HOT_CAPACITY));
 }
@@ -31,12 +30,8 @@ static DB: Mutex<Option<Connection>> = Mutex::new(None);
 // metadata from the same filesystem tick as the start of this build.
 static CUTOFF: AtomicU64 = AtomicU64::new(0);
 
-fn ctime(meta: &fs::Metadata) -> u64 {
-    (meta.ctime() as u64)
-        .saturating_mul(1_000_000_000)
-        .saturating_add(meta.ctime_nsec() as u64)
-}
-
+use platform::ctime;
+pub(super) use platform::stamp;
 static BYTES: AtomicU64 = AtomicU64::new(0);
 static HASHED: AtomicU64 = AtomicU64::new(0);
 static MEMORY_HITS: AtomicU64 = AtomicU64::new(0);
@@ -107,22 +102,6 @@ impl Drop for Index {
     }
 }
 
-pub(super) fn stamp(meta: &fs::Metadata) -> [u8; 56] {
-    let mut bytes = [0; 56];
-    for (dst, n) in bytes.as_chunks_mut::<8>().0.iter_mut().zip([
-        meta.dev(),
-        meta.ino(),
-        meta.len(),
-        meta.mtime() as u64,
-        meta.mtime_nsec() as u64,
-        meta.ctime() as u64,
-        meta.ctime_nsec() as u64,
-    ]) {
-        dst.copy_from_slice(&n.to_le_bytes());
-    }
-    bytes
-}
-
 pub(super) fn recent(meta: &fs::Metadata) -> bool {
     ctime(meta) >= CUTOFF.load(Relaxed)
 }
@@ -134,7 +113,7 @@ pub fn hash(path: &Path) -> Result<String> {
 
 pub fn digest(path: &Path, meta: &fs::Metadata) -> Result<blake3::Hash> {
     ensure!(meta.is_file(), "expected file: {}", path.display());
-    let name = path.as_os_str().as_bytes();
+    let name = path.as_os_str().as_encoded_bytes();
     let before = stamp(meta);
     let stable = !recent(meta);
     if stable && env::var_os("ANVIX_REHASH").is_none() {

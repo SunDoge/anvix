@@ -1,0 +1,16 @@
+[package]
+name = "anvix-typescript"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+tsrs_compiler = "=7.1.0-rc.4"
+tsrs_core = "=7.1.0-rc.4"
+tsrs_tsoptions = "=7.1.0-rc.4"
+tsrs_incremental = "=7.1.0-rc.4"
+tsrs_execute = "=7.1.0-rc.4"
+tsrs_vfs = "=7.1.0-rc.4"

@@ -1,19 +1,35 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+exclude = ["examples/player", "examples/score"]
+
+[workspace.package]
+license = "Apache-2.0"
+edition = "2024"
+
+[workspace.dependencies]
+anyhow="1"
+serde_json="1"
+glob = "0.3"
+
 [package]
 name="anvix"
-edition="2024"
+edition.workspace = true
+license.workspace = true
 version = "0.1.0"
 [dependencies]
-rquickjs={version="=0.11.0",features=["loader"]}
+anvix-platform = { path = "crates/anvix-platform" }
+anvix-runtime = { path = "crates/anvix-runtime" }
+anvix-typescript = { path = "crates/anvix-typescript" }
 serde={version="1",features=["derive"]}
-serde_json="1"
-anyhow="1"
+serde_json.workspace = true
+anyhow.workspace = true
 cargo_metadata = "0.23.1"
 toml = {version="1",default-features=false,features=["parse","serde","std"]}
 blake3 = "1.8"
 rusqlite = "0.40"
-rustix = { version = "1.1", features = ["fs","net","process","stdio","event"] }
-notify = "8.2"
-glob = "0.3"
+notify = { version = "8.2", default-features = false, features = ["macos_kqueue"] }
+glob.workspace = true
 rayon = "1.11"
 tempfile = "3"
 dice = { git = "https://github.com/facebook/buck2", rev = "7e13feff11289c4564c0d6b23649c09227af1bd0" }
@@ -23,16 +39,11 @@ tokio = { version="1", features=["rt","sync"] }
 async-trait = "0.1"
 derive_more = {version="2", features=["display"]}
 usage-rs = { version = "7.6.0", default-features = false, features = ["help", "diagnostics", "completions"] }
-tsrs_compiler = "=7.1.0-rc.4"
-tsrs_core = "=7.1.0-rc.4"
-tsrs_tsoptions = "=7.1.0-rc.4"
-tsrs_incremental = "=7.1.0-rc.4"
-tsrs_execute = "=7.1.0-rc.4"
-tsrs_vfs = "=7.1.0-rc.4"
 quick_cache = "0.8.0"
-inotify = { version = "0.11.5", default-features = false }
 jobserver = "0.1.35"
-signal-hook = "0.4.5"
 yaml-rust2 = { version = "0.13.2", default-features = false }
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", features = ["fs","net","process","stdio","event"] }
+
 [profile.release]
 opt-level=2

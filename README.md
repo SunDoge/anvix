@@ -1,10 +1,12 @@
 # Anvix
 
-Anvix 是一个 Linux 本地构建系统。用 TypeScript 声明目标，tsrs 做解析、严格类型检查和 ESM 编译，QuickJS 执行声明，Buck2 DICE 计算依赖并调度独立动作。Rust 项目可以直接使用 Cargo，也可以用 `build.ts` 扩展单二进制项目。
+Anvix 是一个以 Linux 为主要平台的本地构建系统。macOS 和 Windows CLI 目前处于实验阶段。用 TypeScript 声明目标，tsrs 做解析、严格类型检查和 ESM 编译，QuickJS 执行声明，Buck2 DICE 计算依赖并调度独立动作。Rust 项目可以直接使用 Cargo，也可以用 `build.ts` 扩展单二进制项目。
+
+[快速开始](website/src/content/docs/start.md) · [构建规则](website/src/content/docs/targets.md) · [编辑器配置](website/src/content/docs/editor.md) · [文档站开发](#开发文档站)
 
 ## 用 mise 安装
 
-[GitHub Releases](https://github.com/SunDoge/anvix/releases) 提供 Linux x86_64 GNU 预编译包，包含原生 tsrs 和 TypeScript 标准库。首版需要 glibc 2.35 或更高版本及 libgcc_s。
+[GitHub Releases](https://github.com/SunDoge/anvix/releases) 中的 v0.1.0 仅提供 Linux x86_64 GNU 预编译包，包含原生 tsrs 和 TypeScript 标准库，需要 glibc 2.35 或更高版本及 libgcc_s。后续多平台版本可按系统和架构选择压缩包，具体以该版本的附件为准。
 
 ```sh
 mise use -g github:SunDoge/anvix@0.1.0
@@ -13,7 +15,33 @@ anvix --version
 
 若使用 `@latest`，mise 的 `minimum_release_age` 设置可能会暂时过滤新版本。项目内固定版本可用 `mise use github:SunDoge/anvix@0.1.0`。手动安装 v0.1.0 时需保留相邻的 `libexec`。当前源码已把 tsrs 和标准库嵌入 `anvix`，只需将可执行文件放入 PATH。构建项目还需安装项目使用的工具链。
 
+## 编辑器配置
+
+运行 `anvix tsconfig` 为各包生成 TypeScript 项目，启用规则补全和定义跳转。已有自定义配置时，参见[编辑器指南](website/src/content/docs/editor.md)。
+
+## 开发文档站
+
+默认的 `./anvix build` 也会构建文档站，首次运行前请安装下面的依赖。只构建 CLI 可用 `./anvix build :anvix`。
+
+文档使用 Bun 工作区和 Astro Starlight，内容在 `website/src/content/docs/`。准备好 Bun 和 Node.js 后，在仓库根目录运行以下命令。
+
+```sh
+bun install --frozen-lockfile
+./anvix run //website:dev
+```
+
+开发服务器支持热更新。停止服务器后，用以下命令检查并构建静态站点。
+
+```sh
+./anvix test //website:check
+./anvix build //website:build
+```
+
+根目录的 `BUILD.ts` 用 `js_workspace` 声明站点任务。构建依赖 Astro 和 TypeScript 检查，产物写入 `website/dist/`。在 `website/` 下运行 `bun run preview` 可预览静态站点和搜索功能。
+
 ## 用 Anvix 开发 Anvix
+
+Rust 代码使用 Cargo workspace。根包 `anvix` 负责 CLI、构建图和调度。`crates/anvix-typescript` 负责 tsrs 类型检查和增量编译，`crates/anvix-runtime` 提供内置 SDK、文件匹配和 QuickJS 执行环境。`crates/anvix-platform` 封装文件指纹、复制、目录发布、Linux 文件事件和服务进程管理。三个内部库随 CLI 一起交付。可以用 `cargo test --workspace --locked` 测试全部成员，或用 `cargo test -p anvix-runtime` 单独测试一个库。
 
 在 Linux x86_64 glibc 上准备 rustup、GCC/G++、binutils、GNU Make 和 GNU sed。首次启动需要网络或已有依赖缓存。在仓库根目录运行：
 
@@ -21,20 +49,20 @@ anvix --version
 ./anvix check
 ./anvix query
 ./anvix plan :dist
-./anvix build
+./anvix build :anvix
 ./anvix run :anvix -- --version
 ./anvix test
 ./anvix test :fmt :lint
 ```
 
-[根构建文件](BUILD.ts) 管理本仓库。启动脚本在缺少 `target/release/anvix` 时调用 Cargo 编译第一份 CLI，构建 Anvix 本身无需 npm。之后开发时运行 `./anvix build :anvix` 更新 CLI。修改内置 SDK 或编译器接口导致旧 CLI 无法解析新的 BUILD.ts 时，可以用 `ANVIX_BOOTSTRAP=1 ./anvix build` 强制引导。
+[根构建文件](BUILD.ts) 管理本仓库。启动脚本在缺少 `target/release/anvix` 时调用 Cargo 编译第一份 CLI，构建 Anvix 本身无需 npm。之后开发时运行 `./anvix build :anvix` 更新 CLI。修改内置 SDK 或编译器接口导致旧 CLI 无法解析新的 BUILD.ts 时，可以用 `ANVIX_BOOTSTRAP=1 ./anvix build :anvix` 强制引导。
 
 | 目标 | 执行内容 |
 | --- | --- |
 | `:anvix` | 调用 cargo build --locked，读取 Cargo 的 JSON 产物消息，保存当前二进制的独立快照 |
-| `:dist` | 生成单文件 CLI 与 tsrs 许可证、声明文件，输出路径见 `//:dist` 行 |
+| `:dist` | 生成单文件 CLI、Anvix 许可证及 tsrs 许可和声明文件，输出路径见 `//:dist` 行 |
 | `//release:archive` | 用 GNU tar 将 :dist 打包成可由 mise 安装的 Linux x86_64 压缩包 |
-| `:tests` | 执行本仓库的 Rust 集成测试 |
+| `:tests` | 执行整个 Cargo 工作区的单元、集成和文档测试 |
 | `:selfhost` | 让刚生成的 CLI 再次构建自身 |
 | `:dist_check` | 用打包的 CLI 在清空环境变量、PATH 不可用时检查示例 |
 | `:graph_example` | 用新 CLI 构建并测试跨包 C++ 示例 |
@@ -87,6 +115,26 @@ cc_test({ name: "unit", srcs: ["test.cpp"], deps: [math] });
 - `glob(include, exclude?)` 返回按路径排序的包内文件，跳过子包、独立工作区、符号链接及构建缓存。每次分析时重新展开，所以增删匹配文件不需要修改 BUILD.ts。
 
 ## 交叉编译
+
+### 从 Linux 交叉构建 Anvix CLI
+
+在 Anvix 仓库根目录，给项目固定的 nightly 安装目标标准库。以下流程使用 Zig 0.17.1、cargo-zigbuild 0.24.1 和 GNU tar。
+
+```sh
+rustup target add x86_64-pc-windows-gnu aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-gnu
+./anvix build --target x86_64-pc-windows-gnu --zig //release:archive
+./anvix build --target aarch64-apple-darwin --zig //release:archive
+./anvix build --target x86_64-apple-darwin --zig //release:archive
+./anvix build --target aarch64-unknown-linux-gnu --zig //release:archive
+```
+
+只需要可执行文件时把目标换成 `:anvix`。构建 `//release:archive` 时，Anvix 为宿主机编译打包工具，由它执行 `bundle --binary` 复制目标文件和许可证。最后一行给出 `anvix-<triple>.tar.gz` 的缓存路径。发布工作流在同一台 Ubuntu runner 上构建 Linux x86_64 原生包和上述四个交叉编译包。
+
+macOS 与 Windows 支持处于实验阶段。两个平台默认前台执行，显式请求 Linux daemon 会报错。Windows 使用 Job Object 管理服务，重新计算文件内容哈希以验证缓存。Linux 保留 inotify、reflink 和常驻进程优化。
+
+Linux 构建 macOS CLI 时，根 `BUILD.ts` 通过目标专属的 Rust 链接参数引入 `crates/anvix-platform/darwin/` 下的文本链接声明，覆盖 tsrs 文件监听使用的 CoreFoundation 和 CoreServices 导入。它们仅描述符号，运行时由 macOS 提供实现。升级 tsrs 后需复核导入表。其他依赖 Apple 框架的项目仍可能需要完整 SDK。
+
+### 交叉构建其他项目
 
 在 Linux 宿主机上，用 `--target` 传入 Rust 目标三元组。对于有 Cargo.toml 的普通 Rust 二进制项目，可以直接在项目目录执行以下命令。
 
@@ -149,13 +197,13 @@ anvix compdb --target aarch64-unknown-linux-gnu --zig :core
 - 用 `cargo_workspace` 导入工作区，或用 `cargo_binary`、`cargo_library`、`cargo_test` 单独声明目标。详见[接入 Cargo 项目](#接入-cargo-项目)。
 - `genrule` 在包目录运行工具，每个 `args` 元素是独立参数。可使用 `{src:0}`、`{dep:0}`、`{out}`、`{dir}`、`{profile}` 引用输入、依赖产物、输出文件、动作目录及 Cargo 配置名。示例见 [lib/BUILD.ts](examples/graph/lib/BUILD.ts)。
 - `command_test` 支持将产物用作工具或参数，在依赖成功后执行，退出码非零时失败。设置 `manual: true` 后仅在显式选择时执行。
-- 使用 [规则 SDK](rules.ts) 的 `rule<Options, Info>` 定义自定义规则。每次 `ctx.actions.run` 生成一个有独立缓存的目标。默认使用调用方的目标名，中间动作须指定不同名称。返回的 Provider 可以携带类型化元数据和 Artifact，作为其他规则的依赖。跨包仍用标签引用主产物。见 [发行包规则](rules/distribution.ts)。
+- 使用 [规则 SDK](sdk/core.ts) 的 `rule<Options, Info>` 定义自定义规则。每次 `ctx.actions.run` 生成一个有独立缓存的目标。默认使用调用方的目标名，中间动作须指定不同名称。返回的 Provider 可以携带类型化元数据和 Artifact，作为其他规则的依赖。跨包仍用标签引用主产物。见 [发行包规则](rules/distribution.ts)。
 
 ## 类型检查
 
 每个包的入口和 `rules/` 下全部 `.ts` 文件一起交给 tsrs，包括未导入的模块和声明文件。共享函数放在包内 `rules/` 下，用相对路径导入，例如 `import { filters } from "./rules/video.ts"`。规则目录只接受 TypeScript。不要在构建声明中使用 `@ts-nocheck`、`@ts-ignore` 或 `@ts-expect-error`。
 
-两套入口使用内置 [编译选项](template.json) 和对应的 [规则 SDK](rules.ts) 或 [Cargo 声明](sdk.d.ts)。项目 tsconfig 和同名声明文件不会覆盖检查策略。开启 strict、索引访问检查、精确可选属性和声明文件检查。显式 any 和类型断言仍遵循 TypeScript 语义。QuickJS 只能导入本次编译产生的模块。所有选中包及其依赖都通过分析后才调度动作。Anvix 在进程内调用 tsrs，虚拟文件系统只包含本包构建脚本、内置配置、SDK 和标准库。编译器直接把 ESM 交给 QuickJS，并按输入、编译选项、SDK 和 CLI 指纹将模块集合持久化到本地缓存。QuickJS 在每次分析时执行 ESM。
+两套入口使用内置 [编译选项](template.json) 和对应的 [规则 SDK](sdk/core.ts) 或 [Cargo 声明](sdk.d.ts)。项目 tsconfig 和同名声明文件不会覆盖检查策略。开启 strict、索引访问检查、精确可选属性和声明文件检查。显式 any 和类型断言仍遵循 TypeScript 语义。QuickJS 只能导入本次编译产生的模块。所有选中包及其依赖都通过分析后才调度动作。Anvix 在进程内调用 tsrs，虚拟文件系统只包含本包构建脚本、内置配置、SDK 和标准库。编译器直接把 ESM 交给 QuickJS，并按输入、编译选项、SDK 和 CLI 指纹将模块集合持久化到本地缓存。QuickJS 在每次分析时执行 ESM。
 
 ### 文件级增量类型检查
 
@@ -174,13 +222,25 @@ daemon、watch 和独立 CLI 进程共享工作区缓存。类型错误不会覆
 env -i PATH=/missing "$PWD/target/anvix-linux-x86_64/anvix" check examples/graph
 ```
 
-运行时只需 `anvix`，复制到架构和系统库兼容的 Linux 主机并保留执行权限。分发时请一并保留 `tsrs-LICENSE` 和 `tsrs-NOTICE`。纯 C/C++ 项目可离线执行 check、plan 和 query，无需 Rust、Node 或 npm。含 Cargo 规则的项目还需 Cargo 读取元数据。实际构建仍需项目使用的工具链和 SDK。
+运行时只需 `anvix`，复制到架构和系统库兼容的 Linux 主机并保留执行权限。分发时请一并保留 `LICENSE`、`tsrs-LICENSE` 和 `tsrs-NOTICE`。纯 C/C++ 项目可离线执行 check、plan 和 query，无需 Rust、Node 或 npm。含 Cargo 规则的项目还需 Cargo 读取元数据。实际构建仍需项目使用的工具链和 SDK。
 
 `BUILD.ts` 和 `build.ts` 使用内嵌编译器，忽略 `TSRS` 与 `TSRS_LIB_PATH`。若项目显式声明 `tool: "tsrs"`，Anvix 会用独立的 `anvix tsrs -- …` 进程运行内嵌的 tsc 驱动，处理真实文件和项目提供的参数。可运行 `anvix tsrs -- --version` 查看版本。
 
 ### 发布
 
-[release-plz.toml](release-plz.toml) 使用 Git 标签管理版本，仅发布到 GitHub。维护者在 main 运行 `release-plz update`，审核并提交版本、锁文件与变更日志。发布提交标题以 `chore: release v` 开头，例如 `chore: release v0.1.0`。推送到 main 后，[Release 工作流](.github/workflows/release.yml) 在 Linux 上构建 `//release:archive`，验证版本和离线类型检查，通过 release-plz 创建标签和草稿，上传压缩包与 SHA256SUMS 后公开发布。也可以在 main 手动运行工作流。
+[release-plz.toml](release-plz.toml) 使用 Git 标签管理版本，仅发布到 GitHub。维护者在 main 运行 `release-plz update`，审核并提交版本、锁文件与变更日志。发布提交标题以 `chore: release v` 开头，例如 `chore: release v0.1.0`。推送到 main 后，[Release 工作流](.github/workflows/release.yml) 在 Ubuntu 上用 `//release:archive` 生成以下五个包。也可以在 main 手动运行工作流。
+
+| 系统 | 架构 | 发布附件 |
+| --- | --- | --- |
+| Linux GNU | x86_64 | `anvix-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux GNU | ARM64 | `anvix-aarch64-unknown-linux-gnu.tar.gz` |
+| macOS | Apple Silicon | `anvix-aarch64-apple-darwin.tar.gz` |
+| macOS | Intel | `anvix-x86_64-apple-darwin.tar.gz` |
+| Windows GNU | x64 | `anvix-x86_64-pc-windows-gnu.tar.gz` |
+
+工作流验证每个包的二进制格式、架构和许可证，并运行 Linux x86_64 CLI 检查版本和离线类型检查。其余四个包通过 Zig 交叉编译。macOS 和 Windows 支持仍处于实验阶段，工作流没有在这些系统上运行 CLI。
+
+全部构建成功后，release-plz 创建标签和草稿。工作流核对标签指向当前提交，上传五个压缩包和 `SHA256SUMS`，再下载草稿附件并校验。只有全部通过才会公开发布。
 
 ## 系统工具链
 
@@ -445,3 +505,7 @@ DICE 调度 C++ 和资源，g++ 的预处理结果用于追踪头文件。生成
 ```
 
 集成测试在临时目录中验证增量失效、缓存修复、TS 诊断、C/C++ 编译、Cargo 工具产物和包内测试。最后两个目标需要 FFmpeg，完整版还依赖 .NET 8 和 Vulkan/libplacebo。
+
+## 许可证
+
+Anvix 采用 [Apache License 2.0](LICENSE)（`Apache-2.0`）。第三方组件保留各自的许可证和声明。

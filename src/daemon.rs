@@ -191,7 +191,7 @@ async fn build(engine: &engine::Engine, resident: &mut Resident, req: Request) -
         true,
     );
     let (_lock, _index) = workspace()?;
-    if !resident.changes.same_layout() {
+    if !resident.changes.same_layout(files::ignored) {
         resident.graphs.clear();
     }
     let mut next;

@@ -1,0 +1,102 @@
+//! Execute compiled Anvix rules in a fresh QuickJS context.
+pub mod files;
+pub mod sdk;
+use anyhow::{Context as _, Result};
+use rquickjs::{
+    CatchResultExt, Context, Module, Runtime,
+    loader::{BuiltinLoader, BuiltinResolver},
+};
+use rquickjs::{Function, Object};
+use std::{cell::RefCell, rc::Rc};
+use std::{collections::BTreeMap, path::Path, time::Instant};
+
+pub fn evaluate(
+    modules: &BTreeMap<String, String>,
+    entry: &str,
+    package: &Path,
+    graph: bool,
+    target: Option<&str>,
+) -> Result<String> {
+    let rt = Runtime::new()?;
+    rt.set_memory_limit(64 * 1024 * 1024);
+    let start = Instant::now();
+    rt.set_interrupt_handler(Some(Box::new(move || start.elapsed().as_secs() > 2)));
+    let mut resolver = BuiltinResolver::default();
+    let mut loader = BuiltinLoader::default();
+    for (name, body) in modules {
+        resolver.add_module(name.as_str());
+        loader.add_module(name.as_str(), body.as_bytes());
+    }
+    rt.set_loader(resolver, loader);
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let source = modules.get(entry).context("missing compiled entry")?;
+    Context::full(&rt)?.with(|ctx| -> Result<()> {
+        let output = calls.clone();
+        let callback = Function::new(ctx.clone(), move |obj: Object<'_>| {
+            let json = obj
+                .ctx()
+                .json_stringify(obj.clone())?
+                .ok_or(rquickjs::Error::Unknown)?;
+            output.borrow_mut().push(json.to_string()?);
+            Ok::<_, rquickjs::Error>(())
+        })?;
+        if graph {
+            let host = Object::new(ctx.clone())?;
+            host.set("os", std::env::consts::OS)?;
+            host.set("arch", std::env::consts::ARCH)?;
+            ctx.globals().set("__host", host)?;
+            if let Some(triple) = target {
+                ctx.globals().set("__target", triple)?;
+            } else {
+                ctx.globals().set("__target", rquickjs::Undefined)?;
+            }
+            ctx.globals().set("__emit", callback)?;
+            let pkg = package.to_owned();
+            let glob = Function::new(
+                ctx.clone(),
+                move |ctx: rquickjs::Ctx<'_>, inc: Vec<String>, exc: Vec<String>| {
+                    files::glob(&pkg, inc, exc).map_err(|e| {
+                        rquickjs::Exception::throw_message(&ctx, &format!("glob: {e}"))
+                    })
+                },
+            )?;
+            ctx.globals().set("__glob", glob)?;
+            ctx.eval::<(), _>(
+                modules
+                    .get("anvix.js")
+                    .context("missing compiled SDK")?
+                    .as_bytes(),
+            )
+            .catch(&ctx)
+            .map_err(|e| anyhow::anyhow!("rule SDK: {e}"))?;
+        } else {
+            ctx.globals().set("build", callback)?;
+        }
+        Module::evaluate(ctx.clone(), entry.as_bytes(), source.as_bytes())
+            .and_then(|promise| promise.finish::<()>())
+            .catch(&ctx)
+            .map_err(|e| anyhow::anyhow!("{entry}: {e}"))?;
+        if graph {
+            // A task can acquire dependencies after its declaration.
+            let finish: Function = ctx.globals().get("__finishWorkspaces")?;
+            finish
+                .call::<_, ()>(())
+                .catch(&ctx)
+                .map_err(|e| anyhow::anyhow!("{entry}: {e}"))?;
+        }
+        Ok(())
+    })?;
+    Ok(format!("[{}]", calls.borrow().join(",")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_build_rejects_modules_outside_the_input_set() {
+        let entry = "build.js";
+        let modules = BTreeMap::from([(entry.into(), "import './outside.js';".into())]);
+        assert!(evaluate(&modules, entry, Path::new("."), false, None).is_err());
+    }
+}

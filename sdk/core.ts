@@ -1,0 +1,97 @@
+// Evaluated as a global script before BUILD.ts. Only these two primitives
+// cross the QuickJS boundary. Rules describe work and cannot execute tools.
+declare const __target: string | undefined;
+declare const __host: {readonly os: string; readonly arch: string};
+declare function __emit(value: object): void;
+declare function __glob(include: readonly string[], exclude: readonly string[]): string[];
+
+type Label = `:${string}` | `//${string}:${string}`;
+interface Artifact { readonly label: Label }
+type Dependency = Label | Artifact;
+type Provider<T extends object> = Artifact & Readonly<T>;
+
+interface Target {
+  name: string;
+  srcs?: readonly string[];
+  deps?: readonly Dependency[];
+}
+
+interface OutputFile { readonly path: string }
+interface Action extends Target {
+  tool: string | Artifact;
+  args: readonly (string | Artifact | OutputFile)[];
+  out: string | OutputFile;
+  env?: Readonly<Record<string, string>>;
+}
+
+function glob(include: readonly string[], exclude: readonly string[] = []): string[] {
+  return __glob(include, exclude);
+}
+
+function emitTarget(kind: string, target: Target): Artifact {
+  const deps = (target.deps ?? []).map(dep => typeof dep === "string" ? dep : dep.label);
+  __emit({ ...target, kind, deps });
+  return { label: `:${target.name}` };
+}
+
+function command(kind: string, options: Omit<Action, "out"> & {out?: string | OutputFile}) {
+  const {tool, args, out, ...rest} = options;
+  const deps = [...(options.deps ?? [])];
+  const reference = (artifact: Artifact) => {
+    deps.push(artifact);
+    return `{dep:${deps.length - 1}}`;
+  };
+  const lowered = {
+    ...rest,
+    tool: typeof tool === "string" ? tool : reference(tool),
+    args: args.map(arg => {
+      if (typeof arg === "string") return arg;
+      if ("label" in arg) return reference(arg);
+      if (arg !== out) throw Error("output must be declared by this action");
+      return "{out}";
+    }),
+    out: typeof out === "string" ? out : out?.path,
+    deps,
+  };
+  return emitTarget(kind, lowered);
+}
+function genrule(options: Action & {publish?: readonly string[]}) { return command("genrule", options); }
+function command_test(options: Omit<Action, "out"> & {manual?: boolean}) { return command("command_test", options); }
+
+interface RuleContext {
+  declareFile(path: string): OutputFile;
+  actions: { run(action: Omit<Action,"name"> & {name?:string}): Artifact };
+}
+
+// Intermediate actions get distinct labels. The primary action uses the
+// caller's target name, which can then be referenced across package boundaries.
+function rule<Options extends {name:string}, Info extends object>(definition: {
+  implementation(ctx: RuleContext, options: Options): Info;
+}): (options: Options) => Provider<Info> {
+  return options => {
+    let primary = false;
+    const info = definition.implementation({
+      declareFile: path => ({path}),
+      actions: {
+        run: action => {
+          const name = action.name ?? options.name;
+          if (name === options.name) primary = true;
+          return genrule({...action, name});
+        },
+      },
+    }, options);
+    if (!primary) throw Error(`rule ${options.name} must declare its primary action`);
+    return {...info, label: `:${options.name}` as Label};
+  };
+}
+
+// Native tools own their incremental state. A declared output is snapshotted
+// with its siblings, so a .NET assembly retains its runtime configuration.
+type ToolCommand = Omit<Action, "out">;
+function tool_build(options: ToolCommand & {out: string; executable?: boolean; launcher?: readonly [string, ...string[]]}): Artifact;
+function tool_build(options: ToolCommand): void;
+function tool_build(options: ToolCommand & {out?: string; executable?: boolean; launcher?: readonly [string, ...string[]]}): Artifact | void {
+  const result = command("tool_build", options);
+  if (options.out !== undefined) return result;
+}
+function command_run(options: ToolCommand): void { command("command_run", options); }

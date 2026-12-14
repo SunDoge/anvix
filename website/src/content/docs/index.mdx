@@ -1,0 +1,29 @@
+---
+title: Anvix
+description: 用 TypeScript 声明构建目标，统一调度 Rust、C++、Python 和前端工作区。
+template: splash
+hero:
+  image:
+    file: ../../assets/graph.svg
+    alt: 各包构建目标通过依赖关系连接成分层的构建图
+  title: Anvix
+  tagline: 用 TypeScript 编写构建规则，让 Rust、C++ 和前端项目共享依赖图与缓存。
+  actions:
+    - text: 快速开始
+      link: /start/
+      icon: right-arrow
+    - text: 浏览构建规则
+      link: /targets/
+      variant: secondary
+---
+
+import { CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+## 按项目开始
+
+<CardGrid>
+  <LinkCard href="/cargo/" title="Rust 与 Cargo" description="从 Cargo 元数据导入目标，复用现有工作区。" />
+  <LinkCard href="/cpp/" title="C 与 C++" description="编译本地库，追踪头文件，生成编译数据库。" />
+  <LinkCard href="/workspace/" title="JS 与 TS 工作区" description="用任务对象组织 Bun、npm 和 pnpm 脚本。" />
+  <LinkCard href="/uv/" title="Python 与 uv" description="发现包、同步环境，构建 wheel 并运行测试。" />
+</CardGrid>

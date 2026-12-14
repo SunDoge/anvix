@@ -4,3 +4,6 @@ compile_commands.json
 .anvix/
 obj/
 bin/
+
+/website/.astro/
+/website/dist/

@@ -1,11 +1,7 @@
 //! Action manifests are committed last. CAS blobs never share a writable inode
 //! with action outputs, even when two different actions generate identical bytes.
 use super::*;
-use std::{
-    io::{Read, Write},
-    os::unix::fs::PermissionsExt,
-    sync::Mutex,
-};
+use std::{io::Write, sync::Mutex};
 use tempfile::NamedTempFile;
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -33,7 +29,7 @@ fn collect(root: &Path, dir: &Path, entries: &mut Manifest) -> Result<()> {
                 path.strip_prefix(root)?.into(),
                 Entry {
                     digest: digest.to_string(),
-                    mode: meta.permissions().mode() & 0o777,
+                    mode: platform::mode(&meta),
                 },
             );
         }
@@ -59,34 +55,12 @@ fn copy_atomic(src: &Path, dest: &Path, mode: u32) -> Result<()> {
     let mut copy = trace::span("io", "copy");
     let parent = dest.parent().unwrap();
     fs::create_dir_all(parent)?;
-    let mut temp = NamedTempFile::new_in(parent)?;
-    let mut input = fs::File::open(src)?;
-    // Cloning a large, freshly linked file on Btrfs waits for dirty extents
-    // to reach disk. Explicit reads avoid the same wait in copy_file_range.
-    const BTRFS_SUPER_MAGIC: u32 = 0x9123_683e;
+    let temp = NamedTempFile::new_in(parent)?;
+    let input = fs::File::open(src)?;
     let meta = input.metadata()?;
     copy.bytes = Some(meta.len());
-    if meta.len() >= 64 * 1024 * 1024
-        && fingerprint::recent(&meta)
-        && rustix::fs::fstatfs(&input).is_ok_and(|s| s.f_type as u32 == BTRFS_SUPER_MAGIC)
-    {
-        copy.outcome = "buffered";
-        let mut buf = vec![0; 1024 * 1024];
-        loop {
-            let n = input.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            temp.write_all(&buf[..n])?;
-        }
-    } else if rustix::fs::ioctl_ficlone(temp.as_file(), &input).is_err() {
-        copy.outcome = "fallback";
-        std::io::copy(&mut input, &mut temp)?;
-    } else {
-        copy.outcome = "reflink";
-    }
-    temp.as_file()
-        .set_permissions(fs::Permissions::from_mode(mode))?;
+    copy.outcome = platform::copy_data(&input, temp.as_file(), fingerprint::recent(&meta))?;
+    platform::set_mode(temp.as_file(), mode)?;
     temp.persist(dest)?;
     Ok(())
 }
@@ -246,6 +220,7 @@ pub fn begin_verification() {
     VERIFIED.lock().unwrap().clear();
 }
 
+#[cfg(target_os = "linux")]
 pub fn report_reuse() {
     for (name, restored) in std::mem::take(&mut *VERIFIED.lock().unwrap()) {
         for (i, restored) in restored.into_iter().enumerate() {
@@ -337,7 +312,7 @@ pub fn snapshot_file(label: &str, src: &Path, out: &str) -> Result<PathBuf> {
     let meta = fs::metadata(src)?;
     let entry = Entry {
         digest: fingerprint::digest(src, &meta)?.to_string(),
-        mode: meta.permissions().mode() & 0o777,
+        mode: platform::mode(&meta),
     };
     let id = key(("file-snapshot-v1", label, out, &entry))?;
     cached(label, &id, out, |dest| {
@@ -451,7 +426,7 @@ impl Remote {
                 fs::create_dir_all(dest.parent().unwrap())?;
                 self.transfer(&format!("cas/{}", entry.digest), &dest, false)?;
                 ensure!(hash(&dest)? == entry.digest, "remote digest mismatch");
-                fs::set_permissions(dest, fs::Permissions::from_mode(entry.mode))?;
+                platform::set_mode(&fs::File::open(dest)?, entry.mode)?;
             }
         }
         ensure!(
@@ -513,7 +488,7 @@ pub fn script(
                 copy_atomic(
                     &src,
                     &dir.join("files").join(&file),
-                    src.metadata()?.permissions().mode() & 0o777,
+                    platform::mode(&src.metadata()?),
                 )?;
             }
             fs::write(dir.join("success"), id)?;
@@ -545,7 +520,7 @@ pub fn script(
         }
         if dest.is_file()
             && hash(&dest)? == entry.digest
-            && dest.metadata()?.permissions().mode() & 0o777 == entry.mode
+            && platform::mode(&dest.metadata()?) == entry.mode
         {
             continue;
         }

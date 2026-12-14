@@ -60,6 +60,9 @@ name = "anvix"
 version = "0.1.0"
 dependencies = [
  "allocative",
+ "anvix-platform",
+ "anvix-runtime",
+ "anvix-typescript",
  "anyhow",
  "async-trait",
  "blake3",
@@ -67,29 +70,55 @@ dependencies = [
  "derive_more",
  "dice",
  "glob",
- "inotify",
  "jobserver",
  "notify",
  "pagable",
  "quick_cache",
  "rayon",
- "rquickjs",
  "rusqlite",
  "rustix",
  "serde",
  "serde_json",
- "signal-hook",
  "tempfile",
  "tokio",
  "toml",
+ "usage-rs",
+ "yaml-rust2",
+]
+
+[[package]]
+name = "anvix-platform"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "inotify",
+ "rustix",
+ "signal-hook",
+ "tempfile",
+ "windows-sys",
+]
+
+[[package]]
+name = "anvix-runtime"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "glob",
+ "rquickjs",
+]
+
+[[package]]
+name = "anvix-typescript"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
  "tsrs_compiler",
  "tsrs_core",
  "tsrs_execute",
  "tsrs_incremental",
  "tsrs_tsoptions",
  "tsrs_vfs",
- "usage-rs",
- "yaml-rust2",
 ]
 
 [[package]]
@@ -1434,8 +1463,6 @@ dependencies = [
  "log",
  "mio",
  "notify-types",
- "objc2-core-foundation",
- "objc2-core-services",
  "walkdir",
  "windows-sys",
 ]
@@ -1478,25 +1505,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
-]
-
-[[package]]
-name = "objc2-core-foundation"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536"
-dependencies = [
- "bitflags 2.13.2",
-]
-
-[[package]]
-name = "objc2-core-services"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "583300ad934cba24ff5292aee751ecc070f7ca6b39a574cc21b7b5e588e06a0b"
-dependencies = [
- "libc",
- "objc2-core-foundation",
 ]
 
 [[package]]

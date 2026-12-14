@@ -2,25 +2,24 @@ mod cargo;
 mod cc;
 mod cli;
 mod cross;
+#[cfg(target_os = "linux")]
 mod daemon;
+use anvix_platform as platform;
 mod incremental;
-mod typescript;
+use anvix_typescript as typescript;
 use cross::Cross;
+mod editor;
 mod engine;
-mod files;
 mod frontend;
 mod graph;
 mod js;
 mod projects;
 mod scheduler;
+use anvix_runtime::{files, files::safe, sdk};
 mod toolchain;
 mod trace;
 mod uv;
 use anyhow::{Context as _, Result, bail, ensure};
-use rquickjs::{
-    CatchResultExt, Context, Module, Runtime,
-    loader::{BuiltinLoader, BuiltinResolver},
-};
 use serde::{Deserialize, Serialize};
 mod cache;
 mod fingerprint;
@@ -29,7 +28,7 @@ use fingerprint::hash;
 use std::{
     collections::BTreeMap,
     env, fs,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::Command,
     time::Instant,
 };
@@ -98,20 +97,9 @@ fn tree(p: &Path) -> Result<BTreeMap<PathBuf, String>> {
     }
     Ok(map)
 }
-fn safe(s: &str) -> Result<()> {
-    ensure!(
-        !s.is_empty()
-            && Path::new(s)
-                .components()
-                .all(|c| matches!(c, Component::Normal(_))),
-        "expected project-relative path: {s}"
-    );
-    Ok(())
-}
 fn find(tool: &str) -> Result<PathBuf> {
     for p in env::split_paths(&env::var_os("PATH").unwrap_or_default()) {
-        let exe = p.join(tool);
-        if exe.is_file() {
+        if let Some(exe) = platform::find_tool(&p, tool) {
             return Ok(std::path::absolute(exe)?);
         }
     }
@@ -201,7 +189,7 @@ fn asset(a: &Asset) -> Result<PathBuf> {
                     let dir = dir.canonicalize()?;
                     let dest = dir.join(output);
                     run(Command::new(exe)
-                        .args(typescript::prefix(tool))
+                        .args(toolchain::prefix(tool))
                         .args(args.iter().map(|s| {
                             s.replace("{out}", &dest.to_string_lossy())
                                 .replace("{dir}", &dir.to_string_lossy())
@@ -212,12 +200,12 @@ fn asset(a: &Asset) -> Result<PathBuf> {
     }
 }
 fn init_graph(script: &str) -> Result<()> {
-    let mut config: serde_json::Value = serde_json::from_str(include_str!("../template.json"))?;
+    let mut config: serde_json::Value = serde_json::from_str(sdk::TEMPLATE)?;
     config["include"] = serde_json::json!(["BUILD.ts", "rules.ts", "rules/**/*.ts"]);
     config["compilerOptions"]["noEmit"] = true.into();
     create_files([
         ("BUILD.ts", script),
-        ("rules.ts", include_str!("../rules.ts")),
+        ("rules.ts", sdk::RULES),
         ("tsconfig.json", &serde_json::to_string_pretty(&config)?),
     ])
 }
@@ -271,8 +259,8 @@ fn init() -> Result<()> {
     );
     let files = [
         ("build.ts", script.as_str()),
-        ("anvix.d.ts", include_str!("../sdk.d.ts")),
-        ("tsconfig.json", include_str!("../template.json")),
+        ("anvix.d.ts", sdk::CARGO_DECLARATIONS),
+        ("tsconfig.json", sdk::TEMPLATE),
     ];
     create_files(files)
 }
@@ -301,13 +289,26 @@ fn main() -> Result<()> {
             return Ok(());
         }
         Trace { command } => return trace::cli(command),
+        Tsconfig(dir) => return editor::run(dir.directory),
+        #[cfg(not(target_os = "linux"))]
+        Daemon { command } => {
+            let _ = command;
+            bail!("the daemon requires Linux")
+        }
+        #[cfg(not(target_os = "linux"))]
+        Worker { jobs } => {
+            let _ = jobs;
+            bail!("the daemon requires Linux")
+        }
+        #[cfg(target_os = "linux")]
         Daemon { command } => return daemon::control(command),
+        #[cfg(target_os = "linux")]
         Worker { jobs } => {
             scheduler::select(Some(jobs))?;
             return scheduler::runtime()?.block_on(daemon::serve());
         }
         Toolchains { json } => return toolchain::list(json),
-        Bundle { directory } => return toolchain::bundle(&directory),
+        Bundle { directory, binary } => return toolchain::bundle(&directory, binary),
         Tsrs { args } => return typescript::driver(args),
         Init(dir) => {
             if let Some(dir) = dir.directory {
@@ -390,7 +391,7 @@ fn execute(op: &str, options: cli::Build, program: Vec<String>) -> Result<()> {
             && !s.starts_with(':')
             && s != "--"
             && Path::new(s).is_dir()
-            && (!Path::new("BUILD.ts").is_file()
+            && (!files::has_graph(Path::new("."))
                 || projects::implicit(Path::new(s))
                 || ["BUILD.ts", "build.ts", "Cargo.toml", "pyproject.toml"]
                     .iter()
@@ -402,7 +403,7 @@ fn execute(op: &str, options: cli::Build, program: Vec<String>) -> Result<()> {
     fs::create_dir_all(".anvix")?;
     if implicit
         || projects::implicit(Path::new("."))
-        || Path::new("BUILD.ts").is_file()
+        || files::has_graph(Path::new("."))
         || args
             .peek()
             .is_some_and(|s| s.starts_with("//") || s.starts_with(':'))
@@ -419,6 +420,12 @@ fn execute(op: &str, options: cli::Build, program: Vec<String>) -> Result<()> {
             targets.push("//...".into());
         }
         let args = program.into_iter();
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = no_daemon;
+            ensure!(!explicit_daemon, "the daemon requires Linux");
+        }
+        #[cfg(target_os = "linux")]
         if !no_daemon {
             let outputs = daemon::request(targets, release, native, op == "run", cross, scope)?;
             if op == "run" {

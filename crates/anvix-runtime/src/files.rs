@@ -1,5 +1,33 @@
-use super::*;
+use anyhow::{Context as _, Result, ensure};
 use glob::{MatchOptions, Pattern};
+use std::{
+    fs,
+    path::{Component, Path},
+};
+
+pub fn safe(s: &str) -> Result<()> {
+    ensure!(
+        !s.is_empty()
+            && Path::new(s)
+                .components()
+                .all(|c| matches!(c, Component::Normal(_))),
+        "expected project-relative path: {s}"
+    );
+    Ok(())
+}
+
+// Case-insensitive volumes can match the legacy Cargo build.ts as BUILD.ts.
+pub fn has_graph(dir: &Path) -> bool {
+    if !dir.join("BUILD.ts").is_file() {
+        return false;
+    }
+    if cfg!(any(windows, target_os = "macos")) && dir.join("build.ts").is_file() {
+        return dir
+            .read_dir()
+            .is_ok_and(|entries| entries.flatten().any(|e| e.file_name() == "BUILD.ts"));
+    }
+    true
+}
 
 pub fn ignored(path: &Path) -> bool {
     path.components().any(|part| {

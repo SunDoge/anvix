@@ -1,13 +1,16 @@
-// The executable is standalone. Include upstream license and notice files.
-if (__target === undefined && __host.os === "linux" && __host.arch === "x86_64") {
+// The executable is standalone. Include Anvix and upstream license and notice files.
+// GNU tar is a host tool. It never starts the target executable.
+if (__host.os === "linux") {
+  const triple = __target ?? `${__host.arch}-unknown-linux-gnu`;
+  const binary = triple.includes("-windows-") ? "anvix.exe" : "anvix";
   genrule({
     name: "archive",
     deps: ["//:dist"],
     tool: "tar",
     args: [
       "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "--numeric-owner",
-      "-czf", "{out}", "-C", "{depdir:0}", "anvix", "tsrs-LICENSE", "tsrs-NOTICE",
+      "-czf", "{out}", "-C", "{depdir:0}", binary, "LICENSE", "tsrs-LICENSE", "tsrs-NOTICE",
     ],
-    out: "anvix-x86_64-unknown-linux-gnu.tar.gz",
+    out: `anvix-${triple}.tar.gz`,
   });
 }

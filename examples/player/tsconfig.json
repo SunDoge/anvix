@@ -1,27 +1,32 @@
 {
   "compilerOptions": {
+    "exactOptionalPropertyTypes": true,
     "lib": [
       "ES2022"
     ],
-    "target": "ES2022",
     "module": "ESNext",
+    "moduleDetection": "legacy",
     "moduleResolution": "bundler",
-    "rewriteRelativeImportExtensions": true,
-    "strict": true,
-    "skipLibCheck": false,
     "noCheck": false,
-    "noUncheckedIndexedAccess": true,
-    "exactOptionalPropertyTypes": true,
-    "noImplicitReturns": true,
+    "noEmit": true,
+    "noEmitOnError": true,
     "noFallthroughCasesInSwitch": true,
+    "noImplicitReturns": true,
+    "noUncheckedIndexedAccess": true,
     "noUncheckedSideEffectImports": true,
-    "types": [],
+    "rewriteRelativeImportExtensions": true,
     "rootDir": ".",
-    "noEmitOnError": true
+    "skipLibCheck": false,
+    "strict": true,
+    "target": "ES2022",
+    "types": []
   },
-  "include": [
+  "display": "Anvix build scripts (195ffed78310512e)",
+  "files": [
     "build.ts",
-    "anvix.d.ts",
+    "./anvix.d.ts"
+  ],
+  "include": [
     "rules/**/*.ts"
   ]
 }

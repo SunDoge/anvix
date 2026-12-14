@@ -20,10 +20,15 @@ pub struct Anvix {
 pub enum Commands {
     /// Create project build files
     Init(Directory),
+    /// Generate TypeScript editor projects for build scripts
+    Tsconfig(Directory),
     /// Clear cached actions and file fingerprints
     Clean(Directory),
     /// Export the standalone CLI and third-party notices
     Bundle {
+        /// Package an already-built CLI, including a foreign executable
+        #[usage(long)]
+        binary: Option<PathBuf>,
         #[usage(value_hint=usage_rs::ValueHint::DirPath)]
         directory: PathBuf,
     },
@@ -65,7 +70,7 @@ pub enum Commands {
         #[usage(subcommand)]
         command: Option<Trace>,
     },
-    /// Inspect or stop the workspace build worker
+    /// Inspect or stop the Linux workspace build worker
     Daemon {
         #[usage(subcommand)]
         command: Daemon,
@@ -151,7 +156,7 @@ pub struct Local {
     /// Use Cargo's mutable output instead of taking a snapshot
     #[usage(long)]
     pub cargo_native: bool,
-    /// Reuse the workspace build worker (default)
+    /// Reuse the Linux workspace build worker (default on Linux)
     #[usage(long, overrides = "--no-daemon")]
     pub daemon: bool,
     /// Build in the foreground without a workspace worker

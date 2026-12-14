@@ -1,0 +1,167 @@
+//! Editor projects are independent of the virtual filesystem used to build.
+//! Isolate package globals and never replace a hand-written editor config.
+use super::*;
+use serde_json::{Value, json};
+use std::io::Write;
+
+fn write(path: &Path, text: &str) -> Result<()> {
+    if fs::read(path).is_ok_and(|bytes| bytes == text.as_bytes()) {
+        return Ok(());
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    tmp.write_all(text.as_bytes())?;
+    if path.try_exists()? {
+        tmp.persist(path)?;
+    } else {
+        tmp.persist_noclobber(path)?;
+    }
+    println!("Generated {}", path.display());
+    Ok(())
+}
+
+fn projects(dir: &Path, out: &mut Vec<(PathBuf, bool)>) -> Result<()> {
+    let graph = files::has_graph(dir);
+    if graph || dir.join("build.ts").is_file() && dir.join("Cargo.toml").is_file() {
+        out.push((dir.to_owned(), graph));
+    }
+    for ent in fs::read_dir(dir)? {
+        let ent = ent?;
+        if ent.file_type()?.is_dir()
+            && !files::ignored(&ent.path())
+            && !ent.file_name().to_string_lossy().starts_with('.')
+            && !matches!(ent.file_name().to_str(), Some("dist" | "out" | "vendor"))
+        {
+            projects(&ent.path(), out)?;
+        }
+    }
+    Ok(())
+}
+
+// Keep a matching source SDK for go-to-definition. Otherwise use a private
+// copy of the CLI's SDK, including when init left an older version on disk.
+fn editor_sources(dir: &Path, graph: bool) -> Result<(&Path, Vec<PathBuf>)> {
+    let (name, source) = if graph {
+        ("rules.ts", sdk::RULES)
+    } else {
+        ("anvix.d.ts", sdk::CARGO_DECLARATIONS)
+    };
+    for parent in dir.ancestors() {
+        if parent.as_os_str().is_empty() {
+            break;
+        }
+        let matches = |file: &str, content: &str| {
+            fs::read(parent.join(file)).is_ok_and(|v| v == content.as_bytes())
+        };
+        if graph
+            && sdk::SOURCES
+                .iter()
+                .all(|&(file, content)| matches(file, content))
+        {
+            return Ok((
+                parent,
+                sdk::SOURCES
+                    .iter()
+                    .map(|(file, _)| PathBuf::from(file))
+                    .collect(),
+            ));
+        }
+        if matches(name, source) {
+            return Ok((parent, vec![PathBuf::from(name)]));
+        }
+    }
+    let folder = Path::new(".anvix/editor");
+    ensure!(
+        !Path::new(".anvix").is_symlink() && !folder.is_symlink(),
+        "refusing symlinked editor directory"
+    );
+    fs::create_dir_all(folder)?;
+    let path = folder.join(name);
+    write(&path, source)?;
+    Ok((Path::new("."), vec![path]))
+}
+
+fn signature(config: &Value) -> Result<String> {
+    Ok(format!("Anvix build scripts ({})", &key(config)?[..16]))
+}
+
+fn owned(path: &Path) -> Result<bool> {
+    if path.is_symlink() {
+        return Ok(false);
+    }
+    if !path.try_exists()? {
+        return Ok(true);
+    }
+    let Ok(mut config) = serde_json::from_slice::<Value>(&fs::read(path)?) else {
+        return Ok(false);
+    };
+    // Recognize both exact starter configs previously written by anvix init.
+    let mut starter: Value = serde_json::from_str(sdk::TEMPLATE)?;
+    if config == starter {
+        return Ok(true);
+    }
+    starter["include"] = json!(["BUILD.ts", "rules.ts", "rules/**/*.ts"]);
+    starter["compilerOptions"]["noEmit"] = true.into();
+    if config == starter {
+        return Ok(true);
+    }
+    let Some(marker) = config.as_object_mut().and_then(|o| o.remove("display")) else {
+        return Ok(false);
+    };
+    Ok(marker == signature(&config)?)
+}
+
+fn generate(dir: &Path, graph: bool) -> Result<()> {
+    let (base, sources) = editor_sources(dir, graph)?;
+    let depth = dir.strip_prefix(base)?.components().count();
+    let root = if depth == 0 {
+        ".".to_owned()
+    } else {
+        vec![".."; depth].join("/")
+    };
+    let entry = if graph { "BUILD.ts" } else { "build.ts" };
+    let mut files = vec![PathBuf::from(entry)];
+    files.extend(sources.iter().map(|source| Path::new(&root).join(source)));
+    let template: Value = serde_json::from_str(sdk::TEMPLATE)?;
+    let mut config = json!({
+        "compilerOptions":template["compilerOptions"],
+        "files":files,
+        "include":["rules/**/*.ts"]
+    });
+    if fs::read(base.join("template.json")).is_ok_and(|v| v == sdk::TEMPLATE.as_bytes()) {
+        config["extends"] = json!(Path::new(&root).join("template.json"));
+        config["compilerOptions"] = json!({});
+    }
+    config["compilerOptions"]["noEmit"] = true.into();
+    config["compilerOptions"]["rootDir"] = root.into();
+    config["compilerOptions"]["moduleDetection"] = "legacy".into();
+    config["display"] = signature(&config)?.into();
+    let mut dest = dir.join("tsconfig.json");
+    if !owned(&dest)? {
+        dest = dir.join("tsconfig.anvix.json");
+        ensure!(owned(&dest)?, "refusing to overwrite {}", dest.display());
+        eprintln!(
+            "Kept {}. Use {} as a separate project or extend it in your tsconfig.json.",
+            dir.join("tsconfig.json").display(),
+            dest.display()
+        );
+    }
+    write(
+        &dest,
+        &format!("{}\n", serde_json::to_string_pretty(&config)?),
+    )
+}
+
+pub fn run(directory: Option<PathBuf>) -> Result<()> {
+    if let Some(path) = directory {
+        env::set_current_dir(path)?;
+    }
+    let mut packages = vec![];
+    projects(Path::new("."), &mut packages)?;
+    ensure!(!packages.is_empty(), "no BUILD.ts or Cargo build.ts found");
+    packages.sort();
+    for (dir, graph) in &packages {
+        generate(dir, *graph)?;
+    }
+    println!("Checked {} Anvix editor projects", packages.len());
+    Ok(())
+}

@@ -509,49 +509,14 @@ impl Script {
 // Services are owned by the foreground client. Never hold the workspace
 // lock or daemon socket for the lifetime of a development server.
 pub fn services(outputs: &[(String, engine::Product)], args: &[String]) -> Result<()> {
-    use rustix::process::{Pid, Signal, kill_process_group};
-    use std::{
-        os::unix::process::CommandExt,
-        sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        },
-        time::Duration,
-    };
-    struct Group(Vec<std::process::Child>);
-    impl Drop for Group {
-        fn drop(&mut self) {
-            for child in &self.0 {
-                if let Some(pid) = Pid::from_raw(child.id() as i32) {
-                    let _ = kill_process_group(pid, Signal::TERM);
-                }
-            }
-            std::thread::sleep(Duration::from_millis(150));
-            for child in &mut self.0 {
-                if let Some(pid) = Pid::from_raw(child.id() as i32) {
-                    let _ = kill_process_group(pid, Signal::KILL);
-                }
-                let _ = child.wait();
-            }
-        }
-    }
-    let stop = Arc::new(AtomicBool::new(false));
-    for sig in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
-        signal_hook::flag::register(sig, stop.clone())?;
-    }
-    let mut group = Group(vec![]);
-    for (name, product) in outputs {
-        let child = product.command(name).args(args).process_group(0).spawn()?;
-        group.0.push(child);
-    }
-    while !stop.load(Ordering::Relaxed) {
-        for ((name, _), child) in outputs.iter().zip(&mut group.0) {
-            if let Some(status) = child.try_wait()? {
-                ensure!(status.success(), "{name} exited with {status}");
-                return Ok(());
-            }
-        }
-        std::thread::sleep(Duration::from_millis(30));
-    }
-    Ok(())
+    platform::services::run(
+        outputs
+            .iter()
+            .map(|(name, product)| {
+                let mut cmd = product.command(name);
+                cmd.args(args);
+                (name.as_str(), cmd)
+            })
+            .collect(),
+    )
 }

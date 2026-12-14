@@ -75,7 +75,7 @@ pub fn command(cmd: &mut Command) -> Result<Vec<jobserver::Acquired>> {
     let _wait = trace::span("scheduler", "process slot");
     let mut slots = vec![server.acquire()?];
     match Path::new(cmd.get_program())
-        .file_name()
+        .file_stem()
         .and_then(|s| s.to_str())
     {
         Some("cargo" | "cargo-zigbuild") => server.configure(cmd),

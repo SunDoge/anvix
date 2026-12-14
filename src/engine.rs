@@ -194,7 +194,7 @@ impl Input {
             ensure!(idx < rule.deps.len(), "invalid tool reference for {name}");
             (PathBuf::new(), String::new())
         } else if tool == "tsrs" {
-            (env::current_exe()?, typescript::fingerprint()?)
+            (env::current_exe()?, toolchain::compiler_fingerprint()?)
         } else {
             let path = if tool.contains('/') {
                 std::path::absolute(pkg.join(tool))?
@@ -308,7 +308,7 @@ impl Input {
                 ..
             } => {
                 let mut cmd = Command::new(tool_path(tool));
-                cmd.args(typescript::prefix(tool))
+                cmd.args(toolchain::prefix(tool))
                     .current_dir(&pkg)
                     .envs(environment(env)?);
                 if let Some(out) = out {
@@ -331,7 +331,7 @@ impl Input {
                     in_package: true,
                     service: false,
                     path: tool_path(tool).clone(),
-                    args: typescript::prefix(tool)
+                    args: toolchain::prefix(tool)
                         .iter()
                         .map(|s| s.to_string())
                         .chain(expand(args, None)?)
@@ -375,7 +375,7 @@ impl Input {
                     }
                     run(Command::new(tool_path(tool))
                         .current_dir(&pkg)
-                        .args(typescript::prefix(tool))
+                        .args(toolchain::prefix(tool))
                         .envs(environment(env)?)
                         .args(expand(args, Some((&dir, &dest)))?))
                 })?

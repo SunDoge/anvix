@@ -13,30 +13,85 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'chore: release v'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Build the distribution with Anvix
+      - name: Install verified Linux cross toolchains
+        working-directory: ${{ runner.temp }}
         run: |
-          ./anvix build --no-daemon //release:archive | tee "$RUNNER_TEMP/build.log"
-          archive=$(awk '$1=="//release:archive" {print $2}' "$RUNNER_TEMP/build.log")
-          cp "$archive" "$RUNNER_TEMP/"
-          echo "ARCHIVE=$(basename "$archive")" >> "$GITHUB_ENV"
-      - name: Verify the extracted CLI without Node or a local compiler
+          curl -fsSL --retry 3 -o zig.tar.xz \
+            https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+          curl -fsSL --retry 3 -o cargo-zigbuild.tar.xz \
+            https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.24.1/cargo-zigbuild-x86_64-unknown-linux-gnu.tar.xz
+          sha256sum --check <<'CHECKSUMS'
+          3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  zig.tar.xz
+          32581c8e13f27a807bb244aaaac870522f5b51263c766cf77b1a99771ce9fa5c  cargo-zigbuild.tar.xz
+          CHECKSUMS
+          tar -xf zig.tar.xz
+          tar -xf cargo-zigbuild.tar.xz
+          echo "$RUNNER_TEMP/zig-x86_64-linux-0.17.1" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/cargo-zigbuild-x86_64-unknown-linux-gnu" >> "$GITHUB_PATH"
+
+      - name: Build and verify Linux, macOS and Windows distributions
         run: |
-          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[0].version')
+          zig version
+          cargo-zigbuild --version
+          targets=(
+            x86_64-unknown-linux-gnu
+            aarch64-unknown-linux-gnu
+            aarch64-apple-darwin
+            x86_64-apple-darwin
+            x86_64-pc-windows-gnu
+          )
+          rustup target add "${targets[@]}"
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "anvix") | .version')
           echo "TAG=v$version" >> "$GITHUB_ENV"
-          mkdir "$RUNNER_TEMP/dist"
-          tar xzf "$RUNNER_TEMP/$ARCHIVE" -C "$RUNNER_TEMP/dist"
-          cli="$RUNNER_TEMP/anvix"
-          mv "$RUNNER_TEMP/dist/anvix" "$cli"
-          test "$("$cli" --version)" = "anvix $version"
-          env -i PATH=/missing "$cli" check examples/graph
-          cd "$RUNNER_TEMP"
-          sha256sum "$ARCHIVE" > SHA256SUMS
+          dist="$RUNNER_TEMP/dist"
+          mkdir "$dist"
+          for target in "${targets[@]}"; do
+            echo "::group::Build $target"
+            flags=()
+            if [[ "$target" != x86_64-unknown-linux-gnu ]]; then
+              flags=(--target "$target" --zig)
+            fi
+            ./anvix build --no-daemon "${flags[@]}" //release:archive | tee "$RUNNER_TEMP/build.log"
+            archive=$(awk '$1=="//release:archive" {print $2}' "$RUNNER_TEMP/build.log")
+            test "$(basename "$archive")" = "anvix-$target.tar.gz"
+            dir="$RUNNER_TEMP/$target"
+            mkdir "$dir"
+            tar -xzf "$archive" -C "$dir"
+            cmp LICENSE "$dir/LICENSE"
+            cmp notices/tsrs-LICENSE "$dir/tsrs-LICENSE"
+            cmp notices/tsrs-NOTICE "$dir/tsrs-NOTICE"
+            cli="$dir/anvix"
+            case "$target" in
+              x86_64-unknown-linux-gnu) format='ELF 64-bit.*x86-64' ;;
+              aarch64-unknown-linux-gnu) format='ELF 64-bit.*aarch64' ;;
+              aarch64-apple-darwin) format='Mach-O 64-bit arm64 executable' ;;
+              x86_64-apple-darwin) format='Mach-O 64-bit x86_64 executable' ;;
+              x86_64-pc-windows-gnu) format='PE32[+].*x86-64'; cli="$dir/anvix.exe" ;;
+              *) exit 1 ;;
+            esac
+            file -b "$cli" | grep -E "$format"
+            if [[ "$target" == x86_64-unknown-linux-gnu ]]; then
+              # Run the host CLI away from the other files in its archive.
+              mv "$cli" "$RUNNER_TEMP/anvix"
+              test "$("$RUNNER_TEMP/anvix" --version)" = "anvix $version"
+              env -i PATH=/missing "$RUNNER_TEMP/anvix" check examples/graph
+            fi
+            cp "$archive" "$dist/"
+            echo "::endgroup::"
+          done
+          cd "$dist"
+          sha256sum anvix-*.tar.gz > SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq "${#targets[@]}"
+
       - name: Create release tag and draft
         uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
         with:
@@ -50,5 +105,11 @@ jobs:
         run: |
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
           test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
-          gh release upload "$TAG" "$RUNNER_TEMP/$ARCHIVE" "$RUNNER_TEMP/SHA256SUMS" --clobber
+          dist="$RUNNER_TEMP/dist"
+          gh release upload "$TAG" "$dist"/anvix-*.tar.gz "$dist/SHA256SUMS" --clobber
+          # Verify the uploaded bytes before making any platform visible.
+          verify="$RUNNER_TEMP/verify"
+          gh release download "$TAG" --dir "$verify" --pattern 'anvix-*.tar.gz' --pattern SHA256SUMS
+          cmp "$dist/SHA256SUMS" "$verify/SHA256SUMS"
+          (cd "$verify" && sha256sum --check SHA256SUMS)
           gh release edit "$TAG" --draft=false --latest
