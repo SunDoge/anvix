@@ -1,2 +1,5 @@
 [tools]
 cocogitto = "7"
+hk = "2.16.0"
+"aqua:oxc-project/oxc/oxfmt" = "0.82.0"
+"aqua:oxc-project/oxc/oxlint" = "1.97.0"

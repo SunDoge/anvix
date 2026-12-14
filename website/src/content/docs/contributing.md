@@ -35,6 +35,23 @@ Cargo 负责 Rust crate、宏、`build.rs` 和增量编译。构建本仓库时�
 | `:fmt`、`:lint` | 手动运行 rustfmt、Clippy，Anvix 会通过 rustup 补齐组件 |
 | `:smoke`、`:smoke_full` | 手动使用本次产物回归测试播放器，完整版还覆盖 Vulkan 和 .NET |
 
+## 推送前格式检查
+
+安装 mise 后，在仓库根目录执行一次以下命令。hk 只在当前仓库安装 `pre-push` 钩子。
+
+```sh
+mise install
+mise exec -- hk install --mise
+```
+
+推送时，hk 对本次推送涉及的 Rust 和 TypeScript 文件分别运行 rustfmt 和 oxfmt。检查使用待推送提交的文件快照，保留工作区中尚未提交的编辑。格式不符会阻止推送。可以在提交前运行以下命令，检查修复结果后自行提交。
+
+```sh
+mise exec -- hk fix --from-ref origin/main
+```
+
+也可以用 `mise exec -- hk fix BUILD.ts` 只格式化指定文件。需要额外检查时运行 `mise exec -- hk check --from-ref origin/main`，其中包含 Oxlint。Clippy 由 CI 执行，本地可运行 `./anvix test :lint`。格式检查不需要安装 Bun 或 Node.js。
+
 ## 运行测试
 
 [CI 工作流](https://github.com/SunDoge/anvix/actions/workflows/ci.yml) 在 PR 和推送到 `main` 时运行。`lint` 直接执行 Cargo 版本检查、rustfmt 和 Clippy，与 `check` 的 Release 构建并行。两个任务分别缓存各自的编译依赖。`check` 使用同一份候选 CLI 检查构建脚本、运行测试、构建文档并执行性能基准。

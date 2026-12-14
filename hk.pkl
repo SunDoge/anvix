@@ -1,0 +1,52 @@
+amends "hk:/Config.pkl"
+
+// Use the pushed tree even when the working copy has newer, uncommitted edits.
+local function snapshot(command: String): String = """
+    set -eu
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    git archive --output="$tmp/files.tar" "${HK_TO_REF:-HEAD}" -- rust-toolchain.toml {{files}}
+    tar -xf "$tmp/files.tar" -C "$tmp"
+    cd "$tmp"
+    \(command)
+    """
+
+local rustfmt = "rustfmt --edition 2024 --config skip_children=true"
+local formatters = new Mapping<String, Step> {
+    ["rustfmt"] {
+        glob = "**/*.rs"
+        check = "\(rustfmt) --check {{files}}"
+        fix = "\(rustfmt) {{files}}"
+    }
+    ["oxfmt"] {
+        glob = "**/*.ts"
+        check = "oxfmt --check {{files}}"
+        fix = "oxfmt --write {{files}}"
+    }
+}
+
+hooks {
+    ["pre-push"] {
+        fix = false
+        steps {
+            for (name, step in formatters) {
+                [name] = (step) {
+                    check = snapshot(step.check)
+                }
+            }
+        }
+    }
+    ["fix"] {
+        fix = true
+        steps = formatters
+    }
+    ["check"] {
+        steps {
+            ...formatters
+            ["oxlint"] {
+                glob = "**/*.ts"
+                check = "oxlint {{files}}"
+            }
+        }
+    }
+}
