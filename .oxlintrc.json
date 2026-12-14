@@ -1,0 +1,10 @@
+{
+  "overrides": [
+    {
+      "files": ["sdk/*.ts"],
+      "rules": {
+        "no-unused-vars": ["warn", { "vars": "local" }]
+      }
+    }
+  ]
+}
