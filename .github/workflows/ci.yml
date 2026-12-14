@@ -25,9 +25,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          components: rustfmt, clippy
+          build-warnings: warn
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check workspace versions
         run: |

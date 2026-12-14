@@ -21,6 +21,11 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - &rust
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache: false
+          build-warnings: warn
       - name: Release merged version changes
         id: release-plz
         uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
@@ -66,6 +71,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - *checkout
+      - *rust
       - name: Create or update the release PR
         uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
         with:
@@ -98,6 +104,11 @@ jobs:
         with:
           ref: ${{ needs.release.outputs.commit }}
           persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          target: ${{ matrix.target }}
+          cache: false
+          build-warnings: warn
       - name: Install verified Linux cross toolchains
         if: matrix.target != 'x86_64-unknown-linux-gnu'
         working-directory: ${{ runner.temp }}
@@ -119,7 +130,6 @@ jobs:
         env:
           target: ${{ matrix.target }}
         run: |
-          rustup target add "$target"
           version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "anvix") | .version')
           flags=()
           if [[ "$target" != x86_64-unknown-linux-gnu ]]; then
@@ -176,6 +186,7 @@ jobs:
         with:
           ref: ${{ needs.release.outputs.commit }}
           persist-credentials: false
+      - *rust
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: cli-*
