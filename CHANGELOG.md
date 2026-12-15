@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2](https://github.com/SunDoge/anvix/compare/v0.2.1...v0.2.2) - 2026-12-15
+
+### Added
+
+- *(cache)* share build artifacts across worktrees and add cache statistics and garbage collection
+
+### Other
+
+- *(workspace)* extract packaging, cache, remote transport and tracing crates
+
 ## [0.2.1](https://github.com/SunDoge/anvix/compare/v0.2.0...v0.2.1) - 2026-12-15
 
 ### Added
