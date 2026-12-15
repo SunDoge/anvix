@@ -253,7 +253,7 @@ impl Unit {
         let compiler = hash(Path::new(exe))?;
         let salt = env::var("ANVIX_CACHE_SALT").ok();
         let label = format!("{name} compile {}", self.file.display());
-        let recipe = key((name, self, &compiler, &salt))?;
+        let recipe = key("cc-recipe", (name, self, &compiler, &salt))?;
         let generation = incremental::structure().filter(|_| self.trackable(flags));
         if let Some(generation) = generation
             && let Some(hit) = OBJECTS.get(&recipe)
@@ -285,14 +285,17 @@ impl Unit {
         );
         drop(slot);
         drop(preprocess);
-        let id = key((
-            "object-v1",
-            name,
-            self,
-            compiler,
-            blake3::hash(&pp.stdout).to_string(),
-            salt,
-        ))?;
+        let id = key(
+            "object-v2",
+            (
+                name,
+                &self.file,
+                &self.arguments,
+                compiler,
+                blake3::hash(&pp.stdout).to_string(),
+                salt,
+            ),
+        )?;
         if let Some((structure, file)) = deps
             && let Some(inputs) = self.dependencies(file.path(), flags)
         {
@@ -372,17 +375,25 @@ pub fn build(
             )
         })
         .collect::<Vec<_>>();
-    let id = key((
-        "link-v2",
-        &rule.cross,
-        &prefix,
-        name,
-        &out,
-        &objects,
-        &libraries,
-        &cfg.link_flags,
-        hash(&exe)?,
-    ))?;
+    let root = env::current_dir()?;
+    let inputs = objects
+        .iter()
+        .chain(libraries.iter().copied())
+        .map(|p| cache::dependency(&root, p))
+        .collect::<Result<Vec<_>>>()?;
+    let id = key(
+        "link-v3",
+        (
+            &rule.cross,
+            &prefix,
+            name,
+            &out,
+            objects.len(),
+            inputs,
+            &cfg.link_flags,
+            hash(&exe)?,
+        ),
+    )?;
     action(name, &id, &out, |dir| {
         let _link = trace::span("cc", "link or archive");
         let dest = dir.canonicalize()?.join(&out);

@@ -2,6 +2,8 @@
 //! workspace writes, so never restore an inotify generation from disk.
 use super::*;
 
+const MAGIC: &[u8; 4] = b"AVC\x01";
+
 #[derive(Serialize, Deserialize)]
 struct Record {
     target: String,
@@ -9,7 +11,7 @@ struct Record {
     recipe: String,
     workspace: String,
     binary: PathBuf,
-    inputs: BTreeMap<PathBuf, Option<String>>,
+    inputs: BTreeMap<PathBuf, Option<[u8; 32]>>,
 }
 
 pub(super) struct Probe {
@@ -56,15 +58,17 @@ impl Probe {
         Some(Self {
             target: name.to_owned(),
             release,
-            slot: key((name, release)).ok()?,
-            recipe: key(("cargo-dep-info-v1", id, daemon::identity().ok()?)).ok()?,
+            slot: key("cargo-slot", (name, release)).ok()?,
+            recipe: key("cargo-dep-info-v2", (id, daemon::identity().ok()?)).ok()?,
             workspace: workspace_stamp()?,
         })
     }
 
     fn validate(&self, opts: &Options, dir: &Path) -> Result<Artifact, &'static str> {
         let bytes = fingerprint::cargo_record(&self.slot).ok_or("missing or damaged record")?;
-        let record: Record = serde_json::from_slice(&bytes).map_err(|_| "invalid record")?;
+        let record: Record =
+            cache::decode(bytes.strip_prefix(MAGIC).ok_or("unknown record version")?)
+                .map_err(|_| "invalid record")?;
         if record.recipe != self.recipe {
             return Err("recipe or environment changed");
         }
@@ -105,7 +109,7 @@ impl Probe {
             binary: entry.path.clone(),
             inputs: entry.inputs.stamps(),
         };
-        let bytes = serde_json::to_vec(&record).ok()?;
+        let bytes = postcard::to_io(&record, MAGIC.to_vec()).ok()?;
         fingerprint::save_cargo_record(&self.slot, &bytes).ok()
     }
 }

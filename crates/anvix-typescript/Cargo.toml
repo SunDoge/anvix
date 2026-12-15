@@ -7,7 +7,7 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
-serde_json.workspace = true
+postcard.workspace = true
 tsrs_compiler = "=7.1.0-rc.4"
 tsrs_core = "=7.1.0-rc.4"
 tsrs_tsoptions = "=7.1.0-rc.4"

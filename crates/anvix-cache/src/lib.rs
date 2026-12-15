@@ -4,7 +4,7 @@ use anvix_platform as platform;
 use anvix_platform::{files, files::safe};
 use anvix_trace::{self as trace, progress};
 use anyhow::{Context as _, Result, ensure};
-use fingerprint::hash;
+
 use progress::Action;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -12,23 +12,32 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 use tempfile::NamedTempFile;
 
 pub mod fingerprint;
+mod global;
+mod index;
+pub mod maintenance;
 mod remote;
+mod verified;
 pub use anvix_remote::Settings;
 use remote::{Outputs, shared};
 
-#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct Entry {
-    digest: String,
+    digest: [u8; 32],
     mode: u32,
 }
 type Manifest = BTreeMap<PathBuf, Entry>;
 
-fn collect(root: &Path, dir: &Path, entries: &mut Manifest) -> Result<()> {
+fn collect(
+    root: &Path,
+    dir: &Path,
+    entries: &mut Manifest,
+    capture: &mut verified::Capture,
+) -> Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
@@ -38,14 +47,15 @@ fn collect(root: &Path, dir: &Path, entries: &mut Manifest) -> Result<()> {
             "unsupported output {}",
             path.display()
         );
+        capture.record(&path, &meta);
         if meta.is_dir() {
-            collect(root, &path, entries)?;
+            collect(root, &path, entries, capture)?;
         } else {
             let digest = fingerprint::digest(&path, &meta)?;
             entries.insert(
                 path.strip_prefix(root)?.into(),
                 Entry {
-                    digest: digest.to_string(),
+                    digest: *digest.as_bytes(),
                     mode: platform::mode(&meta),
                 },
             );
@@ -54,21 +64,62 @@ fn collect(root: &Path, dir: &Path, entries: &mut Manifest) -> Result<()> {
     Ok(())
 }
 
+pub fn manifest_path(dir: &Path) -> PathBuf {
+    dir.with_extension("postcard")
+}
+
 fn manifest(dir: &Path) -> Result<Manifest> {
+    scan(dir, &mut verified::Capture::default())
+}
+
+fn scan(dir: &Path, capture: &mut verified::Capture) -> Result<Manifest> {
     let mut entries = Manifest::new();
-    ensure!(dir.symlink_metadata()?.is_dir(), "invalid action directory");
-    collect(dir, dir, &mut entries)?;
+    let meta = dir.symlink_metadata()?;
+    capture.record(dir, &meta);
+    ensure!(meta.is_dir(), "invalid action directory");
+    collect(dir, dir, &mut entries, capture)?;
     Ok(entries)
 }
 
-fn blob(entry: &Entry) -> Result<PathBuf> {
-    let digest = blake3::Hash::from_hex(&entry.digest)?.to_string();
-    Ok(Path::new(".anvix/cas/blake3")
-        .join(&digest[..2])
-        .join(digest))
+fn hash(path: &Path) -> Result<[u8; 32]> {
+    Ok(*fingerprint::digest(path, &path.metadata()?)?.as_bytes())
 }
 
-fn copy_atomic(src: &Path, dest: &Path, mode: u32) -> Result<()> {
+pub fn global_enabled() -> bool {
+    global::STORE.is_some()
+}
+
+/// Identify immutable dependency trees by recipe and verified contents.
+/// Absolute paths outside Anvix's output tree remain workspace-specific.
+pub fn dependency(root: &Path, path: &Path) -> Result<PathBuf> {
+    let cache = root.join(".anvix/cache/blake3-v1");
+    if let Ok(rel) = path.strip_prefix(&cache)
+        && let Some(id) = rel.iter().next()
+    {
+        let stamp = manifest_path(&cache.join(id));
+        return Ok(PathBuf::from(fingerprint::hash(&stamp)?).join(rel));
+    }
+    Ok(path.to_owned())
+}
+
+pub fn downloads() -> PathBuf {
+    global::STORE.as_ref().map_or_else(
+        || PathBuf::from(".anvix/downloads"),
+        |s| s.root.join("downloads"),
+    )
+}
+
+fn blob(entry: &Entry) -> PathBuf {
+    let digest = blake3::Hash::from(entry.digest).to_hex();
+    global::STORE
+        .as_ref()
+        .map_or(Path::new(".anvix"), |s| s.root.as_path())
+        .join("cas/blake3")
+        .join(&digest[..2])
+        .join(digest.as_str())
+}
+
+fn staged_copy(src: &Path, dest: &Path, mode: u32) -> Result<NamedTempFile> {
     let copy = trace::span("io", "copy");
     let parent = dest.parent().unwrap();
     fs::create_dir_all(parent)?;
@@ -79,21 +130,40 @@ fn copy_atomic(src: &Path, dest: &Path, mode: u32) -> Result<()> {
     let outcome = platform::copy_data(&input, temp.as_file(), fingerprint::recent(&meta))?;
     copy.record("outcome", outcome);
     platform::set_mode(temp.as_file(), mode)?;
-    temp.persist(dest)?;
+    Ok(temp)
+}
+
+fn copy_atomic(src: &Path, dest: &Path, mode: u32) -> Result<()> {
+    staged_copy(src, dest, mode)?.persist(dest)?;
     Ok(())
 }
 
-fn store(dir: &Path, stamp: &Path, id: &str, entries: &Manifest) -> Result<()> {
+fn store(dir: &Path, entries: &Manifest) -> Result<()> {
     let _store = trace::span("io", "CAS store");
     for (path, entry) in entries {
-        let dest = blob(entry)?;
-        if !dest.is_file() || hash(&dest)? != entry.digest {
-            copy_atomic(&dir.join(path), &dest, 0o444)?;
+        let dest = blob(entry);
+        if dest.is_file() && hash(&dest)? == entry.digest {
+            continue;
+        }
+        // Independent actions may produce identical bytes concurrently. Keep
+        // the first verified inode stable for readers, replacing only corruption.
+        let staged = staged_copy(&dir.join(path), &dest, 0o444)?;
+        if let Err(e) = staged.persist_noclobber(&dest) {
+            if e.error.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(e.into());
+            }
+            if hash(&dest)? != entry.digest {
+                e.file.persist(&dest)?;
+            }
         }
     }
-    let checksum = key((id, &entries))?;
+
+    Ok(())
+}
+
+fn write_index(stamp: &Path, id: &str, entries: &Manifest) -> Result<()> {
     let mut temp = NamedTempFile::new_in(stamp.parent().unwrap())?;
-    serde_json::to_writer(&mut temp, &(checksum, entries))?;
+    temp.write_all(&index::encode(id, entries, &BTreeMap::new())?)?;
     temp.flush()?;
     temp.persist(stamp)?;
     Ok(())
@@ -101,14 +171,15 @@ fn store(dir: &Path, stamp: &Path, id: &str, entries: &Manifest) -> Result<()> {
 
 // Restore an evicted output tree without executing the tool. A modified file,
 // malformed manifest or missing/corrupt blob instead forces a fresh action.
-fn lookup(dir: &Path, stamp: &Path, id: &str, name: &str) -> Result<(bool, Manifest)> {
-    let (checksum, expected): (String, Manifest) = serde_json::from_slice(&fs::read(stamp)?)?;
-    ensure!(
-        key((id, &expected))? == checksum && expected.contains_key(Path::new(name)),
-        "invalid manifest"
-    );
+fn lookup(dir: &Path, stamp: &Path, id: &str, name: &str) -> Result<(bool, Arc<Manifest>)> {
+    if let Some(expected) = verified::get(id, name) {
+        return Ok((false, expected));
+    }
+    let mut capture = verified::Capture::start(stamp);
+    let expected = index::local(id, &fs::read(stamp)?)?;
+    ensure!(expected.contains_key(Path::new(name)), "invalid manifest");
     let actual = if dir.try_exists()? {
-        manifest(dir)?
+        scan(dir, &mut capture)?
     } else {
         Manifest::new()
     };
@@ -117,18 +188,24 @@ fn lookup(dir: &Path, stamp: &Path, id: &str, name: &str) -> Result<(bool, Manif
         "modified outputs"
     );
     if actual.len() == expected.len() {
+        capture.commit(id, &expected);
         return Ok((false, expected));
     }
-    for (path, entry) in &expected {
+    restore(dir, &expected, &actual)?;
+    Ok((true, expected))
+}
+
+fn restore(dir: &Path, expected: &Manifest, actual: &Manifest) -> Result<()> {
+    for (path, entry) in expected {
         if actual.contains_key(path) {
             continue;
         }
         safe(path.to_str().context("invalid cached path")?)?;
-        let src = blob(entry)?;
+        let src = blob(entry);
         ensure!(hash(&src)? == entry.digest, "invalid CAS blob");
         copy_atomic(&src, &dir.join(path), entry.mode & 0o777)?;
     }
-    Ok((true, expected))
+    Ok(())
 }
 
 // An advisory pointer to the last successful action in a series. Resolve
@@ -137,9 +214,9 @@ pub fn previous(series: &str, name: &str) -> Option<PathBuf> {
     let root = Path::new(".anvix/cache/blake3-v1");
     let revision = fs::read_to_string(root.join("previous").join(series)).ok()?;
     blake3::Hash::from_hex(&revision).ok()?;
-    let id = key((series, revision)).ok()?;
+    let id = key("ts-revision", (series, revision)).ok()?;
     let dir = root.join(&id);
-    lookup(&dir, &dir.with_extension("json"), &id, name).ok()?;
+    lookup(&dir, &manifest_path(&dir), &id, name).ok()?;
     Some(dir)
 }
 
@@ -158,7 +235,7 @@ pub fn reuse(label: &str, id: &str, name: &str) -> Option<PathBuf> {
     let dir = Path::new(".anvix/cache/blake3-v1").join(id);
     let event = trace::span("cache", label);
     event.record("outcome", "miss");
-    let (restored, _) = lookup(&dir, &dir.with_extension("json"), id, name).ok()?;
+    let (restored, _) = lookup(&dir, &manifest_path(&dir), id, name).ok()?;
     event.record("outcome", if restored { "restore" } else { "hit" });
     log_reuse(label, restored);
     dir.join(name).canonicalize().ok()
@@ -181,7 +258,7 @@ fn cached(
     id: &str,
     name: &str,
     build: impl FnOnce(&Path) -> Result<Manifest>,
-) -> Result<(PathBuf, Manifest)> {
+) -> Result<(PathBuf, Arc<Manifest>)> {
     cached_with_fetch(label, id, name, |_| Ok(None), build)
 }
 
@@ -191,19 +268,28 @@ fn cached_with_fetch(
     name: &str,
     fetch: impl FnOnce(&Path) -> Result<Option<Manifest>>,
     build: impl FnOnce(&Path) -> Result<Manifest>,
-) -> Result<(PathBuf, Manifest)> {
+) -> Result<(PathBuf, Arc<Manifest>)> {
     let dir = Path::new(".anvix/cache/blake3-v1").join(id);
     let cache = trace::span("cache", label);
     cache.record("key", id);
     cache.record("outcome", "failed");
     tracing::trace!(target: "anvix::cache", target_label = label, key = id, "checking action cache");
-    let stamp = dir.with_extension("json");
+    let stamp = manifest_path(&dir);
     let output = dir.join(name);
+    let global = global::STORE.as_ref().map(|s| s.action(id));
     if stamp.is_file() {
         match lookup(&dir, &stamp, id, name) {
             Ok((restored, entries)) => {
                 cache.record("outcome", if restored { "restore" } else { "hit" });
                 log_reuse(label, restored);
+                if let Some(action) = &global
+                    && !action.reused()
+                {
+                    // Seed a newly configured store from an already verified worktree.
+                    if let Err(e) = action.seed(&dir, id, &entries) {
+                        tracing::warn!("global cache seed failed for {label}: {e}");
+                    }
+                }
                 return Ok((output.canonicalize()?, entries));
             }
             Err(err) => {
@@ -222,6 +308,36 @@ fn cached_with_fetch(
     if dir.exists() {
         fs::remove_dir_all(&dir)?;
     }
+    let guard = global.as_ref().and_then(|action| {
+        action
+            .lock()
+            .map_err(|err| {
+                tracing::warn!("global cache lock failed for {label}: {err}");
+            })
+            .ok()
+    });
+    if let Some(action) = &global
+        && guard.is_some()
+        && action.exists()
+    {
+        fs::create_dir_all(dir.parent().unwrap())?;
+        let stage = tempfile::tempdir_in(dir.parent().unwrap())?;
+        match action.materialize(stage.path(), id, name) {
+            Ok(entries) => {
+                fs::rename(stage.path(), &dir)?;
+                write_index(&stamp, id, &entries)?;
+                cache
+                    .record("outcome", "restore")
+                    .record("reason", "restored from the global worktree cache");
+                progress::action(Action::Restore, label);
+                return Ok((output.canonicalize()?, entries));
+            }
+            Err(err) => {
+                cache.record("reason", "global cache verification failed");
+                progress!("MISS", "{label}: global cache: {err}");
+            }
+        }
+    }
     fs::create_dir_all(&dir)?;
     let (entries, outcome) = if let Some(entries) = fetch(&dir)? {
         progress::action(Action::Remote, label);
@@ -231,10 +347,17 @@ fn cached_with_fetch(
         (build(&dir)?, "run")
     };
     ensure!(output.is_file(), "missing output {}", output.display());
-    store(&dir, &stamp, id, &entries)?;
+    store(&dir, &entries)?;
+    write_index(&stamp, id, &entries)?;
+    if let Some(action) = &global
+        && guard.is_some()
+        && let Err(err) = action.publish(id, &entries)
+    {
+        tracing::warn!("global cache publication failed for {label}: {err}");
+    }
     tracing::debug!(target: "anvix::cache", target_label = label, outcome, "action completed");
     cache.record("outcome", outcome);
-    Ok((output.canonicalize()?, entries))
+    Ok((output.canonicalize()?, Arc::new(entries)))
 }
 
 pub fn action(
@@ -288,7 +411,7 @@ pub fn dirty(label: &str, out: &str) -> bool {
     for id in ids {
         let dir = Path::new(".anvix/cache/blake3-v1").join(&id);
         let check = trace::span("verify", label);
-        let result = lookup(&dir, &dir.with_extension("json"), &id, out);
+        let result = lookup(&dir, &manifest_path(&dir), &id, out);
         check.record(
             "outcome",
             match &result {
@@ -317,7 +440,7 @@ pub fn generated(
     build: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<PathBuf> {
     VERIFIED.lock().unwrap().remove(label);
-    let (path, mut entries) = shared(label, id, out, Outputs::Generated(out), remote, |dir| {
+    let (path, entries) = shared(label, id, out, Outputs::Generated(out), remote, |dir| {
         build(dir)?;
         manifest(dir)
     })?;
@@ -328,6 +451,7 @@ pub fn generated(
             .insert(label.to_owned(), vec![id.to_owned()]);
         return Ok(path);
     }
+    let mut entries = Arc::unwrap_or_clone(entries);
     let main = Path::new(out);
     let parent = main.parent().context("missing output parent")?;
     let roots = publish.iter().map(|p| parent.join(p)).collect::<Vec<_>>();
@@ -339,7 +463,7 @@ pub fn generated(
         );
     }
     entries.retain(|file, _| file == main || roots.iter().any(|r| file.starts_with(r)));
-    let view = key(("published-v1", label, out, &entries))?;
+    let view = key("published-v1", (label, out, &entries))?;
     let root = Path::new(".anvix/cache/blake3-v1").join(id);
     let (result, _) = cached(&format!("{label} publish"), &view, out, |dest| {
         for (file, entry) in &entries {
@@ -360,10 +484,10 @@ pub fn snapshot_file(label: &str, src: &Path, out: &str) -> Result<PathBuf> {
     let _snapshot = trace::span("snapshot", label);
     let meta = fs::metadata(src)?;
     let entry = Entry {
-        digest: fingerprint::digest(src, &meta)?.to_string(),
+        digest: *fingerprint::digest(src, &meta)?.as_bytes(),
         mode: platform::mode(&meta),
     };
-    let id = key(("file-snapshot-v1", label, out, &entry))?;
+    let id = key("file-snapshot-v1", (label, out, &entry))?;
     cached(label, &id, out, |dest| {
         copy_atomic(src, &dest.join(out), entry.mode)?;
         ensure!(
@@ -385,7 +509,7 @@ pub fn snapshot(label: &str, out: &str, dir: &Path) -> Result<PathBuf> {
         entries.contains_key(Path::new(out)),
         "{label}: missing output {out}"
     );
-    let id = key(("tool-v1", label, out, &entries))?;
+    let id = key("tool-v1", (label, out, &entries))?;
     cached(label, &id, out, |dest| {
         fs::rename(dir, dest)?;
         Ok(entries)
@@ -430,7 +554,7 @@ pub fn script(
         },
     )?;
     let base = marker.parent().unwrap();
-    for (rel, entry) in entries {
+    for (rel, entry) in entries.iter() {
         if rel == Path::new("success") {
             continue;
         }
@@ -451,15 +575,23 @@ pub fn script(
         {
             continue;
         }
-        copy_atomic(&base.join(&rel), &dest, entry.mode)?;
+        copy_atomic(&base.join(rel), &dest, entry.mode)?;
         progress!("RESTORE", "{label} {}", file.display());
     }
     Ok(marker)
 }
 
-/// Stable action and manifest IDs share one canonical JSON encoding.
-pub fn key(x: impl Serialize) -> Result<String> {
-    Ok(blake3::hash(&serde_json::to_vec(&x)?).to_string())
+/// Reject extra fields or concatenated messages from incompatible schemas.
+pub fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    let (value, tail) = postcard::take_from_bytes(bytes)?;
+    ensure!(tail.is_empty(), "trailing Postcard data");
+    Ok(value)
+}
+
+/// Use an explicit domain and schema version for positional binary keys.
+pub fn key(domain: &'static str, value: impl Serialize) -> Result<String> {
+    let hash = postcard::to_io(&(domain, value), blake3::Hasher::new())?;
+    Ok(hash.finalize().to_string())
 }
 
 #[cfg(test)]
@@ -467,31 +599,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn action_manifest_wire_format_stays_compatible() {
-        let entries = Manifest::from([(
-            PathBuf::from("out"),
-            Entry {
-                digest: "abc".into(),
-                mode: 0o755,
-            },
-        )]);
-        let legacy = br#"["action",{"out":{"digest":"abc","mode":493}}]"#;
-        assert_eq!(
-            key(("action", &entries)).unwrap(),
-            blake3::hash(legacy).to_string()
-        );
+    fn binary_keys_separate_schemas() {
+        assert_ne!(key("first", false).unwrap(), key("second", 0u8).unwrap());
     }
 
     #[test]
-    fn invalid_blob_identifiers_cannot_escape_the_cas() {
-        for digest in ["../escape", "ab", "not a digest"] {
-            assert!(
-                blob(&Entry {
-                    digest: digest.into(),
-                    mode: 0o644
-                })
-                .is_err()
-            );
-        }
+    fn blob_paths_are_always_hex() {
+        let entry = Entry {
+            digest: [0xab; 32],
+            mode: 0o644,
+        };
+        assert!(blob(&entry).ends_with(Path::new("cas/blake3/ab").join("ab".repeat(32))));
     }
 }

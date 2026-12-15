@@ -437,7 +437,7 @@ impl Config {
             self.alias(tool)
         };
         match self.toolchains.get(name) {
-            Some(pin) => key((tool, pin, digest)),
+            Some(pin) => key("toolchain", (tool, config_digest(pin)?, digest)),
             None => Ok(digest),
         }
     }

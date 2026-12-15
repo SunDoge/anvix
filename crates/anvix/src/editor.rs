@@ -81,7 +81,10 @@ fn editor_sources(dir: &Path, graph: bool) -> Result<(&Path, Vec<PathBuf>)> {
 }
 
 fn signature(config: &Value) -> Result<String> {
-    Ok(format!("Anvix build scripts ({})", &key(config)?[..16]))
+    Ok(format!(
+        "Anvix build scripts ({})",
+        &config_digest(config)?[..16]
+    ))
 }
 
 fn owned(path: &Path) -> Result<bool> {

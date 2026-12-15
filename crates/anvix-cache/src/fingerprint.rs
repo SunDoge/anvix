@@ -23,6 +23,8 @@ static HOT: OnceLock<HotIndex> = OnceLock::new();
 
 #[cfg(target_os = "linux")]
 pub fn enable_memory_index() {
+    super::index::enable_memory_index();
+    super::verified::enable();
     HOT.get_or_init(|| HotIndex::new(HOT_CAPACITY));
 }
 
@@ -46,10 +48,14 @@ pub fn begin(lock: &fs::File) -> Result<()> {
     Ok(())
 }
 
-pub struct Index;
+pub struct Index {
+    // Held through the entire build, including remote I/O and publication.
+    _cache_lease: Option<fs::File>,
+}
 
 impl Index {
     pub fn open() -> Result<Self> {
+        let lease = super::maintenance::lease()?;
         let db = Connection::open(".anvix/fingerprints-v2.sqlite")?;
         db.execute_batch(
             "PRAGMA journal_mode=WAL;
@@ -63,7 +69,9 @@ impl Index {
             BEGIN;",
         )?;
         *DB.lock().unwrap() = Some(db);
-        Ok(Self)
+        Ok(Self {
+            _cache_lease: lease,
+        })
     }
 }
 impl Drop for Index {
@@ -118,7 +126,13 @@ pub fn digest(path: &Path, meta: &fs::Metadata) -> Result<blake3::Hash> {
     let span = trace::span("hash", "BLAKE3");
     span.record("bytes", meta.len());
     let mut file = fs::File::open(path)?;
-    let digest = blake3::Hasher::new().update_reader(&mut file)?.finalize();
+    let digest = if meta.len() >= 8 * 1024 * 1024 && platform::parallel::jobs() > 1 {
+        platform::parallel::start()?;
+        span.record("outcome", "parallel");
+        parallel_hash(&mut file)?
+    } else {
+        blake3::Hasher::new().update_reader(&mut file)?.finalize()
+    };
     ensure!(
         before == stamp(&file.metadata()?) && before == stamp(&fs::metadata(path)?),
         "file changed while hashing: {}",
@@ -170,4 +184,34 @@ pub fn save_cargo_record(slot: &str, record: &[u8]) -> Result<()> {
         params![slot, blake3::hash(record).as_bytes().as_slice(), record],
     )?;
     Ok(())
+}
+
+// Stream bounded chunks so a large SDK never has to fit into RAM.
+fn parallel_hash(mut file: impl std::io::Read) -> std::io::Result<blake3::Hash> {
+    let mut hasher = blake3::Hasher::new();
+    let mut chunk = vec![0; 4 * 1024 * 1024];
+    loop {
+        let len = match file.read(&mut chunk) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if len == 0 {
+            return Ok(hasher.finalize());
+        }
+        hasher.update_rayon(&chunk[..len]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn parallel_hash_matches_serial_across_buffers() {
+        let bytes = (0..8 * 1024 * 1024 + 71)
+            .map(|i| (i % 251) as u8)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            super::parallel_hash(bytes.as_slice()).unwrap(),
+            blake3::hash(&bytes)
+        );
+    }
 }

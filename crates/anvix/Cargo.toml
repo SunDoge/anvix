@@ -13,14 +13,16 @@ anvix-sources = { path = "../anvix-sources" }
 anvix-trace = { path = "../anvix-trace" }
 anvix-typescript = { path = "../anvix-typescript" }
 serde.workspace = true
+postcard.workspace = true
+bytesize = "2.9"
+humantime = "2.4"
 serde_json.workspace = true
 anyhow.workspace = true
 cargo_metadata = "0.23.1"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 blake3.workspace = true
 notify = { version = "8.2", default-features = false, features = ["macos_kqueue"] }
-glob.workspace = true
-rayon = "1.11"
+rayon.workspace = true
 tempfile.workspace = true
 dice = { git = "https://github.com/facebook/buck2", rev = "7e13feff11289c4564c0d6b23649c09227af1bd0" }
 pagable = { git = "https://github.com/facebook/buck2", rev = "7e13feff11289c4564c0d6b23649c09227af1bd0" }

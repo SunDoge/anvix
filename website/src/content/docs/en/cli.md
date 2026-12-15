@@ -22,6 +22,9 @@ title: CLI and shell completion
 | `anvix run :app -- --help`                 | Run a target and forward arguments                                 |
 | `anvix test`                               | Run default tests                                                  |
 | `anvix watch :app`                         | Rebuild when sources change                                        |
+| `anvix cache stats [--json]` | [Report global cache usage](/en/cache/#global-cache-maintenance) |
+| `anvix cache gc --dry-run` | Preview global cleanup across repositories |
+| `anvix clean` | Clear this workspace's cached outputs and fingerprints |
 | `anvix trace show`                         | Inspect the latest build timings                                   |
 
 ## Find targets
@@ -147,4 +150,4 @@ anvix completion zsh --install
 
 The installer prints the file location and activation instructions. Enable bash-completion for Bash. Omit `--install` to print the script to stdout. List supported shells with `anvix completion --help` or export KDL with `anvix __usage_spec__`.
 
-Run `anvix check` in a new project. Successful graph analysis refreshes `.anvix/completions-v1` for loaded packages. Completion filters labels by command and suggests `:app`, `//pkg:target`, common target triples and trace IDs. Tab reads local data without running scripts. Rerun check after rule changes. Use `anvix run :app -- --help` to forward help to the program.
+Run `anvix check` in a new project. Successful graph analysis refreshes `.anvix/completions-v2` for loaded packages. Completion filters labels by command and suggests `:app`, `//pkg:target`, common target triples and trace IDs. Tab reads local data without running scripts. Rerun check after rule changes. Use `anvix run :app -- --help` to forward help to the program.

@@ -1,5 +1,5 @@
+use crate::{parallel, patterns::Patterns};
 use anyhow::{Context as _, Result, ensure};
-use glob::{MatchOptions, Pattern};
 use std::{
     fs,
     path::{Component, Path},
@@ -69,62 +69,132 @@ fn expand(
     exclude: Vec<String>,
     local: bool,
 ) -> Result<Vec<String>> {
-    fn patterns(raw: Vec<String>) -> Result<Vec<Pattern>> {
-        raw.into_iter()
-            .map(|s| {
-                safe(&s)?;
-                Ok(Pattern::new(&s)?)
-            })
-            .collect()
+    let root = Path::new(".").join(pkg);
+    let search = Search {
+        root: &root,
+        include: Patterns::paths(&include)?,
+        exclude: Patterns::paths(&exclude)?,
+        local,
+    };
+    let mut files = Vec::new();
+    search.visit(&root, &mut files)?;
+    files.sort();
+    Ok(files)
+}
+
+struct Search<'a> {
+    root: &'a Path,
+    include: Patterns,
+    exclude: Patterns,
+    local: bool,
+}
+
+fn boundary(dir: &Path) -> bool {
+    dir.join("BUILD.ts").exists() || dir.join(".anvixroot").exists()
+}
+
+impl Search<'_> {
+    fn add(&self, path: &Path, out: &mut Vec<String>) -> Result<()> {
+        let rel = path.strip_prefix(self.root)?;
+        if self.include.matches(rel) && !self.exclude.matches(rel) {
+            out.push(rel.to_str().context("non-UTF8 source path")?.into());
+        }
+        Ok(())
     }
-    fn visit(
-        root: &Path,
-        dir: &Path,
-        inc: &[Pattern],
-        exc: &[Pattern],
-        result: &mut Vec<String>,
-        local: bool,
-    ) -> Result<()> {
+
+    fn visit(&self, dir: &Path, out: &mut Vec<String>) -> Result<()> {
+        let start = out.len();
+        let mut dirs = Vec::new();
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
-            let p = entry.path();
-            let rel = p.strip_prefix(root)?;
-            if local && ignored(rel) {
+            if self.local && ignored(Path::new(&entry.file_name())) {
                 continue;
             }
             let ty = entry.file_type()?;
-            if ty.is_dir()
-                && (!local || (!p.join("BUILD.ts").exists() && !p.join(".anvixroot").exists()))
-            {
-                visit(root, &p, inc, exc, result, local)?;
-            } else if ty.is_file() {
-                let matches = |pat: &Pattern| {
-                    pat.matches_path_with(
-                        rel,
-                        MatchOptions {
-                            require_literal_separator: true,
-                            require_literal_leading_dot: true,
-                            case_sensitive: true,
-                        },
-                    )
-                };
-                if inc.iter().any(matches) && !exc.iter().any(matches) {
-                    result.push(rel.to_str().context("non-UTF8 source path")?.into());
+            if ty.is_dir() {
+                dirs.push(entry.path());
+                // jwalk waits on Rayon, so never start it from a pool worker.
+                if dirs.len() == 48
+                    && parallel::jobs() > 1
+                    && rayon::current_thread_index().is_none()
+                {
+                    parallel::start()?;
+                    out.truncate(start);
+                    return self.walk(dir, out);
                 }
+            } else if ty.is_file() {
+                self.add(&entry.path(), out)?;
+            }
+        }
+        for child in dirs {
+            if !self.local || !boundary(&child) {
+                self.visit(&child, out)?;
             }
         }
         Ok(())
     }
-    let root = Path::new(".").join(pkg);
-    let mut files = vec![];
-    visit(
-        &root,
-        &root,
-        &patterns(include)?,
-        &patterns(exclude)?,
-        &mut files,
-        local,
-    )?;
-    files.sort();
-    Ok(files)
+
+    fn walk(&self, dir: &Path, out: &mut Vec<String>) -> Result<()> {
+        let local = self.local;
+        let entries = jwalk::WalkDir::new(dir)
+            .skip_hidden(false)
+            .follow_links(false)
+            .process_read_dir(move |depth, _, _, children| {
+                if local && depth.is_some() {
+                    children.retain(|child| match child {
+                        Err(_) => true,
+                        Ok(e) => {
+                            !ignored(Path::new(e.file_name()))
+                                && (!e.file_type().is_dir() || !boundary(&e.path()))
+                        }
+                    });
+                }
+            });
+        for entry in entries {
+            let e = entry?;
+            if let Some(err) = e.read_children_error {
+                return Err(err.into());
+            }
+            if e.file_type().is_file() {
+                self.add(&e.path(), out)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn parallel_walk_preserves_boundaries_hidden_paths_and_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in [".hidden", "src", "child", "other", "target", "node_modules"] {
+            let p = root.join(dir);
+            fs::create_dir(&p).unwrap();
+            fs::write(p.join("a.rs"), "").unwrap();
+        }
+        fs::write(root.join("BUILD.ts"), "").unwrap();
+        fs::write(root.join("child/BUILD.ts"), "").unwrap();
+        fs::write(root.join("other/.anvixroot"), "").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("src"), root.join("linked")).unwrap();
+        for local in [true, false] {
+            let search = Search {
+                root,
+                include: Patterns::paths(&["**/*.rs".into(), ".hidden/*".into()]).unwrap(),
+                exclude: Patterns::paths(&[]).unwrap(),
+                local,
+            };
+            let mut serial = vec![];
+            let mut parallel = vec![];
+            search.visit(root, &mut serial).unwrap();
+            search.walk(root, &mut parallel).unwrap();
+            serial.sort();
+            parallel.sort();
+            assert_eq!(parallel, serial);
+            assert_eq!(parallel.len(), if local { 2 } else { 6 });
+        }
+    }
 }

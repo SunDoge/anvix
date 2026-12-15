@@ -95,7 +95,7 @@ protoc.toolchain({ name: "protoc", version: "30.2" });
 
 通用工具可用 `mise().toolchain({name, version})`、`system().toolchain({name, version})` 或上面的归档方式注册。内置语言使用各自的模块。
 
-支持 HTTPS、HTTP 和本地 file URL。根据首个地址的扩展名识别 ZIP、tar、tar.gz 或单文件，也可显式指定 `format`。下载后先校验再解包。拒绝越界路径和 ZIP 符号链接。tar 内指向归档内文件的链接会复制成普通文件。原始下载缓存在 `.anvix/downloads`。`ANVIX_OFFLINE=1` 禁止内置下载器访问网络，外部 mise、rustup 和包管理器仍有各自的网络设置。
+支持 HTTPS、HTTP 和本地 file URL。根据首个地址的扩展名识别 ZIP、tar、tar.gz 或单文件，也可显式指定 `format`。下载后先校验再解包。拒绝越界路径和 ZIP 符号链接。tar 内指向归档内文件的链接会复制成普通文件。校验通过的下载文件保存在[全局缓存](/cache/)中，未启用全局缓存时保存在 `.anvix/downloads`。`ANVIX_OFFLINE=1` 禁止内置下载器访问网络，外部 mise、rustup 和包管理器仍有各自的网络设置。
 
 ## 锁定解析结果
 

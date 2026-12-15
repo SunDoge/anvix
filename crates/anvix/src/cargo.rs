@@ -605,14 +605,17 @@ pub fn build(
         .get_envs()
         .map(|(k, v)| (k.as_encoded_bytes(), v.map(|v| v.as_encoded_bytes())))
         .collect::<Vec<_>>();
-    let id = key((
-        name,
-        opts,
-        release,
-        fingerprint,
-        cmd.get_program().as_encoded_bytes(),
-        environment,
-    ))?;
+    let id = key(
+        "cargo-artifact",
+        (
+            name,
+            config_digest(opts)?,
+            release,
+            fingerprint,
+            cmd.get_program().as_encoded_bytes(),
+            environment,
+        ),
+    )?;
     let dir = cmd.get_current_dir().and_then(|d| d.canonicalize().ok());
     let memory = eligible.then(|| ARTIFACTS.get(&id)).flatten();
     let hit = memory

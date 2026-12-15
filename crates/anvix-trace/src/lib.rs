@@ -564,7 +564,11 @@ pub fn explain(label: String, json: bool) -> Result<()> {
         }
         let reason = match e.args.outcome.as_str() {
             "hit" => "verified local cache hit",
-            "restore" => "missing output restored from the local content store",
+            "restore" => e
+                .args
+                .reason
+                .as_deref()
+                .unwrap_or("missing output restored from the local content store"),
             "remote" => "fetched from the shared cache",
             "failed" => "action failed before a result was stored",
             "fresh" => "Cargo reused the compiled artifact",

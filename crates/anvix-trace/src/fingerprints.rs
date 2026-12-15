@@ -34,7 +34,10 @@ pub fn reset_stats() {
 }
 
 pub fn memory_hit() {
-    MEMORY_HITS.fetch_add(1, Relaxed);
+    memory_hits(1);
+}
+pub fn memory_hits(count: u64) {
+    MEMORY_HITS.fetch_add(count, Relaxed);
 }
 pub fn sqlite_hit() {
     SQLITE_HITS.fetch_add(1, Relaxed);

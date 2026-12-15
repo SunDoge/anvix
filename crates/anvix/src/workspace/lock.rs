@@ -33,7 +33,7 @@ pub(super) fn verify(name: &str, pin: &Pin, path: &Path) -> Result<()> {
     }
     let resolution = Resolution {
         version: pin.version.clone(),
-        recipe: key(pin)?,
+        recipe: config_digest(pin)?,
         executables,
     };
     let _guard = WRITER.lock().unwrap();

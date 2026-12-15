@@ -37,6 +37,14 @@ struct Request {
     scope: affected::Scope,
 }
 
+// Each peer sends one message and closes its write half.
+fn receive<T: serde::de::DeserializeOwned>(reader: impl Read, limit: u64) -> Result<T> {
+    let mut bytes = Vec::new();
+    reader.take(limit + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= limit, "oversized daemon message");
+    cache::decode(&bytes)
+}
+
 fn address() -> Result<SocketAddr> {
     let dir = fs::metadata(".")?;
     let name = format!(
@@ -52,6 +60,7 @@ fn address() -> Result<SocketAddr> {
 // Restart when the executable, cwd or client environment changes.
 pub(crate) fn identity() -> Result<String> {
     let mut h = blake3::Hasher::new();
+    h.update(b"postcard-ipc-v1");
     h.update(&scheduler::jobs().to_le_bytes());
     let exe = env::current_exe()?;
     h.update(&fingerprint::stamp(&exe.metadata()?));
@@ -166,7 +175,7 @@ pub fn request(
         &mut msg,
         SendFlags::NOSIGNAL,
     )?;
-    stream.write_all(&serde_json::to_vec(&(
+    stream.write_all(&postcard::to_stdvec(&(
         progress::mode(),
         Request {
             targets,
@@ -179,7 +188,7 @@ pub fn request(
     ))?)?;
     stream.shutdown(Shutdown::Write)?;
     let (result, counts): (Result<Outputs, String>, progress::Counts) =
-        serde_json::from_reader(io::BufReader::new(stream)).context("lost daemon reply")?;
+        receive(stream, 256 * 1024 * 1024).context("lost daemon reply")?;
     progress::reset(progress::mode(), counts);
     result.map_err(anyhow::Error::msg)
 }
@@ -295,8 +304,7 @@ async fn handle(
     };
     let out = fds.next().context("missing stdout")?;
     let err = fds.next().context("missing stderr")?;
-    let (mode, req): (progress::Mode, Request) =
-        serde_json::from_reader(io::BufReader::new((&stream).take(4 * 1024 * 1024)))?;
+    let (mode, req): (progress::Mode, Request) = receive(&stream, 4 * 1024 * 1024)?;
     let null = fs::File::options().write(true).open("/dev/null")?;
     dup2_stdout(out)?;
     dup2_stderr(err)?;
@@ -307,7 +315,7 @@ async fn handle(
     let _ = io::stdout().flush();
     dup2_stdout(&null)?;
     dup2_stderr(&null)?;
-    stream.write_all(&serde_json::to_vec(&(result, progress::counts()))?)?;
+    stream.write_all(&postcard::to_stdvec(&(result, progress::counts()))?)?;
     Ok(None)
 }
 
@@ -342,4 +350,18 @@ pub async fn serve() -> Result<()> {
         idle = Instant::now();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_must_be_complete_and_within_limit() {
+        let bytes = postcard::to_stdvec("ok").unwrap();
+        assert_eq!(receive::<String>(&bytes[..], 3).unwrap(), "ok");
+        assert!(receive::<String>(&bytes[..], 2).is_err());
+        assert!(receive::<String>(&bytes[..2], 3).is_err());
+        assert!(receive::<String>(&[1, b'a', b'b'][..], 3).is_err());
+    }
 }

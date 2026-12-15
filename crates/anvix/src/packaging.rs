@@ -7,7 +7,7 @@ pub fn backend(tool: Option<&str>) -> Result<(PathBuf, String)> {
     let mut exe = PathBuf::new();
     if let Some(tool) = tool {
         exe = find(tool)?;
-        fingerprint = key((fingerprint, hash(&exe)?))?;
+        fingerprint = key("package-tool", (fingerprint, hash(&exe)?))?;
     }
     Ok((exe, fingerprint))
 }

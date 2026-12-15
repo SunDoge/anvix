@@ -3,6 +3,7 @@ use crate::Run;
 use anvix_platform as platform;
 use anvix_platform::files::safe;
 use anyhow::{Context as _, Result, bail, ensure};
+use platform::patterns::Patterns;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -82,7 +83,7 @@ fn validated(args: &[String], count: usize) -> Result<Policy> {
         .chain(&p.exclude)
     {
         filename(pattern)?;
-        glob::Pattern::new(pattern)?;
+        platform::patterns::validate(pattern)?;
     }
     Ok(p)
 }
@@ -159,28 +160,38 @@ pub struct Report {
     pub libraries: Vec<Library>,
 }
 
-impl Policy {
+struct Classifier {
+    system: Patterns,
+    exclude: Patterns,
+    groups: Vec<Patterns>,
+    strict: bool,
+}
+
+impl Classifier {
+    fn new(p: &Policy) -> Result<Self> {
+        let compile = |patterns: &[String]| Patterns::names(patterns, p.os != "windows");
+        Ok(Self {
+            system: compile(&p.system)?,
+            exclude: compile(&p.exclude)?,
+            groups: p
+                .groups
+                .iter()
+                .map(|g| compile(&g.patterns))
+                .collect::<Result<_>>()?,
+            strict: p.strict,
+        })
+    }
     fn classify(&self, name: &str) -> Result<(&'static str, Option<usize>)> {
-        let matches = |pattern: &String| {
-            glob::Pattern::new(pattern)
-                .expect("validated pattern")
-                .matches_with(
-                    name,
-                    glob::MatchOptions {
-                        case_sensitive: self.os != "windows",
-                        ..Default::default()
-                    },
-                )
-        };
+        let path = Path::new(name);
         let mut choices = Vec::new();
-        if self.system.iter().any(matches) {
+        if self.system.matches(path) {
             choices.push(("system", None));
         }
-        if self.exclude.iter().any(matches) {
+        if self.exclude.matches(path) {
             choices.push(("excluded", None));
         }
         for (i, g) in self.groups.iter().enumerate() {
-            if g.patterns.iter().any(matches) {
+            if g.matches(path) {
                 choices.push(("bundled", Some(i)));
             }
         }
@@ -194,6 +205,8 @@ impl Policy {
         );
         Ok(choices.pop().unwrap_or(("unclassified", None)))
     }
+}
+impl Policy {
     fn normalize(&self, name: &str) -> String {
         if self.os == "windows" {
             name.to_ascii_lowercase()
@@ -244,6 +257,7 @@ fn sdk_file(marker: &Path, dir: &str, name: &str, windows: bool) -> Result<PathB
 }
 pub fn build(run: Run, args: &[String], deps: &[PathBuf], tool: &Path, dest: &Path) -> Result<()> {
     let p = validated(args, deps.len())?;
+    let classifier = Classifier::new(&p)?;
     let root = dest.parent().context("missing app output directory")?;
     let windows = p.os == "windows";
     let mac = p.os == "macos";
@@ -277,7 +291,7 @@ pub fn build(run: Run, args: &[String], deps: &[PathBuf], tool: &Path, dest: &Pa
             filename(name)?;
             let key = p.normalize(name);
             if !libs.contains_key(&key) {
-                let (kind, index) = p
+                let (kind, index) = classifier
                     .classify(name)
                     .with_context(|| format!("required by {relative}"))?;
                 let mut item = Library {
@@ -345,11 +359,11 @@ pub fn build(run: Run, args: &[String], deps: &[PathBuf], tool: &Path, dest: &Pa
     }
     for group in p.groups.iter().filter(|g| g.required) {
         for pattern in &group.patterns {
-            let matcher = glob::Pattern::new(&p.normalize(pattern))?;
+            let matcher = Patterns::names(&[p.normalize(pattern)], true)?;
             ensure!(
                 libs.iter()
                     .any(|(name, item)| item.sdk.as_ref() == Some(&group.id)
-                        && matcher.matches(name)),
+                        && matcher.matches(Path::new(name))),
                 "{}: missing required import {pattern}",
                 group.id
             );

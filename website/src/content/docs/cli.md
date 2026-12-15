@@ -22,6 +22,9 @@ title: 命令行与自动补全
 | `anvix run :app -- --help`                 | 运行目标并转发参数                              |
 | `anvix test`                               | 执行默认测试                                    |
 | `anvix watch :app`                         | 监听源码变化并重建                              |
+| `anvix cache stats [--json]` | [查看全局缓存用量](/cache/#全局缓存维护) |
+| `anvix cache gc --dry-run` | 预览跨仓库的全局缓存回收计划 |
+| `anvix clean` | 清理当前工作区的缓存产物和文件指纹 |
 | `anvix trace show`                         | 查看最近一次构建耗时                            |
 
 ## 查找目标
@@ -147,4 +150,4 @@ anvix completion zsh --install
 
 安装命令会显示文件位置和加载提示。Bash 需要启用 bash-completion。省略 `--install` 可将脚本打印到标准输出。运行 `anvix completion --help` 查看支持的 shell，或用 `anvix __usage_spec__` 导出 KDL。
 
-在新项目中先运行一次 `anvix check`。每次成功分析构建图都会刷新已加载包的目标索引 `.anvix/completions-v1`。补全根据 build、run、test 等命令筛选标签，支持 `:app`、`//pkg:target`、常用交叉编译三元组和 trace ID。按 Tab 只读取本地数据，不运行构建脚本。修改规则后可再次运行 check 刷新。用 `anvix run :app -- --help` 将帮助参数传给目标程序。
+在新项目中先运行一次 `anvix check`。每次成功分析构建图都会刷新已加载包的目标索引 `.anvix/completions-v2`。补全根据 build、run、test 等命令筛选标签，支持 `:app`、`//pkg:target`、常用交叉编译三元组和 trace ID。按 Tab 只读取本地数据，不运行构建脚本。修改规则后可再次运行 check 刷新。用 `anvix run :app -- --help` 将帮助参数传给目标程序。

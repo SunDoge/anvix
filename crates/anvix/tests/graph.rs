@@ -397,7 +397,11 @@ fn cas_restores_sidecars_and_permissions_and_rejects_bad_blobs() {
         assert_eq!(fs::read(p).unwrap(), content);
     }
     fs::write(
-        a.parent().unwrap().parent().unwrap().with_extension("json"),
+        a.parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .with_extension("postcard"),
         "bad",
     )
     .unwrap();
@@ -2263,4 +2267,43 @@ cargoBinary({name:"runner",freshness:"depInfo",deps:[sdk],env:{SDK:"{dep:0}",CAR
     run("new-changed");
     assert_eq!(events(dir, "cargo", "compile"), 1);
     cli(dir, &["daemon", "stop"], true);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn verified_trees_recheck_directory_entries_modes_and_manifest() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(d.join("BUILD.ts"),r#"genRule({name:"tree",tool:"sh",srcs:[],out:"ready",args:["-c","mkdir {dir}/lib && echo abc > {dir}/lib/data && chmod 644 {dir}/lib/data && touch {out}"]});"#).unwrap();
+    let build = || cli(d, &["build", ":tree"], true);
+    let first = build();
+    let output = output_path(&first, "//:tree");
+    let dir = output.parent().unwrap();
+    let file = dir.join("lib/data");
+    let warm = || {
+        for _ in 0..3 {
+            assert!(build().contains("HIT  //:tree"));
+        }
+    };
+    warm();
+    let extra = dir.join("lib/extra");
+    fs::write(&extra, "unexpected").unwrap();
+    assert!(build().contains("RUN  //:tree"));
+    assert!(!extra.exists());
+    warm();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(build().contains("RUN  //:tree"));
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o644);
+    warm();
+    fs::remove_file(&file).unwrap();
+    assert!(build().contains("RESTORE  //:tree"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "abc\n");
+    warm();
+    let stamp = dir.with_extension("postcard");
+    let mut data = fs::read(&stamp).unwrap();
+    data[4] ^= 1;
+    fs::write(stamp, data).unwrap();
+    assert!(build().contains("RUN  //:tree"));
+    cli(d, &["daemon", "stop"], true);
 }

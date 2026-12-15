@@ -58,9 +58,11 @@ impl Scope {
     }
     pub fn filter(&self, roots: &mut Vec<String>, rules: &BTreeMap<String, Rule>) -> Result<()> {
         if let Some(pattern) = &self.filter {
-            let p = glob::Pattern::new(pattern)?;
+            let p = platform::patterns::Patterns::names(std::slice::from_ref(pattern), true)?;
             roots.retain(|n| match rules.get(n).map(|r| &r.kind) {
-                Some(Kind::JsTask(s)) => p.matches(&s.package) || p.matches(&s.dir),
+                Some(Kind::JsTask(s)) => {
+                    p.matches(Path::new(&s.package)) || p.matches(Path::new(&s.dir))
+                }
                 _ => false,
             });
             ensure!(!roots.is_empty(), "no workspace tasks match {pattern}");

@@ -83,7 +83,7 @@ fn patterns(raw: &[String]) -> Result<(Vec<String>, Vec<String>)> {
             .trim_start_matches("./")
             .trim_end_matches('/');
         safe(path)?;
-        glob::Pattern::new(path)?;
+        platform::patterns::validate(path)?;
         if item.starts_with('!') {
             exc.push(path.to_owned())
         } else {
@@ -383,14 +383,17 @@ impl Script {
         } else {
             find("node").ok().map(|exe| hash(&exe)).transpose()?
         };
-        key((
-            tool,
-            global,
-            values,
-            node,
-            env::consts::OS,
-            env::consts::ARCH,
-        ))
+        key(
+            "js-env",
+            (
+                tool,
+                global,
+                values,
+                node,
+                env::consts::OS,
+                env::consts::ARCH,
+            ),
+        )
     }
 
     pub fn args(&self, script: &str) -> Vec<String> {
@@ -436,7 +439,7 @@ impl Script {
             run(&mut cmd)?;
             return Ok(pkg.canonicalize()?);
         }
-        let id = key(("js-script-v1", name, recipe, tokens))?;
+        let id = key("js-script-v1", (name, recipe, tokens))?;
         let (inc, exc) = patterns(&self.task.outputs)?;
         cache::script(name, &id, &pkg, &inc, &exc, remote, || run(&mut cmd))
     }

@@ -1,6 +1,6 @@
 //! Trusted directory, HTTP and S3 object stores. Reads fail open to local execution.
 use super::{
-    Manifest, Settings, blob, cached, cached_with_fetch, copy_atomic, hash, key, manifest,
+    Manifest, Settings, blob, cached, cached_with_fetch, copy_atomic, hash, index, key, manifest,
 };
 use anvix_platform::{
     self as platform,
@@ -10,7 +10,7 @@ use anvix_remote::{Network, compression, reapi};
 use anvix_trace as trace;
 use anyhow::bail;
 use anyhow::{Context as _, Result, ensure};
-use serde::Deserialize;
+use std::io::Write;
 use std::sync::{Arc, LazyLock};
 use std::{
     collections::BTreeMap,
@@ -93,7 +93,7 @@ pub(super) fn shared(
     outputs: Outputs<'_>,
     settings: Option<&Settings>,
     build: impl FnOnce(&Path) -> Result<Manifest>,
-) -> Result<(PathBuf, Manifest)> {
+) -> Result<(PathBuf, Arc<Manifest>)> {
     let Some(remote) = outputs.remote(settings) else {
         return cached(label, id, name, build);
     };
@@ -164,36 +164,19 @@ impl Remote {
     }
 
     fn fetch(&self, id: &str, dir: &Path, outputs: &Outputs) -> Result<Manifest> {
+        let remote_id = key("remote-postcard-v1", id)?;
         let (data, remote_files) = if let Backend::Reapi(client) = &self.backend {
-            tokio::runtime::Handle::try_current()?.block_on(client.fetch(id))?
+            tokio::runtime::Handle::try_current()?.block_on(client.fetch(&remote_id))?
         } else {
             let tmp = NamedTempFile::new_in(".anvix")?;
-            self.transfer(&format!("ac/{id}"), tmp.path(), false, None)?;
+            self.transfer(&format!("ac/{remote_id}"), tmp.path(), false, None)?;
             (fs::read(tmp.path())?, BTreeMap::new())
         };
-        // Old manifests refer only to identity blobs. A compressed manifest
-        // records original sizes by digest and checks the mapping with
-        // the same checksum scheme as the original action manifest.
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Index {
-            Raw(String, Manifest),
-            Zstd(String, Manifest, BTreeMap<String, u64>),
-        }
-        let (entries, sizes) = match serde_json::from_slice(&data)? {
-            Index::Raw(checksum, entries) => {
-                ensure!(key((id, &entries))? == checksum, "invalid remote checksum");
-                (entries, BTreeMap::new())
-            }
-            Index::Zstd(checksum, entries, sizes) => {
-                ensure!(
-                    matches!(self.backend, Backend::Network(_))
-                        && key((id, &entries, &sizes))? == checksum,
-                    "invalid zstd manifest"
-                );
-                (entries, sizes)
-            }
-        };
+        let (entries, sizes) = index::remote(id, &data)?;
+        ensure!(
+            sizes.is_empty() || matches!(self.backend, Backend::Network(_)),
+            "invalid zstd manifest"
+        );
         ensure!(
             entries.contains_key(Path::new(match outputs {
                 Outputs::Script(..) => "success",
@@ -201,22 +184,16 @@ impl Remote {
             })),
             "invalid remote manifest"
         );
-        let matches = |list: &[String], file: &Path| {
-            list.iter().any(|pat| {
-                glob::Pattern::new(pat).is_ok_and(|p| {
-                    p.matches_path_with(
-                        file,
-                        glob::MatchOptions {
-                            require_literal_separator: true,
-                            ..Default::default()
-                        },
-                    )
-                })
-            })
+        let patterns = match outputs {
+            Outputs::Generated(_) => None,
+            Outputs::Script(inc, exc) => Some((
+                platform::patterns::Patterns::remote_outputs(inc)?,
+                platform::patterns::Patterns::remote_outputs(exc)?,
+            )),
         };
         for (rel, entry) in &entries {
             safe(rel.to_str().context("invalid remote path")?)?;
-            if let Outputs::Script(include, exclude) = outputs {
+            if let Some((include, exclude)) = &patterns {
                 if rel == Path::new("success") {
                     fs::write(dir.join(rel), id)?;
                     continue;
@@ -224,12 +201,12 @@ impl Remote {
                 let file = rel.strip_prefix("files")?;
                 safe(file.to_str().context("invalid output path")?)?;
                 ensure!(
-                    !files::ignored(file) && matches(include, file) && !matches(exclude, file),
+                    !files::ignored(file) && include.matches(file) && !exclude.matches(file),
                     "undeclared remote output"
                 );
             }
             ensure!(entry.mode <= 0o777, "invalid remote mode");
-            let src = blob(entry)?;
+            let src = blob(entry);
             let dest = dir.join(rel);
             if src.is_file() && hash(&src)? == entry.digest {
                 copy_atomic(&src, &dest, entry.mode)?;
@@ -245,7 +222,12 @@ impl Remote {
                 } else {
                     let size = sizes.get(&entry.digest).copied();
                     let prefix = if size.is_some() { "cas/zstd" } else { "cas" };
-                    self.transfer(&format!("{prefix}/{}", entry.digest), &dest, false, size)?;
+                    self.transfer(
+                        &format!("{prefix}/{}", blake3::Hash::from(entry.digest)),
+                        &dest,
+                        false,
+                        size,
+                    )?;
                 }
                 ensure!(hash(&dest)? == entry.digest, "remote digest mismatch");
                 platform::set_mode(&fs::File::open(dest)?, entry.mode)?;
@@ -260,21 +242,20 @@ impl Remote {
 
     // Publish the manifest only after every referenced blob.
     fn upload(&self, id: &str, entries: &Manifest, dir: &Path, outputs: &Outputs) -> Result<()> {
+        let remote_id = key("remote-postcard-v1", id)?;
         if let Backend::Reapi(client) = &self.backend {
             let outputs = entries
                 .iter()
-                .map(|(path, entry)| {
-                    Ok(reapi::Upload {
-                        path,
-                        source: blob(entry)?,
-                        executable: entry.mode & 0o111 != 0,
-                    })
+                .map(|(path, entry)| reapi::Upload {
+                    path,
+                    source: blob(entry),
+                    executable: entry.mode & 0o111 != 0,
                 })
-                .collect::<Result<Vec<_>>>()?;
+                .collect::<Vec<_>>();
             return tokio::runtime::Handle::try_current()?.block_on(client.upload(
-                id,
+                &remote_id,
                 &outputs,
-                &dir.with_extension("json"),
+                &super::manifest_path(dir),
                 self.level,
             ));
         }
@@ -285,28 +266,33 @@ impl Remote {
             if !(matches!(outputs, Outputs::Script(..)) && file == Path::new("success"))
                 && sent.insert(&entry.digest)
             {
-                let src = blob(entry)?;
+                let src = blob(entry);
                 if matches!(self.backend, Backend::Network(_))
                     && let Some(temp) = encoder.encode(&src)?
                 {
                     self.transfer(
-                        &format!("cas/zstd/{}", entry.digest),
+                        &format!("cas/zstd/{}", blake3::Hash::from(entry.digest)),
                         temp.path(),
                         true,
                         None,
                     )?;
-                    sizes.insert(&entry.digest, src.metadata()?.len());
+                    sizes.insert(entry.digest, src.metadata()?.len());
                 } else {
-                    self.transfer(&format!("cas/{}", entry.digest), &src, true, None)?;
+                    self.transfer(
+                        &format!("cas/{}", blake3::Hash::from(entry.digest)),
+                        &src,
+                        true,
+                        None,
+                    )?;
                 }
             }
         }
-        let key_path = format!("ac/{id}");
+        let key_path = format!("ac/{remote_id}");
         if sizes.is_empty() {
-            self.transfer(&key_path, &dir.with_extension("json"), true, None)
+            self.transfer(&key_path, &super::manifest_path(dir), true, None)
         } else {
             let mut tmp = NamedTempFile::new_in(".anvix")?;
-            serde_json::to_writer(&mut tmp, &(key((id, entries, &sizes))?, entries, sizes))?;
+            tmp.write_all(&index::encode(id, entries, &sizes)?)?;
             self.transfer(&key_path, tmp.path(), true, None)
         }
     }

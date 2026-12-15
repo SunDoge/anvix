@@ -87,6 +87,14 @@ enum Asset {
     },
 }
 
+// JSON-facing declarations have flattened maps and omitted fields. Hash
+// their named representation before embedding them in positional Postcard keys.
+fn config_digest(value: impl Serialize) -> Result<String> {
+    let mut hash = blake3::Hasher::new();
+    serde_json::to_writer(&mut hash, &value)?;
+    Ok(hash.finalize().to_string())
+}
+
 fn tree(p: &Path) -> Result<BTreeMap<PathBuf, String>> {
     let mut map = BTreeMap::new();
     for ent in fs::read_dir(p)? {
@@ -152,12 +160,10 @@ fn cpp(c: &Cpp) -> Result<PathBuf> {
         .output()?;
     drop(slot);
     ensure!(pp.status.success(), "preprocess failed for {}", c.src);
-    let id = key((
+    let id = key(
         "cpp-v1",
-        c,
-        hash(&exe)?,
-        blake3::hash(&pp.stdout).to_string(),
-    ))?;
+        (c, hash(&exe)?, blake3::hash(&pp.stdout).to_string()),
+    )?;
     action(&c.src, &id, "native.o", |dir| {
         let src = dir.join("unit.ii");
         fs::write(&src, pp.stdout)?;
@@ -197,13 +203,10 @@ fn asset(a: &Asset) -> Result<PathBuf> {
                     hash(Path::new(s))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let id = key((
-                "tool-v1",
-                a,
-                hashes,
-                hash(&exe)?,
-                env::var("ANVIX_CACHE_SALT").ok(),
-            ))?;
+            let id = key(
+                "asset-tool-v1",
+                (a, hashes, hash(&exe)?, env::var("ANVIX_CACHE_SALT").ok()),
+            )?;
             action(
                 if tool == "tsrs" { output } else { tool },
                 &id,
@@ -317,6 +320,7 @@ fn main() -> Result<()> {
             println!("anvix {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
+        Cache { command } => return command.run(),
         Trace { command } => {
             return trace::display(match command {
                 None => trace::View::Show(None),

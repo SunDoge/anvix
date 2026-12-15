@@ -90,7 +90,7 @@ impl Source {
                 hash(file).with_context(|| format!("reading patch {patch}"))?,
             ));
         }
-        let id = key(("external-v1", origin, &patches))?;
+        let id = key("external-v1", (config_digest(origin)?, &patches))?;
         let dest = format!(".anvix/external/trees/{id}");
         if !fetch {
             return Ok(dest);

@@ -3,7 +3,7 @@
 use super::*;
 use std::sync::OnceLock;
 
-static JOBS: OnceLock<usize> = OnceLock::new();
+pub use platform::parallel::jobs;
 static SERVER: OnceLock<jobserver::Client> = OnceLock::new();
 
 pub fn select(requested: Option<usize>) -> Result<()> {
@@ -22,22 +22,14 @@ pub fn select(requested: Option<usize>) -> Result<()> {
         "jobs must be between 1 and {}",
         rayon::max_num_threads()
     );
-    JOBS.set(count)
-        .map_err(|_| anyhow::anyhow!("jobs already configured"))
-}
-
-pub fn jobs() -> usize {
-    JOBS.get().copied().unwrap_or_default()
+    platform::parallel::configure(count)
 }
 
 pub fn runtime() -> Result<tokio::runtime::Runtime> {
     let count = jobs();
     tracing::debug!(jobs = count, "starting build workers");
     let server = jobserver::Client::new(count)?;
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(count)
-        .thread_name(|i| format!("anvix-build-{i}"))
-        .build_global()?;
+    platform::parallel::start()?;
     SERVER
         .set(server)
         .map_err(|_| anyhow::anyhow!("scheduler already initialized"))?;

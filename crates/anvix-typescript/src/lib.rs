@@ -26,6 +26,15 @@ impl ParseConfigHost for Host {
 
 pub type Modules = BTreeMap<String, String>;
 
+pub const MODULES_FILE: &str = "modules.postcard";
+
+pub fn read_modules(path: &Path) -> Result<Modules> {
+    let data = fs::read(path)?;
+    let (modules, tail) = postcard::take_from_bytes(&data)?;
+    ensure!(tail.is_empty(), "trailing module data");
+    Ok(modules)
+}
+
 const INFO: &str = "anvix.tsbuildinfo";
 
 #[derive(Default)]
@@ -37,13 +46,13 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn read(dir: &Path) -> Result<Self> {
         Ok(Self {
-            modules: serde_json::from_slice(&fs::read(dir.join("modules.json"))?)?,
+            modules: read_modules(&dir.join(MODULES_FILE))?,
             info: fs::read_to_string(dir.join(INFO))?,
         })
     }
 
     pub fn write(&self, dir: &Path) -> Result<()> {
-        fs::write(dir.join("modules.json"), serde_json::to_vec(&self.modules)?)?;
+        fs::write(dir.join(MODULES_FILE), postcard::to_stdvec(&self.modules)?)?;
         fs::write(dir.join(INFO), &self.info)?;
         Ok(())
     }

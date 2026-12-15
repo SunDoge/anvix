@@ -120,10 +120,25 @@ impl Archive {
 
     pub fn download(&self) -> Result<PathBuf> {
         self.validate_download()?;
-        let root = Path::new(".anvix/downloads");
+        let downloads = cache::downloads();
+        let root = downloads.as_path();
         fs::create_dir_all(root)?;
-        let dest = root.join(key((&self.sha256, &self.blake3, &self.integrity))?);
+        let dest = root.join(key(
+            "archive-content",
+            (&self.sha256, &self.blake3, &self.integrity),
+        )?);
         if dest.is_file() && self.verify(&dest).is_ok() {
+            cache::maintenance::touch(&dest);
+            return Ok(dest);
+        }
+        let lock = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dest.with_extension("lock"))?;
+        lock.lock()?;
+        if dest.is_file() && self.verify(&dest).is_ok() {
+            cache::maintenance::touch(&dest);
             return Ok(dest);
         }
         let mut errors = vec![];
@@ -153,7 +168,7 @@ impl Archive {
 
     pub fn install(&self, spec: &str) -> Result<PathBuf> {
         self.validate()?;
-        let id = key(("archive-v1", self))?;
+        let id = key("archive-v1", config_digest(self)?)?;
         let exe = &self.executable;
         action(&format!("toolchain {spec}"), &id, exe, |dir| {
             self.extract(dir)?;

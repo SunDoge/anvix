@@ -95,7 +95,7 @@ protoc.toolchain({ name: "protoc", version: "30.2" });
 
 Register generic tools via `mise().toolchain({name, version})`, `system().toolchain({name, version})` or archives. Use dedicated modules for built-in languages.
 
-HTTPS, HTTP and local file URLs are supported. Anvix infers ZIP, tar, tar.gz or a single file from the first URL unless you specify `format`. Verification precedes extraction. Escaping paths and ZIP symlinks are rejected. Internal tar links become regular copies. Raw downloads stay in `.anvix/downloads`. `ANVIX_OFFLINE=1` disables network access for the built-in downloader. External mise, rustup and package managers have independent network settings.
+HTTPS, HTTP and local file URLs are supported. Anvix infers ZIP, tar, tar.gz or a single file from the first URL unless you specify `format`. Verification precedes extraction. Escaping paths and ZIP symlinks are rejected. Internal tar links become regular copies. Verified downloads use the [global cache](/en/cache/) when enabled and `.anvix/downloads` otherwise. `ANVIX_OFFLINE=1` disables network access for the built-in downloader. External mise, rustup and package managers have independent network settings.
 
 ## Lock resolved tools
 

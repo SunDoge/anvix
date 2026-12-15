@@ -8,6 +8,8 @@ use std::{
 #[cfg(target_os = "linux")]
 pub mod changes;
 pub mod files;
+pub mod parallel;
+pub mod patterns;
 pub mod services;
 
 #[cfg(unix)]

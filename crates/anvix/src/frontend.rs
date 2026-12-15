@@ -28,7 +28,7 @@ fn compile<T: serde::de::DeserializeOwned>(
     files.insert(
         script.clone(),
         match &generated {
-            Some(text) => key(("implicit", text))?,
+            Some(text) => key("implicit", text)?,
             None => hash(&script)?,
         },
     );
@@ -72,22 +72,24 @@ fn compile<T: serde::de::DeserializeOwned>(
     config["compilerOptions"]["tsBuildInfoFile"] = "/src/anvix.tsbuildinfo".into();
     // A different set of input paths starts cold so deleted modules can
     // never survive a rename or be imported by a different package.
-    let series = key((
+    let series = key(
         "strict-v7",
-        &script,
-        toolchain::compiler_fingerprint()?,
-        sdk,
-        graph.then_some(sdk::MODULES),
-        &config,
-    ))?;
-    let revision = key(&files)?;
-    let id = key((&series, &revision))?;
+        (
+            &script,
+            toolchain::compiler_fingerprint()?,
+            sdk,
+            graph.then_some(sdk::MODULES),
+            config_digest(&config)?,
+        ),
+    )?;
+    let revision = key("ts-files", &files)?;
+    let id = key("ts-revision", (&series, &revision))?;
     let js = format!("{}.js", entry.trim_end_matches(".ts"));
     let mut fresh = None;
     let path = action(
         &format!("tsrs {}", script.display()),
         &id,
-        "modules.json",
+        typescript::MODULES_FILE,
         |dir| {
             let mut src = BTreeMap::new();
             for file in files.keys() {
@@ -118,7 +120,7 @@ fn compile<T: serde::de::DeserializeOwned>(
             }
             src.insert(sdk_name.into(), sdk.into());
             src.insert("tsconfig.json".into(), serde_json::to_string(&config)?);
-            let previous = cache::previous(&series, "modules.json")
+            let previous = cache::previous(&series, typescript::MODULES_FILE)
                 .and_then(|dir| typescript::Snapshot::read(&dir).ok());
             let snapshot = typescript::compile(src, previous, |relative, reused| {
                 trace::span("ts-check", &package.join(relative).to_string_lossy())
@@ -138,13 +140,13 @@ fn compile<T: serde::de::DeserializeOwned>(
     incremental::track(|state| {
         let dir = path.parent()?;
         state.add(dir)?;
-        state.file(&dir.with_extension("json"))?;
+        state.file(&cache::manifest_path(dir))?;
         state.file(&dir.join("anvix.tsbuildinfo"))?;
         state.file(&path)
     });
     let modules = match fresh {
         Some(modules) => modules,
-        None => serde_json::from_slice(&fs::read(path)?)?,
+        None => typescript::read_modules(&path)?,
     };
     if modules
         .values()

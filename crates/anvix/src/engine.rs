@@ -106,7 +106,7 @@ fn batch_fingerprint(
 ) -> Result<String> {
     static BATCHES: LazyLock<quick_cache::sync::Cache<String, Arc<Batch>>> =
         LazyLock::new(|| quick_cache::sync::Cache::new(16));
-    let id = key((pkg, srcs, headers, tool, &salt))?;
+    let id = key("batch", (pkg, srcs, headers, tool, &salt))?;
     let previous = BATCHES.get(&id);
     let event = trace::span("inputs", "batch");
     let mut entries;
@@ -155,7 +155,7 @@ fn batch_fingerprint(
         }
     }
     let files: Vec<_> = entries.iter().map(|(_, hash)| hash.to_string()).collect();
-    let digest = key((files, tool, salt))?;
+    let digest = key("inputs", (files, tool, salt))?;
     if stable {
         BATCHES.insert(
             id,
@@ -212,7 +212,7 @@ impl Input {
                 .filter(|s| !s.starts_with("//"))
                 .map(|s| fs::metadata(pkg.join(s)).map(|m| platform::mode(&m)))
                 .collect::<std::io::Result<Vec<_>>>()?;
-            (exe, key((digest, modes))?)
+            (exe, key("modes", (digest, modes))?)
         } else if let Kind::Genrule { tool, args, .. } = &rule.kind
             && tool == runtime_libs::TOOL
         {
@@ -266,7 +266,10 @@ impl Input {
                         .map_err(|_| anyhow::anyhow!("non-UTF-8 tool PATH"))?,
                 );
                 managed.insert("GOTOOLCHAIN".into(), "local".into());
-                digest = key((digest, graph.workspace.identity("go", hash(&go)?)?))?;
+                digest = key(
+                    "go-tool",
+                    (digest, graph.workspace.identity("go", hash(&go)?)?),
+                )?;
             }
             (path, digest)
         };
@@ -290,7 +293,7 @@ impl Input {
                 .filter(|s| !s.starts_with("//"))
                 .map(|s| hash(&pkg.join(s)))
                 .collect::<Result<Vec<_>>>()?;
-            key((files, tool_hash, salt))?
+            key("inputs", (files, tool_hash, salt))?
         };
         let remote = match rule.kind {
             Kind::JsTask(_) | Kind::Genrule { .. } => graph.workspace.remote.clone(),
@@ -384,7 +387,7 @@ impl Input {
         let tool_path = |tool: &str| tool_index(tool).map_or(&self.exe, |idx| &deps[idx]);
         let path = match &self.rule.kind {
             Kind::Filegroup => {
-                let id = key(("filegroup-v1", name, &self.fingerprint, &sources))?;
+                let id = key("filegroup-v1", (name, &self.fingerprint, &sources))?;
                 action(name, &id, "files.json", |dir| {
                     fs::write(dir.join("files.json"), serde_json::to_vec(&sources)?)?;
                     Ok(())
@@ -407,7 +410,10 @@ impl Input {
                 script.build(
                     name,
                     &self.exe,
-                    &key((&self.rule, &self.fingerprint, self.release))?,
+                    &key(
+                        "js-rule",
+                        (config_digest(&self.rule)?, &self.fingerprint, self.release),
+                    )?,
                     deps,
                     self.remote.as_ref(),
                 )?
@@ -476,28 +482,29 @@ impl Input {
                 let shared = env::var("ANVIX_CACHE_GENRULES").as_deref() == Ok("1")
                     && (self.remote.is_some() || env::var_os("ANVIX_CACHE_URL").is_some());
                 let portable;
-                let (version, inputs) = if shared {
+                let (version, inputs) = if shared || cache::global_enabled() {
                     let root = env::current_dir()?;
                     if let Ok(relative) = input.exe.strip_prefix(&root) {
                         input.exe = relative.to_owned();
                     }
-                    let cache = root.join(".anvix/cache/blake3-v1");
                     portable = deps
                         .iter()
-                        .map(|p| p.strip_prefix(&cache).unwrap_or(p).to_path_buf())
-                        .collect::<Vec<_>>();
-                    ("portable-genrule-v1", portable.as_slice())
+                        .map(|p| cache::dependency(&root, p))
+                        .collect::<Result<Vec<_>>>()?;
+                    ("portable-genrule-v2", portable.as_slice())
                 } else {
                     ("target-v3", deps)
                 };
-                let id = key((
+                let id = key(
                     version,
-                    name,
-                    input,
-                    inputs,
-                    env::consts::OS,
-                    env::consts::ARCH,
-                ))?;
+                    (
+                        name,
+                        config_digest(input)?,
+                        inputs,
+                        env::consts::OS,
+                        env::consts::ARCH,
+                    ),
+                )?;
                 cache::generated(name, &id, out, publish, self.remote.as_ref(), |dir| {
                     let dir = dir.canonicalize()?;
                     let dest = dir.join(out);

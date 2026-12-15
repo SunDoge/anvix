@@ -6,12 +6,40 @@ title: Tool versions and caching
 - External tools prefer [declared toolchains](/en/toolchains/) and fall back to PATH. Standardize compilers, .NET and FFmpeg with a tool manager or pinned CI image. Cache keys include tool file digests. Versions behind launchers, SDKs, dynamic libraries, drivers and environment changes may escape detection. Change `ANVIX_CACHE_SALT` or stop builds and clear `.anvix/cache` when switching environments.
 - DICE tracks inputs and results per label, reuses shared dependencies and computes independent targets concurrently. `watch` uses notify to coalesce Linux file events, ignoring .git, .anvix, target and node_modules. Restart after manual cache edits or tool changes.
 - File digests and action keys use BLAKE3. SQLite under `.anvix` stores device, inode, length and nanosecond mtime and ctime. Reuse requires matching metadata and timestamps older than the current build. The daemon checks a sharded quick_cache of about 16,384 fingerprints, then SQLite, then rehashes. Inspect hits via `ANVIX_STATS=1`, `anvix trace show` or the memory and sqlite fields in `anvix.fingerprint_hits`. For targets with at least 512 sources, the daemon checks metadata in parallel, updates changed digests and retains up to 16 batches. Traces count batch hits separately. With unreliable timestamps or notifications, force disk rehashing via `ANVIX_REHASH=1`.
-- `.anvix/cache/blake3-v1` stores action manifests and executables separately from the legacy SHA-256 cache. Upgrading requires an initial rebuild. `.anvix/cas/blake3` deduplicates by content using copy-on-write where available and regular copies elsewhere. Anvix verifies and restores missing artifacts with permissions intact. Modified outputs, invalid manifests or failed restores trigger execution. Old cache entries currently require manual cleanup.
+- Anvix uses Postcard for local and shared action manifests, compiled TypeScript modules, shell completions, Cargo dep-info records and daemon messages. The new action keys invalidate previous results. The first build repopulates the cache automatically. CLI JSON output and trace exports retain their formats.
+- `.anvix/cache/blake3-v1` stores outputs alongside `.postcard` manifests. The Linux daemon keeps a bounded cache of verified trees. It checks metadata for the manifest, every directory and every file before reusing a tree. Any change triggers a full scan and manifest verification. Set `ANVIX_REHASH=1` to bypass metadata reuse. Anvix verifies missing files against their BLAKE3 digests and restores their permissions. If an artifact cannot be restored, Anvix tries the next cache level or executes the action.
 - Declare every file input and generate deterministic outputs. Use trusted projects only. Tools can execute arbitrary commands. Anvix currently provides neither OS sandboxing nor remote execution.
+
+## Sharing across Git worktrees
+
+Anvix automatically shares build artifacts between worktrees of the same Git repository on the same machine. Run the same build in a new worktree. A `RESTORE` event indicates a local restore. Use `anvix explain //:target` to see whether it came from the global cache.
+
+- On Linux the default is `$XDG_CACHE_HOME/anvix/build-v1` or `~/.cache/anvix/build-v1`. Set `ANVIX_CACHE_DIR` to an absolute directory outside your checkouts to move the store. Anvix creates a `build-v1` subdirectory.
+- The content store deduplicates identical bytes across repositories. Action results are isolated by Git common directory, workspace subdirectory, host platform and cache salt. Separate clones can opt into the same scope with `ANVIX_CACHE_NAMESPACE=my-team/project`. Use a unique namespace for each trusted project.
+- Standalone directories use `.anvix/cas/blake3` unless a namespace or explicit cache directory is set. Standalone builds using the same explicit directory share one default namespace. Set `ANVIX_CACHE_DIR=off` to disable the global layer. Remote cache settings are independent.
+- Concurrent builds lock individual action keys. Each worktree receives private copies or copy-on-write clones. `anvix clean` clears local outputs and fingerprints, leaving the global store and other worktrees intact.
+- When output bytes contain the workspace's absolute path, Anvix keeps a private reference for garbage collection and skips cross-worktree reuse. This check cannot detect every encoded path or undeclared input. Only share trusted, reproducible builds. The global store can contain private files. Cargo target directories, daemon state, traces and SQLite fingerprints remain local.
+
+## Global cache maintenance
+
+Run these commands from any directory. They cover **all repositories** in the selected global store.
+
+```sh
+anvix cache stats
+anvix cache gc --dry-run
+anvix cache gc --max-age 14d --max-size 20GiB --dry-run
+anvix cache gc --max-age 14d --max-size 20GiB
+```
+
+Both commands accept `--json`. Statistics count the logical bytes of manifests, unique blobs and verified archive downloads. Unreferenced blobs are a subset of the blob total. Filesystem compression, reflinks and local copies can make actual disk savings differ.
+
+Manual collection removes invalid manifests and unreferenced blobs. With no limits, it also evicts actions and downloads unused for 30 days. `--max-age` accepts durations like `12h` or `7d`. `--max-size` alone applies only a size limit. When combined, age runs first, followed by least recently used entries until the store fits. A shared blob stays until its last reference is gone. Last-use times update at most once per hour.
+
+Builds attempt automatic collection at most once per day, with a 30-day retention period including unreferenced blobs. Set `ANVIX_CACHE_AUTO_GC=0` to disable it, for example before working offline with pinned downloads. Manual GC reports a busy cache during an active build. Automatic collection defers until the store is idle. Neither touches workspace outputs, Git mirrors or remote storage.
 
 ## Shared cache
 
-Agents in separate worktrees on one machine can share an absolute path outside the repository. This example enables writes for one build. Subsequent builds default to read-only.
+Anvix checks the workspace and global store before consulting an explicitly configured remote backend. This example enables remote writes for one build.
 
 ```sh
 export ANVIX_CACHE_URL="file://$HOME/.cache/anvix/my-project"
@@ -25,7 +53,7 @@ ANVIX_CACHE_WRITE=1 anvix build //website:build
 | HTTP object store   | `https://cache.example.org/my-project` | OpenDAL reads, writes require PUT support   |
 | S3 or Cloudflare R2 | `s3://build-cache/my-project`          | Native OpenDAL access to an existing bucket |
 
-By default, sharing covers cacheable JS workspace tasks only. `ANVIX_CACHE_GENRULES=1` also shares entire genRule action directories, including unpublished byproducts. Enable it only for portable rules with complete inputs and outputs free of secrets and absolute workspace paths. Cargo compilation, C++ compilation and arbitrary test processes never upload automatically. Separate projects, tool environments and trust boundaries by prefix. Change `ANVIX_CACHE_SALT` when tools change.
+By default, remote sharing covers cacheable JS workspace tasks only. `ANVIX_CACHE_GENRULES=1` also shares entire genRule action directories, including unpublished byproducts. Enable it only for portable rules with complete inputs and outputs free of secrets and absolute workspace paths. Cargo compilation, C++ compilation and arbitrary test processes never upload automatically. Separate projects, tool environments and trust boundaries by prefix. Change `ANVIX_CACHE_SALT` when tools change.
 
 On a local miss with directory, HTTP or S3 backends, Anvix reads `ac/<key>`, reuses local CAS files and downloads missing `cas/<blake3>` or `cas/zstd/<blake3>` objects. It verifies paths, permissions and digests before use. Failed or corrupt downloads trigger local execution. With `ANVIX_CACHE_WRITE=1`, new actions upload files before publishing manifests. Failed uploads produce warnings. Inspect shared hits with `anvix trace`.
 

@@ -22,7 +22,12 @@ pub enum Commands {
     Init(Directory),
     /// Generate TypeScript editor projects for build scripts
     Tsconfig(Directory),
-    /// Clear cached actions and file fingerprints
+    /// Inspect and reclaim the user-wide build cache
+    Cache {
+        #[usage(subcommand)]
+        command: CacheCommand,
+    },
+    /// Clear workspace actions and file fingerprints
     Clean(Directory),
     /// Fetch pinned external sources and apply workspace patches
     Fetch { name: Option<String> },
@@ -141,6 +146,117 @@ pub enum Commands {
     Version,
     #[usage(name = "__daemon", hide)]
     Worker { jobs: usize },
+}
+
+#[derive(Subcommands)]
+pub enum CacheCommand {
+    /// Show logical sizes and unreferenced blobs across all repositories
+    Stats {
+        #[usage(long)]
+        json: bool,
+    },
+    /// Reclaim unreferenced blobs and evict stale or least recently used entries
+    Gc {
+        /// Preview the same eviction plan without deleting files
+        #[usage(long)]
+        dry_run: bool,
+        /// Evict entries unused for this duration (e.g. 7d, 12h)
+        #[usage(long)]
+        max_age: Option<String>,
+        /// Reduce the cache to this size (e.g. 10GiB, 500MB)
+        #[usage(long)]
+        max_size: Option<String>,
+        #[usage(long)]
+        json: bool,
+    },
+}
+
+impl CacheCommand {
+    pub fn run(self) -> anyhow::Result<()> {
+        use anvix_cache::maintenance;
+        use bytesize::ByteSize;
+        match self {
+            Self::Stats { json } => {
+                let stats = maintenance::stats()?;
+                if json {
+                    println!("{}", serde_json::to_string(&stats)?);
+                } else {
+                    println!("Global cache  {}", stats.root.display());
+                    println!(
+                        "Actions       {}  {}  ({} invalid)",
+                        stats.actions,
+                        ByteSize(stats.manifest_bytes),
+                        stats.invalid_actions
+                    );
+                    println!(
+                        "CAS blobs     {}  {}",
+                        stats.blobs,
+                        ByteSize(stats.blob_bytes)
+                    );
+                    println!(
+                        "Unreferenced  {}  {}",
+                        stats.orphan_blobs,
+                        ByteSize(stats.orphan_bytes)
+                    );
+                    println!(
+                        "Downloads     {}  {}",
+                        stats.downloads,
+                        ByteSize(stats.download_bytes)
+                    );
+                    println!(
+                        "Total         {}  ({} bytes)",
+                        ByteSize(stats.total_bytes),
+                        stats.total_bytes
+                    );
+                }
+            }
+            Self::Gc {
+                dry_run,
+                max_age,
+                max_size,
+                json,
+            } => {
+                let limit = max_size
+                    .map(|s| {
+                        s.parse::<ByteSize>()
+                            .map(|n| n.0)
+                            .map_err(anyhow::Error::msg)
+                    })
+                    .transpose()?;
+                let age = match max_age {
+                    Some(s) => Some(humantime::parse_duration(&s)?),
+                    None if limit.is_none() => Some(maintenance::DEFAULT_AGE),
+                    None => None,
+                };
+                let report = maintenance::gc(age, limit, dry_run)?;
+                if json {
+                    println!("{}", serde_json::to_string(&report)?);
+                } else {
+                    let (before, after) = (&report.before, &report.after);
+                    println!("Global cache  {}", before.root.display());
+                    println!(
+                        "{} {}  ({} bytes) · {} actions · {} blobs · {} downloads",
+                        if dry_run {
+                            "Would reclaim"
+                        } else {
+                            "Reclaimed"
+                        },
+                        ByteSize(report.reclaimed_bytes),
+                        report.reclaimed_bytes,
+                        before.actions - after.actions,
+                        before.blobs - after.blobs,
+                        before.downloads - after.downloads
+                    );
+                    println!(
+                        "{} → {}",
+                        ByteSize(before.total_bytes),
+                        ByteSize(after.total_bytes)
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Subcommands)]
@@ -291,7 +407,7 @@ fn ids<T>(_: &T, _: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {
 
 // Complete from successful graph analyses only. Tab must never evaluate a
 // project's scripts, start its toolchain or take the workspace lock.
-const INDEX: &str = ".anvix/completions-v1";
+const INDEX: &str = ".anvix/completions-v2";
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Actions {
     build: bool,
@@ -312,7 +428,7 @@ fn labels(dir: &Path) -> Index {
     }
     let mut index: Index = fs::read(path)
         .ok()
-        .and_then(|data| serde_json::from_slice(&data).ok())
+        .and_then(|data| anvix_cache::decode(&data).ok())
         .unwrap_or_default();
     index.retain(|label, _| label.starts_with("//") && crate::graph::label("", label).is_ok());
     index
@@ -344,7 +460,7 @@ pub fn index(
         return Ok(());
     }
     let mut file = tempfile::NamedTempFile::new_in(".anvix")?;
-    file.write_all(&serde_json::to_vec(&names)?)?;
+    file.write_all(&postcard::to_stdvec(&names).map_err(std::io::Error::other)?)?;
     file.persist(INDEX)?;
     Ok(())
 }

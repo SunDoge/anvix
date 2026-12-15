@@ -11,11 +11,12 @@ anvix-remote = { path = "../anvix-remote" }
 anvix-trace = { path = "../anvix-trace" }
 anyhow.workspace = true
 serde.workspace = true
-serde_json.workspace = true
-blake3.workspace = true
+postcard.workspace = true
+blake3 = { workspace = true, features = ["rayon"] }
 rusqlite = "0.40"
 quick_cache.workspace = true
+memchr = "2"
 tracing.workspace = true
 tempfile.workspace = true
-glob.workspace = true
+rayon.workspace = true
 tokio.workspace = true
