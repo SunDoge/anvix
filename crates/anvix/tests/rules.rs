@@ -750,3 +750,101 @@ files:{"docs/Read me.txt":"notice"}});"#,
         "demo license"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn inspect_enforces_runtime_policy() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(d, "main.c", "int main(void){return 0;}");
+    let configure = |policy: &str| {
+        write(
+            d,
+            "BUILD.ts",
+            &format!(
+                r#"
+import {{ app }} from "anvix/package";
+const binary = genRule({{name:"player",tool:"cc",srcs:["main.c"],args:["main.c","-o","{{out}}"],out:"demo"}});
+app({{name:"runtime",binary,executable:"demo",linux:{{libraries:{{{policy}}}}}}});
+"#
+            ),
+        );
+    };
+    configure("system:['libc.*']");
+    let report = run(d, &["inspect", ":player", "--libs", "--json"], true);
+    let value: serde_json::Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(value["binary"], "bin/demo");
+    assert_eq!(value["libraries"][0]["kind"], "system");
+    configure("exclude:['libc.*']");
+    assert!(run(d, &["inspect", ":runtime", "--libs"], true).contains("excluded"));
+    configure("");
+    assert!(run(d, &["inspect", ":runtime", "--libs"], false).contains("unclassified library"));
+    configure("strict:false");
+    assert!(run(d, &["inspect", ":runtime", "--libs"], true).contains("unclassified"));
+    configure("exclude:['*'],system:['*']");
+    assert!(
+        run(d, &["inspect", ":runtime", "--libs"], false).contains("conflicting library policies")
+    );
+    configure("system:['../*']");
+    assert!(run(d, &["check"], false).contains("relative path"));
+    configure("strict:'true'");
+    assert!(run(d, &["check"], false).contains("boolean"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires patchelf"]
+fn app_recurses_and_relocates_sdk_libraries() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(d, "leaf.c", "int leaf(void){return 42;}");
+    write(d, "mid.c", "int leaf(void); int mid(void){return leaf();}");
+    write(
+        d,
+        "main.c",
+        "int mid(void); int main(void){return mid()!=42;}",
+    );
+    let config = r#"
+import { app } from "anvix/package";
+const leaf=genRule({name:"leaf",tool:"cc",srcs:["leaf.c"],args:["-shared","-fPIC","leaf.c","-Wl,-soname,libleaf.so","-o","{out}"],out:"libleaf.so"});
+const mid=genRule({name:"mid",tool:"cc",srcs:["mid.c"],args:["-shared","-fPIC","mid.c",leaf,"-Wl,-soname,libmid.so","-o","{out}"],out:"libmid.so"});
+const binary=genRule({name:"play",tool:"cc",srcs:["main.c"],args:["main.c",mid,"-Wl,--allow-shlib-undefined","-o","{out}"],out:"play"});
+app({name:"runtime",binary,executable:"play",linux:{libraries:{
+  bundle:{
+    mid:{sdk:mid,directory:".",patterns:["libmid.so"]},
+    leaf:{sdk:leaf,directory:".",patterns:["libleaf.so"],required:true},
+  },system:["libc.*"]
+}}});
+"#;
+    write(d, "BUILD.ts", config);
+    let report = run(d, &["inspect", ":play", "--libs", "--json"], true);
+    let value: serde_json::Value = serde_json::from_str(&report).unwrap();
+    let leaf = value["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["sdk"] == "leaf")
+        .unwrap();
+    assert_eq!(leaf["requiredBy"][0], "lib/libmid.so");
+    let result = run(d, &["build", ":runtime"], true);
+    let path = Path::new(result.split_whitespace().last().unwrap())
+        .with_file_name("bin")
+        .join("play");
+    assert!(Command::new(path).env_clear().status().unwrap().success());
+    write(d, "BUILD.ts", &config.replace("sdk:leaf", "sdk:mid"));
+    assert!(
+        run(d, &["inspect", ":play", "--libs"], false).contains("missing or invalid libleaf.so")
+    );
+    write(
+        d,
+        "BUILD.ts",
+        &config.replace(
+            "patterns:[\"libleaf.so\"]",
+            "patterns:[\"libleaf.so\",\"absent.so\"]",
+        ),
+    );
+    assert!(
+        run(d, &["inspect", ":play", "--libs"], false)
+            .contains("missing required import absent.so")
+    );
+}

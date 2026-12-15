@@ -213,6 +213,10 @@ impl Input {
                 .map(|s| fs::metadata(pkg.join(s)).map(|m| platform::mode(&m)))
                 .collect::<std::io::Result<Vec<_>>>()?;
             (exe, key((digest, modes))?)
+        } else if let Kind::Genrule { tool, args, .. } = &rule.kind
+            && tool == runtime_libs::TOOL
+        {
+            runtime_libs::backend(args)?
         } else if tool == "tsrs" {
             (env::current_exe()?, toolchain::compiler_fingerprint()?)
         } else {
@@ -497,6 +501,9 @@ impl Input {
                 cache::generated(name, &id, out, publish, self.remote.as_ref(), |dir| {
                     let dir = dir.canonicalize()?;
                     let dest = dir.join(out);
+                    if tool == runtime_libs::TOOL {
+                        return runtime_libs::build(args, deps, &self.exe, &dest);
+                    }
                     if tool == packaging::TOOL {
                         return packaging::build(args, &sources, &pkg, &self.exe, &dest);
                     }

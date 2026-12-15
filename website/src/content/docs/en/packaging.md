@@ -68,9 +68,41 @@ Omit labels to export every package in the current configuration. Anvix builds t
 
 ## Share a staged tree
 
-Map local files or generated artifacts to destinations in `files`. One file may appear at multiple destinations. Use relative paths. Symlinks and escaping paths are rejected. To collect dynamic libraries, repair RPATH or verify licenses, prepare a directory with a `genRule` whose main output is a marker such as `stage/.ready`. Both packages below reuse the same directory and exclude the marker.
+Map local files or generated artifacts to destinations in `files`. One file may appear at multiple destinations. Use relative paths. Symlinks and escaping paths are rejected. To add generated assets or verify licenses, prepare a directory with a `genRule` whose main output is a marker such as `stage/.ready`. Both packages below reuse the same directory and exclude the marker.
 
 ```ts
 archive({ name: "portable", tree: stage, prefix: "player", format: "tar.xz" });
 deb({ ...metadata, name: "installer", tree: stage, treePrefix: "opt/player" });
 ```
+
+## Bundle runtime libraries
+
+Assume an executable target `player` and an SDK target `codecSdk` with a `lib/` directory beside its marker. Pass the result of `app()` as the `tree` of one or more packages.
+
+```ts
+import { app, archive } from "anvix/package";
+
+const runtime = app({
+  name: "runtime",
+  binary: player,
+  executable: "player",
+  linux: {
+    libraries: {
+      bundle: {
+        codec: { sdk: codecSdk, patterns: ["libcodec.so.*"], required: true },
+      },
+      system: ["libc.so.*", "libm.so.*", "libgcc_s.so.*"],
+      exclude: ["libvulkan.so.*"],
+    },
+  },
+});
+archive({ name: "portable", tree: runtime });
+```
+
+Anvix matches import basenames against globs and recursively copies libraries matched by `bundle`. Each group can set `directory` relative to its SDK marker. Use `"."` for siblings. Defaults are `lib` on Unix and `bin` on Windows. With `required: true`, every pattern must match. Mark OS dependencies as `system` and libraries forbidden in the bundle as `exclude`. Neither is copied or traversed. Overlapping categories or SDKs fail. Unknown imports fail by default. Use `strict: false` during adoption to report and skip them.
+
+- `linux` uses `patchelf` to set the search path to `$ORIGIN/../lib` for the executable in `bin/` and `$ORIGIN` for libraries.
+- `macos` supports single-architecture Mach-O. It uses `install_name_tool` to reference dylibs in `Frameworks/` from `MacOS/`. Pass a `patchelf` or `installNameTool` target in the respective platform block to override PATH lookup.
+- `windows` matches DLLs case-insensitively and places them beside the EXE.
+
+`anvix inspect :player --libs --json` builds the unique associated app in the same package and prints the packaged `libraries.json` manifest, including sources and importers. Select `:runtime` explicitly when several policies exist. Without a policy, inspection lists direct imports only. Add dynamically loaded plugins such as those opened by `dlopen` explicitly via `files`. Test the result on the target OS before release.

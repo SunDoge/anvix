@@ -94,6 +94,15 @@ pub enum Commands {
     },
     /// Build targets and print their artifact paths
     Build(Build),
+    /// Inspect runtime library imports and their packaging policy
+    Inspect {
+        #[usage(flatten)]
+        analysis: Analysis,
+        #[usage(long)]
+        libs: bool,
+        #[usage(long)]
+        json: bool,
+    },
     /// Export packages and SHA-256 files. --target accepts comma-separated triples.
     Package {
         #[usage(flatten)]

@@ -18,6 +18,7 @@ mod packaging;
 mod progress;
 mod projects;
 mod query;
+mod runtime_libs;
 use progress::progress;
 mod scheduler;
 use anvix_runtime::{files, files::safe, sdk};
@@ -413,6 +414,16 @@ fn main() -> Result<()> {
             }
             .into(),
         ),
+        Inspect {
+            mut analysis,
+            libs,
+            json,
+        } => {
+            ensure!(libs, "specify --libs");
+            analysis.selection.quiet |= json;
+            progress::configure(&analysis.selection, false)?;
+            return runtime_libs::inspect(analysis, json);
+        }
         Package { analysis, out_dir } => {
             progress::configure(&analysis.selection, false)?;
             let start = Instant::now();

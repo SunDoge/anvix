@@ -18,6 +18,7 @@ title: CLI and shell completion
 | `anvix plan :app`                          | Inspect the build graph                                            |
 | `anvix build :app`                         | Build a target                                                     |
 | `anvix package :portable` | [Export packages and SHA-256 checksums](/en/packaging/) |
+| `anvix inspect :player --libs` | [Show runtime library sources and importers](/en/packaging/). Add `--json` for the manifest. |
 | `anvix run :app -- --help`                 | Run a target and forward arguments                                 |
 | `anvix test`                               | Run default tests                                                  |
 | `anvix watch :app`                         | Rebuild when sources change                                        |

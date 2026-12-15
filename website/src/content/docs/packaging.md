@@ -68,9 +68,41 @@ anvix package --out-dir .anvix/dist
 
 ## 共享准备好的目录
 
-将本地文件或生成的产物映射到 `files`。同一文件可映射到多个位置。安装路径必须相对，拒绝符号链接和越界路径。需要收集动态库、修复 RPATH 或核对许可证时，先用 `genRule` 准备目录，主输出设为目录中的标记文件，例如 `stage/.ready`。以下两个包共用准备结果，自动排除标记文件。
+将本地文件或生成的产物映射到 `files`。同一文件可映射到多个位置。安装路径必须相对，拒绝符号链接和越界路径。还需要核对许可证或生成额外资源时，先用 `genRule` 准备目录，主输出设为目录中的标记文件，例如 `stage/.ready`。以下两个包共用准备结果，自动排除标记文件。
 
 ```ts
 archive({ name: "portable", tree: stage, prefix: "player", format: "tar.xz" });
 deb({ ...metadata, name: "installer", tree: stage, treePrefix: "opt/player" });
 ```
+
+## 声明随包动态库
+
+假设 `player` 是可执行目标，`codecSdk` 的标记文件旁有 `lib/`。将 `app()` 的结果传给一个或多个包的 `tree`。
+
+```ts
+import { app, archive } from "anvix/package";
+
+const runtime = app({
+  name: "runtime",
+  binary: player,
+  executable: "player",
+  linux: {
+    libraries: {
+      bundle: {
+        codec: { sdk: codecSdk, patterns: ["libcodec.so.*"], required: true },
+      },
+      system: ["libc.so.*", "libm.so.*", "libgcc_s.so.*"],
+      exclude: ["libvulkan.so.*"],
+    },
+  },
+});
+archive({ name: "portable", tree: runtime });
+```
+
+Anvix 读取导入表，按文件名匹配 glob，递归复制 `bundle` 中命中的库。每组可指定相对标记文件的 `directory`，同级用 `"."`。默认 Unix 为 `lib`，Windows 为 `bin`。`required: true` 要求每条模式都命中。系统提供的库标成 `system`，禁止随包分发的库标成 `exclude`。两者都不会复制或继续遍历。匹配多个分类或 SDK 会报错。默认拒绝未分类的库，初次接入时可用 `strict: false` 列出并跳过它们。
+
+- `linux` 使用 `patchelf` 将 `bin/` 下程序的搜索路径设为 `$ORIGIN/../lib`，库的搜索路径设为 `$ORIGIN`。
+- `macos` 支持单架构 Mach-O，使用 `install_name_tool` 从 `MacOS/` 引用 `Frameworks/` 下的动态库。可在对应平台传入 `patchelf` 或 `installNameTool` 目标，默认从 PATH 查找。
+- `windows` 忽略 DLL 名称大小写，放在 EXE 旁。
+
+`anvix inspect :player --libs --json` 构建同包内唯一关联的 app，输出包中 `libraries.json` 的内容，包括来源和引用方。多个策略时直接指定 `:runtime`。没有策略时只显示直接导入。运行时通过 `dlopen` 等方式加载的插件需用 `files` 显式添加。发布前仍需在目标系统做运行测试。

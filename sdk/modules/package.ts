@@ -100,3 +100,77 @@ export function macApp(options: MacAppOptions) {
 export function dmg(options: MacAppOptions) {
   return pack(options, "dmg", macMetadata(options));
 }
+
+export interface LibraryPolicy {
+  readonly bundle?: Readonly<
+    Record<
+      string,
+      {
+        readonly sdk: Dependency;
+        /** Relative to the SDK marker. Defaults to lib on Unix and bin on Windows. */
+        readonly directory?: string;
+        readonly patterns: readonly string[];
+        /** Require at least one import for each pattern in this group. */
+        readonly required?: boolean;
+      }
+    >
+  >;
+  readonly system?: readonly string[];
+  readonly exclude?: readonly string[];
+  /** Reject imports outside the declared groups (default true). */
+  readonly strict?: boolean;
+}
+
+export interface AppOptions {
+  readonly name: string;
+  readonly binary: Dependency;
+  readonly executable: string;
+  readonly visibility?: readonly Visibility[];
+  readonly linux?: { libraries: LibraryPolicy; patchelf?: Dependency };
+  readonly macos?: { libraries: LibraryPolicy; installNameTool?: Dependency };
+  readonly windows?: { libraries: LibraryPolicy };
+}
+
+/** Stage an executable and its transitive runtime imports for use as a package tree. */
+export function app(options: AppOptions) {
+  const { name, binary, executable, visibility } = options;
+  const libraries = (
+    os === "linux"
+      ? options.linux
+      : os === "macos"
+        ? options.macos
+        : os === "windows"
+          ? options.windows
+          : undefined
+  )?.libraries;
+  if (!libraries) throw Error("missing app library policy for " + os);
+  const { bundle = {}, system = [], exclude = [], strict = true } = libraries;
+  const deps: Dependency[] = [binary];
+  const groups = Object.keys(bundle)
+    .sort()
+    .map((id) => {
+      const {
+        sdk,
+        directory = os === "windows" ? "bin" : "lib",
+        patterns,
+        required = false,
+      } = bundle[id]!;
+      deps.push(sdk);
+      return { id, directory, patterns, required };
+    });
+  const patch =
+    os === "linux"
+      ? options.linux?.patchelf
+      : os === "macos"
+        ? options.macos?.installNameTool
+        : undefined;
+  if (patch) deps.push(patch);
+  return genRule({
+    name,
+    deps,
+    ...(visibility && { visibility }),
+    tool: "anvix:app",
+    out: "app/.ready",
+    args: [JSON.stringify({ os, executable, groups, system, exclude, strict, pinned: !!patch })],
+  });
+}

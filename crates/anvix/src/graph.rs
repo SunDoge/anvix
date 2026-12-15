@@ -103,6 +103,9 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub fn is_app(&self) -> bool {
+        matches!(self, Self::Genrule {tool, ..} if tool == runtime_libs::TOOL)
+    }
     pub fn is_package(&self) -> bool {
         matches!(self, Self::Genrule {tool, ..} if tool == packaging::TOOL)
     }
@@ -288,6 +291,14 @@ impl Loader<'_> {
             ensure!(rule.name != "all", "target name 'all' is reserved");
             let name = label(pkg, &format!(":{}", rule.name))?;
             rule.prepare_edges(&name)?;
+            if let Kind::Genrule {
+                tool, args, out, ..
+            } = &rule.kind
+                && tool == runtime_libs::TOOL
+            {
+                runtime_libs::validate(args, out, rule.deps.len())
+                    .with_context(|| format!("app {name}"))?;
+            }
             if let Kind::Genrule { tool, args, .. } = &rule.kind
                 && tool == packaging::TOOL
             {
@@ -608,7 +619,11 @@ impl Graph {
                     }
                     let selected = match op {
                         "package" => rule.kind.is_package(),
-                        "build" | "watch" if defaults && rule.kind.is_package() => false,
+                        "build" | "watch"
+                            if defaults && (rule.kind.is_package() || rule.kind.is_app()) =>
+                        {
+                            false
+                        }
                         "run" if defaults => {
                             matches!(&rule.kind,Kind::CargoBinary(o) if !o.skip_run)
                                 || matches!(
@@ -671,6 +686,31 @@ impl Graph {
         loader.graph.roots.retain(|name| seen.insert(name.clone()));
         ensure!(!loader.graph.roots.is_empty(), "no matching targets");
         scope.filter(&mut loader.graph.roots, &loader.declarations)?;
+        if op == "inspect" {
+            ensure!(loader.graph.roots.len() == 1, "inspect expects one target");
+            let root = loader.graph.roots[0].clone();
+            if !loader.declarations.contains_key(&root) {
+                loader.load(package(&root))?;
+            }
+            let apps: Vec<_> = loader
+                .declarations
+                .iter()
+                .filter(|(label, r)| {
+                    package(label) == package(&root)
+                        && r.kind.is_app()
+                        && r.deps.first() == Some(&root)
+                })
+                .map(|(label, _)| label.clone())
+                .collect();
+            ensure!(
+                apps.len() <= 1,
+                "multiple app policies, inspect one explicitly: {}",
+                apps.join(", ")
+            );
+            if !apps.is_empty() {
+                loader.graph.roots = apps;
+            }
+        }
         loader.load_reachable()?;
         for name in &loader.graph.roots {
             let target = &loader.graph.nodes[loader.graph.actual(name)];
