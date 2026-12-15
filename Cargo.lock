@@ -98,7 +98,7 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "anvix"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "allocative",
  "anvix-platform",
@@ -150,7 +150,7 @@ dependencies = [
 
 [[package]]
 name = "anvix-platform"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "inotify",
@@ -162,7 +162,7 @@ dependencies = [
 
 [[package]]
 name = "anvix-runtime"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "glob",
@@ -171,7 +171,7 @@ dependencies = [
 
 [[package]]
 name = "anvix-sources"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anvix-platform",
  "anyhow",
@@ -184,7 +184,7 @@ dependencies = [
 
 [[package]]
 name = "anvix-typescript"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "mzstd",

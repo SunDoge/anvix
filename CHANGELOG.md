@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1](https://github.com/SunDoge/anvix/compare/v0.2.0...v0.2.1) - 2026-12-15
+
+### Added
+
+- *(package)* bundle and inspect transitive runtime libraries
+- *(package)* build and export cross-platform application archives and installers
+
+### Other
+
+- *(daemon)* speed up no-op builds and persist Cargo dep-info checks
+
 ## [0.2.0](https://github.com/SunDoge/anvix/compare/v0.1.4...v0.2.0) - 2026-12-15
 
 ### Added
