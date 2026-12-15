@@ -3,7 +3,7 @@
 if (__host.os === "linux") {
   const triple = __target ?? `${__host.arch}-unknown-linux-gnu`;
   const binary = triple.includes("-windows-") ? "anvix.exe" : "anvix";
-  genrule({
+  genRule({
     name: "archive",
     deps: ["//:dist"],
     tool: "tar",

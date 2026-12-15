@@ -1,5 +1,5 @@
 type PackageManager = "npm" | "pnpm" | "bun" | "deno";
-function package_script({
+function packageScript({
   manager,
   script,
   mode,
@@ -10,10 +10,10 @@ function package_script({
   mode: "build" | "run" | "test";
 }): void {
   const options = { ...target, tool: manager, args: [manager === "deno" ? "task" : "run", script] };
-  if (mode === "test") command_test(options);
+  if (mode === "test") commandTest(options);
   else if (mode === "run")
-    command_run({ ...options, args: [...options.args, ...(manager === "npm" ? ["--"] : [])] });
-  else tool_build(options);
+    commandRun({ ...options, args: [...options.args, ...(manager === "npm" ? ["--"] : [])] });
+  else toolBuild(options);
 }
 
 // A workspace task identifies one script across all member packages.
@@ -36,7 +36,7 @@ interface WorkspaceTask extends WorkspaceService {
   upstream(): UpstreamTask;
 }
 
-interface WorkspaceTaskOptions {
+interface WorkspaceTaskOptions extends Pick<Target, "visibility"> {
   deps?: readonly WorkspaceDependency[];
   topological?: boolean;
   inputs?: readonly string[];
@@ -46,7 +46,10 @@ interface WorkspaceTaskOptions {
 }
 interface JsWorkspace {
   task(name: string, options?: WorkspaceTaskOptions): WorkspaceTask;
-  service(name: string, options?: Pick<WorkspaceTaskOptions, "deps">): WorkspaceService;
+  service(
+    name: string,
+    options?: Pick<WorkspaceTaskOptions, "deps" | "visibility">,
+  ): WorkspaceService;
 }
 
 const __workspaces: Array<() => void> = [];
@@ -54,7 +57,7 @@ function __finishWorkspaces(): void {
   for (const emit of __workspaces) emit();
 }
 
-function js_workspace(options: JsWorkspaceOptions = {}): JsWorkspace {
+function jsWorkspace(options: JsWorkspaceOptions = {}): JsWorkspace {
   return __jsWorkspace(options, false);
 }
 
@@ -89,6 +92,7 @@ function __jsWorkspace(options: JsWorkspaceOptions, project: boolean): JsWorkspa
     __emit({
       ...options,
       project,
+      visibility: __visibility,
       kind: "js_workspace",
       name: "__js",
       tasks: Object.fromEntries(tasks),

@@ -68,7 +68,7 @@ fn strict_types_before_execution() {
         dir.join("BUILD.ts"),
         r#"
         import {name} from "./rules/name.ts";
-        genrule({name,tool:"touch",args:["ran","{out}"],out:"marker"});
+        genRule({name,tool:"touch",args:["ran","{out}"],out:"marker"});
     "#,
     )
     .unwrap();
@@ -79,7 +79,7 @@ fn strict_types_before_execution() {
         ("function f(x) {return x;}", "TS7006"),
         ("const s:string=null;", "TS2322"),
         ("const x: number[] = []; const n:number=x[0];", "TS2322"),
-        ("cc_binary({name:'x',srcs:[42]});", "TS2322"),
+        ("ccBinary({name:'x',srcs:[42]});", "TS2322"),
         ("// @ts-nocheck\nconst bad:string=1;", "forbidden"),
         ("// @ts-ignore\nconst bad:string=1;", "forbidden"),
         ("const value = ;", "TS"),
@@ -90,11 +90,7 @@ fn strict_types_before_execution() {
         assert!(!dir.join("ran").exists());
     }
     fs::remove_file(other).unwrap();
-    fs::write(
-        dir.join("sub/BUILD.ts"),
-        "cc_test({name:3,srcs:['t.cpp']});",
-    )
-    .unwrap();
+    fs::write(dir.join("sub/BUILD.ts"), "ccTest({name:3,srcs:['t.cpp']});").unwrap();
     assert!(cli(dir, &["check"], false).contains("TS2322"));
     assert!(cli(dir, &["build", "//..."], false).contains("TS2322"));
     assert!(!dir.join("ran").exists());
@@ -118,7 +114,7 @@ fn incremental_types_recheck_consumers_and_preserve_unaffected_outputs() {
         import {name} from "./rules/name.ts";
         import {suffix} from "./rules/other.ts";
         const checked: string = name;
-        genrule({name: checked + suffix, tool:"touch",args:["{out}"],out:"a"});
+        genRule({name: checked + suffix, tool:"touch",args:["{out}"],out:"a"});
     "#,
     )
     .unwrap();
@@ -176,7 +172,7 @@ fn incremental_types_fall_back_after_corruption_and_check_global_declarations() 
     fs::write(&globals, "type Count = number;").unwrap();
     fs::write(
         d.join("BUILD.ts"),
-        r#"const n: Count = 1; genrule({name:"a",tool:"touch",args:["{out}"],out:"a"});"#,
+        r#"const n: Count = 1; genRule({name:"a",tool:"touch",args:["{out}"],out:"a"});"#,
     )
     .unwrap();
     cli(d, &["check"], true);
@@ -205,7 +201,7 @@ fn cross_package_diamond_and_cache() {
     fs::write(
         dir.join("lib/BUILD.ts"),
         r#"
-        genrule({name:"copy",tool:"cp",srcs:["data"],args:["{src:0}","{out}"],out:"data"});
+        genRule({name:"copy",tool:"cp",srcs:["data"],args:["{src:0}","{out}"],out:"data"});
     "#,
     )
     .unwrap();
@@ -213,9 +209,9 @@ fn cross_package_diamond_and_cache() {
         dir.join("BUILD.ts"),
         r#"
         for(const name of ["a","b"]) {
-            genrule({name,tool:"cp",deps:["//lib:copy"],args:["{dep:0}","{out}"],out:name});
+            genRule({name,tool:"cp",deps:["//lib:copy"],args:["{dep:0}","{out}"],out:name});
         }
-        genrule({name:"other",tool:"touch",args:["{out}"],out:"other"});
+        genRule({name:"other",tool:"touch",args:["{out}"],out:"other"});
     "#,
     )
     .unwrap();
@@ -256,7 +252,7 @@ fn analysis_errors() {
             format!(
                 r#"
             function rule(name:string,dep:Label) {{
-                genrule({{name,deps:[dep],tool:"touch",args:["{{out}}"],out:"x"}});
+                genRule({{name,deps:[dep],tool:"touch",args:["{{out}}"],out:"x"}});
             }}
             {decls}
         "#
@@ -299,9 +295,9 @@ fn watch_only_recomputes_changed_branch() {
     fs::write(
         dir.join("BUILD.ts"),
         r#"
-        genrule({name:"source",tool:"cp",srcs:["data"],args:["{src:0}","{out}"],out:"copy"});
-        genrule({name:"consumer",tool:"cp",deps:[":source"],args:["{dep:0}","{out}"],out:"result"});
-        genrule({name:"other",tool:"touch",args:["{out}"],out:"other"});
+        genRule({name:"source",tool:"cp",srcs:["data"],args:["{src:0}","{out}"],out:"copy"});
+        genRule({name:"consumer",tool:"cp",deps:[":source"],args:["{dep:0}","{out}"],out:"result"});
+        genRule({name:"other",tool:"touch",args:["{out}"],out:"other"});
     "#,
     )
     .unwrap();
@@ -365,7 +361,7 @@ fn cas_restores_sidecars_and_permissions_and_rejects_bad_blobs() {
     let dir = tmp.path();
     fs::write(dir.join("BUILD.ts"),r#"
         for(const name of ["a","b"]){
-            genrule({name, tool:"sh", args:["-c","cp data {out} && chmod 755 {out} && cp data {dir}/sidecar"],
+            genRule({name, tool:"sh", args:["-c","cp data {out} && chmod 755 {out} && cp data {dir}/sidecar"],
                 srcs:["data"],out:"nested/program"});
         }
     "#).unwrap();
@@ -416,7 +412,7 @@ fn fingerprints_survive_processes_and_detect_same_size_edits() {
     fs::write(
         dir.join("BUILD.ts"),
         r#"
-        genrule({name:"copy",tool:"cp",srcs:["input"],args:["{src:0}","{out}"],out:"result"});
+        genRule({name:"copy",tool:"cp",srcs:["input"],args:["{src:0}","{out}"],out:"result"});
     "#,
     )
     .unwrap();
@@ -484,7 +480,7 @@ fn bundle_checks_types_without_path_or_node() {
     cli(dir, &["bundle", "tools"], false);
     fs::write(
         dir.join("BUILD.ts"),
-        r#"cc_test({name:"ok",srcs:["test.cpp"]});"#,
+        r#"ccTest({name:"ok",srcs:["test.cpp"]});"#,
     )
     .unwrap();
     fs::rename(dir.join("tools/anvix"), dir.join("standalone")).unwrap();
@@ -524,7 +520,7 @@ fn embedded_compiler_isolated_inputs_and_explicit_tool_action() {
     fs::write(d.join("BUILD.ts"), r#"import {name} from "./outside.ts";"#).unwrap();
     assert!(cli(d, &["check"], false).contains("TS2307"));
     fs::write(d.join("BUILD.ts"), r#"
-        genrule({name:"script", tool:"tsrs", srcs:["script.ts"], out:"script.js",
+        genRule({name:"script", tool:"tsrs", srcs:["script.ts"], out:"script.js",
             args:["--ignoreConfig","--strict","--noEmitOnError","--target","ES2022","--lib","ES2022","--outDir","{dir}","{src:0}"]});
     "#).unwrap();
     fs::write(d.join("script.ts"), "const n: number = 1;").unwrap();
@@ -547,7 +543,7 @@ fn native_targets_globs_headers_profiles_and_compdb() {
     fs::write(
         d.join("lib/BUILD.ts"),
         r#"
-        cc_library({name:"math",srcs:glob(["**/*.c"],["ignore.c"]),publicIncludes:["include"]});
+        ccLibrary({name:"math",srcs:glob(["**/*.c"],["ignore.c"]),publicIncludes:["include"]});
     "#,
     )
     .unwrap();
@@ -563,8 +559,8 @@ fn native_targets_globs_headers_profiles_and_compdb() {
     fs::write(
         d.join("BUILD.ts"),
         r#"
-        const api=cc_shared({name:"api",srcs:["api.cpp"],deps:["//lib:math"]});
-        cc_binary({name:"hello",srcs:["main.cpp"],standard:"c++20",deps:[api]});
+        const api=ccShared({name:"api",srcs:["api.cpp"],deps:["//lib:math"]});
+        ccBinary({name:"hello",srcs:["main.cpp"],standard:"c++20",deps:[api]});
     "#,
     )
     .unwrap();
@@ -625,7 +621,7 @@ fn sdk_providers_actions_and_uncached_tests() {
           }
         });
         const item=copy({name:"copy",source:"input"});
-        command_test({name:"verify",tool:"grep",args:["^hello$",item.file]});
+        commandTest({name:"verify",tool:"grep",args:["^hello$",item.file]});
     "#;
     fs::write(d.join("BUILD.ts"), script).unwrap();
     for _ in 0..2 {
@@ -671,8 +667,8 @@ fn cargo_product_is_reusable_as_a_tool() {
     fs::write(
         d.join("BUILD.ts"),
         r#"
-        const writer=cargo_binary({name:"generate",bin:"writer",srcs:glob(["src/**/*.rs"])});
-        genrule({name:"result",tool:writer,args:["{out}"],out:"data"});
+        const writer=cargoBinary({name:"generate",bin:"writer",srcs:glob(["src/**/*.rs"])});
+        genRule({name:"result",tool:writer,args:["{out}"],out:"data"});
     "#,
     )
     .unwrap();
@@ -805,17 +801,17 @@ fn cargo_rules_select_features_tests_and_native_dependencies() {
     fs::write(
         &script,
         r#"
-    const native=cc_library({name:"native",srcs:["native.cpp"]});
-    cargo_binary({name:"tool",package:"demo",features:["extra"],profile:"dev",deps:[native]});
-    cargo_test({name:"suite",test:"example"});
+    const native=ccLibrary({name:"native",srcs:["native.cpp"]});
+    cargoBinary({name:"tool",package:"demo",features:["extra"],profile:"dev",deps:[native]});
+    cargoTest({name:"suite",test:"example"});
     "#,
     )
     .unwrap();
     assert!(cli(d, &["run", ":tool"], true).contains("ffi=42"));
     assert!(cli(d, &["test", ":suite", "--debug"], true).contains("test works ... ok"));
-    fs::write(&script, r#"cargo_binary({name:"bad",bin:"missing"});"#).unwrap();
+    fs::write(&script, r#"cargoBinary({name:"bad",bin:"missing"});"#).unwrap();
     assert!(cli(d, &["check"], false).contains("unknown binary"));
-    fs::write(script, r#"cargo_binary({name:"bad",features:[42]});"#).unwrap();
+    fs::write(script, r#"cargoBinary({name:"bad",features:[42]});"#).unwrap();
     cli(d, &["check"], false);
 }
 
@@ -898,15 +894,15 @@ build-backend="uv_build"
     invoke(&["init"], true);
     invoke(&["check"], true);
     fs::write(d.join("BUILD.ts"),r#"
-    uv_run({name:"go",package:"app",args:["python","main.py"],locked:true,groups:["dev"]});
-    uv_test({name:"fail",package:"app",args:["python","-c","raise SystemExit(1)"]});
-    const wheel=uv_wheel({name:"dist",package:"libdemo"});
-    uv_test({name:"artifact",package:"app",deps:[wheel],args:["python","-c","import os,zipfile; assert zipfile.is_zipfile(os.environ['ANVIX_DEP_0'])"]});
+    uvRun({name:"go",package:"app",args:["python","main.py"],locked:true,groups:["dev"]});
+    uvTest({name:"fail",package:"app",args:["python","-c","raise SystemExit(1)"]});
+    const wheel=uvWheel({name:"dist",package:"libdemo"});
+    uvTest({name:"artifact",package:"app",deps:[wheel],args:["python","-c","import os,zipfile; assert zipfile.is_zipfile(os.environ['ANVIX_DEP_0'])"]});
     "#).unwrap();
     assert!(invoke(&["run", ":go", "--", "typed"], true).contains("got: typed"));
     invoke(&["test", ":fail"], false);
     invoke(&["test", ":artifact"], true);
-    fs::write(d.join("BUILD.ts"), r#"uv_run({name:"bad",args:[false]});"#).unwrap();
+    fs::write(d.join("BUILD.ts"), r#"uvRun({name:"bad",args:[false]});"#).unwrap();
     invoke(&["check"], false);
 }
 
@@ -916,10 +912,10 @@ fn published_sdk_tracks_only_the_declared_interface() {
     let d = tmp.path();
     let script = d.join("BUILD.ts");
     fs::write(&script,r#"
-        const sdk=genrule({name:"sdk",tool:"sh",srcs:["header","note"],out:"sdk/ready",
+        const sdk=genRule({name:"sdk",tool:"sh",srcs:["header","note"],out:"sdk/ready",
             args:["-c","mkdir {dir}/sdk/include && cp header {dir}/sdk/include/api.h && cp note {dir}/sdk/log && touch {out}"],
             publish:["include"]});
-        genrule({name:"consumer",deps:[sdk],tool:"cp",args:["{depdir:0}/include/api.h","{out}"],out:"copied"});
+        genRule({name:"consumer",deps:[sdk],tool:"cp",args:["{depdir:0}/include/api.h","{out}"],out:"copied"});
     "#).unwrap();
     fs::write(d.join("header"), "v1").unwrap();
     fs::write(d.join("note"), "first").unwrap();
@@ -983,7 +979,7 @@ fn daemon_rechecks_inputs_outputs_and_types() {
     let tmp = tempdir().unwrap();
     let d = tmp.path();
     let script = d.join("BUILD.ts");
-    let rules = r#"genrule({name:"sdk",tool:"sh",srcs:["header"],out:"sdk/ready",
+    let rules = r#"genRule({name:"sdk",tool:"sh",srcs:["header"],out:"sdk/ready",
         args:["-c","mkdir {dir}/sdk/include && cp header {dir}/sdk/include/api.h && touch {out}"],
         publish:["include"]});"#;
     fs::write(&script, rules).unwrap();
@@ -1077,8 +1073,8 @@ fn native_cargo_root_is_mutable_and_dependencies_stay_snapshotted() {
     fs::write(
         d.join("BUILD.ts"),
         r#"
-        cargo_binary({name:"tool",bin:"hello"});
-        cargo_binary({name:"hello",bin:"hello",deps:[":tool"]});
+        cargoBinary({name:"tool",bin:"hello"});
+        cargoBinary({name:"hello",bin:"hello",deps:[":tool"]});
     "#,
     )
     .unwrap();
@@ -1121,7 +1117,7 @@ fn build_traces_capture_cache_failures_and_daemon_requests() {
     fs::write(
         d.join("BUILD.ts"),
         r#"
-        genrule({name:"hello",tool:"sh",args:["-c","echo sensitive-args > {out}"],out:"hi"});
+        genRule({name:"hello",tool:"sh",args:["-c","echo sensitive-args > {out}"],out:"hi"});
     "#,
     )
     .unwrap();
@@ -1191,7 +1187,7 @@ fn trace_storage_is_optional_bounded_and_best_effort() {
     let d = tmp.path();
     fs::write(
         d.join("BUILD.ts"),
-        "genrule({name:'ok',tool:'touch',args:['{out}'],out:'done'});",
+        "genRule({name:'ok',tool:'touch',args:['{out}'],out:'done'});",
     )
     .unwrap();
     let build = |enabled: &str| {
@@ -1235,11 +1231,11 @@ fn cross_plan_configures_backends_and_rejects_conflicts() {
     fs::write(
         d.join("BUILD.ts"),
         r#"
-        cargo_binary({name:"rust",bin:"demo"});
-        cargo_binary({name:"pinned",bin:"demo",target:"wasm32-wasip1"});
-        go_binary({name:"go"});
-        zig_binary({name:"zig",entry:"main.zig"});
-        tool_build({name:"unsupported",tool:"touch",args:["{out}"],out:"example"});
+        cargoBinary({name:"rust",bin:"demo"});
+        cargoBinary({name:"pinned",bin:"demo",target:"wasm32-wasip1"});
+        goBinary({name:"go"});
+        zigBinary({name:"zig",entry:"main.zig"});
+        toolBuild({name:"unsupported",tool:"touch",args:["{out}"],out:"example"});
     "#,
     )
     .unwrap();
@@ -1278,10 +1274,10 @@ fn cross_host_tools_and_cache_survive_daemon_target_switches() {
     let tmp = tempdir().unwrap();
     let d = tmp.path();
     fs::write(d.join("BUILD.ts"),r#"
-      const hostTool=genrule({name:"tool",tool:"sh",
+      const hostTool=genRule({name:"tool",tool:"sh",
           args:["-c", "printf '#!/bin/sh\\necho "+(__target ?? "host")+" > \"$1\"\\n' > {out} && chmod +x {out}"],out:"tool"});
-      genrule({name:"generated",tool:hostTool,args:["{out}"],out:"result"});
-      genrule({name:"stamp",tool:"sh",args:["-c","echo {target} > {out}"],out:"triple"});
+      genRule({name:"generated",tool:hostTool,args:["{out}"],out:"result"});
+      genRule({name:"stamp",tool:"sh",args:["-c","echo {target} > {out}"],out:"triple"});
     "#).unwrap();
     let invoke = |t: &str| {
         cli(
@@ -1353,13 +1349,13 @@ fn cross_arm64_artifacts() {
     fs::write(
         d.join("BUILD.ts"),
         r#"
-        const generator=cc_binary({name:"generator",srcs:["generator.c"]});
-        const generated=genrule({name:"source",tool:generator,args:["{out}"],out:"answer.c"});
-        const lib=cc_library({name:"answer",srcs:[],deps:[generated]});
-        cc_library({name:"cpp",srcs:["lib.cpp"]});
-        cargo_binary({name:"rust",bin:"app",deps:[lib]});
-        go_binary({name:"go",pkg:"./goapp"});
-        zig_binary({name:"zig",entry:"main.zig"});
+        const generator=ccBinary({name:"generator",srcs:["generator.c"]});
+        const generated=genRule({name:"source",tool:generator,args:["{out}"],out:"answer.c"});
+        const lib=ccLibrary({name:"answer",srcs:[],deps:[generated]});
+        ccLibrary({name:"cpp",srcs:["lib.cpp"]});
+        cargoBinary({name:"rust",bin:"app",deps:[lib]});
+        goBinary({name:"go",pkg:"./goapp"});
+        zigBinary({name:"zig",entry:"main.zig"});
     "#,
     )
     .unwrap();
@@ -1424,7 +1420,7 @@ fn daemon_depfiles_track_shadowing_transitive_headers_and_objects() {
     fs::create_dir(dir.join("inc")).unwrap();
     fs::write(
         dir.join("BUILD.ts"),
-        r#"cc_binary({name:"hello",includes:["inc"],srcs:["main.c","other.c"]});"#,
+        r#"ccBinary({name:"hello",includes:["inc"],srcs:["main.c","other.c"]});"#,
     )
     .unwrap();
     fs::write(
@@ -1519,7 +1515,7 @@ fn daemon_cargo_dep_info_and_dynamic_fallback() {
 fn daemon_batches_revalidate_inputs_and_directory_moves() {
     let tmp = tempdir().unwrap();
     let dir = tmp.path();
-    fs::write(dir.join("BUILD.ts"), r#"genrule({name:"copy",tool:"cp",srcs:glob(["src/**/*.txt"]),args:["{src:0}","{out}"],out:"data"});"#).unwrap();
+    fs::write(dir.join("BUILD.ts"), r#"genRule({name:"copy",tool:"cp",srcs:glob(["src/**/*.txt"]),args:["{src:0}","{out}"],out:"data"});"#).unwrap();
     let src = dir.join("src");
     fs::create_dir(&src).unwrap();
     for i in 0..520 {
@@ -1549,9 +1545,9 @@ fn scheduler_shares_jobs_with_nested_make_and_respects_job_changes() {
     fs::write(
         dir.join("BUILD.ts"),
         r#"
-        tool_build({name:"nested",tool:"make",args:["--no-print-directory","all"]});
+        toolBuild({name:"nested",tool:"make",args:["--no-print-directory","all"]});
         for (let i = 0; i < 4; i++) {
-            tool_build({name:"peer"+i,tool:"sh",args:["work"]});
+            toolBuild({name:"peer"+i,tool:"sh",args:["work"]});
         }
     "#,
     )
@@ -1599,7 +1595,7 @@ fn single_job_handles_nested_rayon_and_recovers_after_failure() {
     let dir = tmp.path();
     fs::write(
         dir.join("BUILD.ts"),
-        r#"cc_binary({name:"x",srcs:["a.c","b.c"]});"#,
+        r#"ccBinary({name:"x",srcs:["a.c","b.c"]});"#,
     )
     .unwrap();
     fs::write(dir.join("a.c"), "int f(void); int main(void){return f();}").unwrap();
@@ -1632,7 +1628,7 @@ fn js_workspace_expands_pnpm_filters_and_affected_closure() {
     let d = tmp.path();
     fs::write(
         d.join("BUILD.ts"),
-        r#"const ws = js_workspace();
+        r#"const ws = jsWorkspace();
         const build = ws.task("build", {topological: true, outputs: ["dist/**"]});
         ws.task("test", {deps: [build]});
     "#,
@@ -1746,13 +1742,13 @@ fn js_tasks_validate_types_cycles_and_output_paths() {
             "duplicate workspace task",
         ),
         (
-            "ws.task('build', {deps:[js_workspace().task('dev')]});",
+            "ws.task('build', {deps:[jsWorkspace().task('dev')]});",
             "another workspace",
         ),
     ] {
         fs::write(
             d.join("BUILD.ts"),
-            format!("const ws = js_workspace(); {tasks}"),
+            format!("const ws = jsWorkspace(); {tasks}"),
         )
         .unwrap();
         let result = cli(d, &["check"], false);
@@ -1788,8 +1784,8 @@ fn workspace_handles_compose_with_native_rules_and_typed_helpers() {
         d.join("BUILD.ts"),
         r#"
         import {web} from "./rules/web.ts";
-        const ws = js_workspace();
-        const sdk = genrule({name:"sdk", tool:"touch", args:["{out}"], out:"sdk.h"});
+        const ws = jsWorkspace();
+        const sdk = genRule({name:"sdk", tool:"touch", args:["{out}"], out:"sdk.h"});
         const build = web(ws, sdk);
         const test = ws.task("test", {deps:[build]});
         ws.service("dev").dependsOn(build.upstream());
@@ -1940,16 +1936,16 @@ fn affected_selects_transitive_consumers_and_keeps_unchanged_dependencies() {
     fs::write(
         dir.join("lib/BUILD.ts"),
         r#"
-        genrule({name:"source",srcs:["in"],tool:"cp",args:["{src:0}","{out}"],out:"result"});
+        genRule({name:"source",srcs:["in"],tool:"cp",args:["{src:0}","{out}"],out:"result"});
     "#,
     )
     .unwrap();
     fs::write(dir.join("lib/in"), "one").unwrap();
     fs::write(dir.join("other"), "unchanged").unwrap();
     fs::write(dir.join("BUILD.ts"), r#"
-        const other = genrule({ name:"other",srcs:["other"],tool:"cp",args:["{src:0}","{out}"],out:"result"});
-        const app = genrule({ name:"app",deps:["//lib:source",other],tool:"cp",args:["{dep:0}","{out}"],out:"result"});
-        command_test({name:"check",deps:[app],tool:"true",args:[]});
+        const other = genRule({ name:"other",srcs:["other"],tool:"cp",args:["{src:0}","{out}"],out:"result"});
+        const app = genRule({ name:"app",deps:["//lib:source",other],tool:"cp",args:["{dep:0}","{out}"],out:"result"});
+        commandTest({name:"check",deps:[app],tool:"true",args:[]});
     "#).unwrap();
     git_baseline(dir);
     let list = |args: &[&str]| {
@@ -1991,8 +1987,8 @@ fn shared_cache_restores_across_worktrees_and_rejects_corruption() {
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("input"), input).unwrap();
         fs::write(dir.join("BUILD.ts"),r#"
-            const a = genrule({name:"seed",srcs:["input"],tool:"cp",args:["{src:0}","{out}"],out:"data"});
-            genrule({name:"copy",deps:[a],tool:"cp",args:["{dep:0}","{out}"],out:"sub/data"});
+            const a = genRule({name:"seed",srcs:["input"],tool:"cp",args:["{src:0}","{out}"],out:"data"});
+            genRule({name:"copy",deps:[a],tool:"cp",args:["{dep:0}","{out}"],out:"sub/data"});
         "#).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_anvix"))
             .current_dir(dir)
@@ -2087,13 +2083,9 @@ git.repository({{name:"dep",url:"file://{}",commit:"{sha}",patches:["dep.patch"]
     )
     .unwrap();
     let script = d.join("BUILD.ts");
-    fs::write(
-        &script,
-        r#"cargo_workspace({externalSources:["missing"]});"#,
-    )
-    .unwrap();
+    fs::write(&script, r#"cargoWorkspace({externalSources:["missing"]});"#).unwrap();
     assert!(cli(d, &["check"], false).contains("unknown external source missing"));
-    fs::write(&script, r#"cargo_workspace({externalSources:["dep"]});"#).unwrap();
+    fs::write(&script, r#"cargoWorkspace({externalSources:["dep"]});"#).unwrap();
     let patch = |n| {
         fs::write(d.join("dep.patch"),format!("diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-pub const VALUE:u8=1;\n+pub const VALUE:u8={n};\n")).unwrap()
     };
@@ -2120,4 +2112,37 @@ git.repository({{name:"dep",url:"file://{}",commit:"{sha}",patches:["dep.patch"]
     fs::remove_dir(&export).unwrap();
     cli(d, &["fetch", "dep"], true);
     assert!(export.join("Cargo.toml").is_file());
+}
+
+#[test]
+fn affected_reindexes_alias_and_file_group_edges_after_pruning() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"
+fileGroup({ name: "abandoned", srcs: ["unused"] });
+const source = fileGroup({ name: "source", srcs: ["input"] });
+const published = alias({ name: "published", actual: source });
+fileGroup({ name: "output", srcs: [published, published] });
+"#,
+    )
+    .unwrap();
+    fs::write(d.join("input"), "before").unwrap();
+    git_baseline(d);
+    fs::write(d.join("input"), "after").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_anvix"))
+        .current_dir(d)
+        .args(["query", "--affected", "rdeps(//..., :source)"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "//:source\n//:published\n//:output\n"
+    );
 }

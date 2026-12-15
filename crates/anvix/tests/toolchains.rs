@@ -26,15 +26,15 @@ fn tool_commands_and_snapshots() {
     fs::write(
         d.join("BUILD.ts"),
         r#"
-        const file=tool_build({name:"copy",tool:"cp",args:["data","{out}"],out:"data"});
-        command_run({name:"print",tool:"cat",args:[file]});
+        const file=toolBuild({name:"copy",tool:"cp",args:["data","{out}"],out:"data"});
+        commandRun({name:"print",tool:"cat",args:[file]});
     "#,
     )
     .unwrap();
     assert!(cli(d, &["run"]).contains("one"));
     fs::write(d.join("data"), "two").unwrap();
     assert!(cli(d, &["run"]).contains("two"));
-    fs::write(d.join("BUILD.ts"), r#"go_binary({name:"bad",pkg:12});"#).unwrap();
+    fs::write(d.join("BUILD.ts"), r#"goBinary({name:"bad",pkg:12});"#).unwrap();
     let cmd = Command::new(env!("CARGO_BIN_EXE_anvix"))
         .current_dir(d)
         .arg("check")
@@ -101,10 +101,10 @@ fn mixed_outputs() {
     fs::write(
         d.join("BUILD.ts"),
         r#"
-        dotnet_binary({name:"hello",project:"Hello.csproj"});
-        cc_binary({name:"c",clang:true,srcs:["hello.c"]});
-        const pb=proto_descriptor({name:"desc",srcs:["test.proto"]});
-        command_test({name:"valid",tool:"test",args:["-s",pb]});
+        dotnetBinary({name:"hello",project:"Hello.csproj"});
+        ccBinary({name:"c",clang:true,srcs:["hello.c"]});
+        const pb=protoDescriptor({name:"desc",srcs:["test.proto"]});
+        commandTest({name:"valid",tool:"test",args:["-s",pb]});
     "#,
     )
     .unwrap();
@@ -150,11 +150,11 @@ fn scripts() {
         d.join("BUILD.ts"),
         r#"
         for (const runtime of ["bun","deno","node"] as const)
-          script_test({name:runtime,runtime,entry:"main.ts"});
-        script_test({name:"tcl",runtime:"tclsh",entry:"main.tcl"});
-        script_test({name:"perl",runtime:"perl",entry:"main.pl"});
-        script_test({name:"bash",runtime:"bash",entry:"main.sh"});
-        script_test({name:"python",runtime:"python3",entry:"main.py"});
+          scriptTest({name:runtime,runtime,entry:"main.ts"});
+        scriptTest({name:"tcl",runtime:"tclsh",entry:"main.tcl"});
+        scriptTest({name:"perl",runtime:"perl",entry:"main.pl"});
+        scriptTest({name:"bash",runtime:"bash",entry:"main.sh"});
+        scriptTest({name:"python",runtime:"python3",entry:"main.py"});
     "#,
     )
     .unwrap();
@@ -187,12 +187,12 @@ fn main() { println!("{}", include_str!(env!("SDK_INPUT"))); }
 "#).unwrap();
     fs::write(d.join("input"), "native-data").unwrap();
     fs::write(d.join("BUILD.ts"),r#"
-        const sdk = genrule({name:"sdk",tool:"cp",srcs:["input"],args:["{src:0}","{out}"],out:"sdk/input"});
+        const sdk = genRule({name:"sdk",tool:"cp",srcs:["input"],args:["{src:0}","{out}"],out:"sdk/input"});
         const env = {SDK_INPUT:"{depdir:0}/input"};
-        cargo_binary({name:"consumer",deps:[sdk],env});
-        cargo_test({name:"check",deps:[sdk],env});
-        command_test({name:"direct",tool:"printenv",deps:[sdk],env,args:["SDK_INPUT"]});
-        command_run({name:"host",tool:"echo",args:[__host.os,__host.arch]});
+        cargoBinary({name:"consumer",deps:[sdk],env});
+        cargoTest({name:"check",deps:[sdk],env});
+        commandTest({name:"direct",tool:"printenv",deps:[sdk],env,args:["SDK_INPUT"]});
+        commandRun({name:"host",tool:"echo",args:[__host.os,__host.arch]});
     "#).unwrap();
     cli(d, &["build", ":sdk"]);
     let output = cli(d, &["run", "--debug", ":consumer"]);
@@ -217,7 +217,7 @@ fn npm_workspace_cache_restoration_invalidation_and_services() {
     .unwrap();
     fs::write(
         d.join("BUILD.ts"),
-        r#"const ws = js_workspace();
+        r#"const ws = jsWorkspace();
         const build = ws.task("build", {
             inputs:["src/**"], outputs:["dist/**","!dist/scratch/**"], env:["MODE"],
         });

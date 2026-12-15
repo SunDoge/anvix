@@ -20,6 +20,7 @@ pub fn resolve(rule: &mut Rule, graph: &Graph) -> Result<Vec<PathBuf>> {
         let node = &g.nodes[label];
         if matches!(node.kind, Kind::CcLibrary(_) | Kind::CcShared(_)) {
             for dep in node.deps.iter().rev() {
+                let dep = g.actual(dep);
                 if matches!(g.nodes[dep].kind, Kind::CcLibrary(_) | Kind::CcShared(_)) {
                     visit(dep, g, seen, ordered);
                 }
@@ -411,7 +412,7 @@ pub async fn database(graph: &Graph, tx: &dice::DiceTransaction, release: bool) 
         if rule.kind.cc().is_none() {
             continue;
         }
-        let mut rule = rule.clone();
+        let mut rule = graph.action_rule(name);
         let includes = resolve(&mut rule, graph)?;
         let generated = rule
             .deps

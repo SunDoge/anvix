@@ -7,11 +7,14 @@ export type GoToolchainOptions =
   | { readonly version: Version | `${number}.${number}`; readonly provider?: Mise }
   | ToolchainOptions<Version, System | ArchiveProvider>;
 
+export const binary = goBinary;
+export const test = goTest;
+
 export const go = {
   toolchain<const T extends GoToolchainOptions>(options: Exact<GoToolchainOptions, T>) {
     const { version, provider = mise() } = options;
     __emit({ kind: "toolchain", name: "go", version, provider });
   },
-  binary: go_binary,
-  test: go_test,
+  binary,
+  test,
 };

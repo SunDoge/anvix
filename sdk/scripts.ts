@@ -18,9 +18,9 @@ function scriptCommand({ runtime, entry, args = [], flags = [], ...target }: Scr
   const prefix = runtime === "deno" || runtime === "dart" ? ["run"] : [];
   return { ...target, tool: runtime, args: [...prefix, ...flags, entry, ...args] };
 }
-function script_run(options: ScriptOptions): void {
-  command_run(scriptCommand(options));
+function scriptRun(options: ScriptOptions): void {
+  commandRun(scriptCommand(options));
 }
-function script_test(options: ScriptOptions): void {
-  command_test(scriptCommand(options));
+function scriptTest(options: ScriptOptions): void {
+  commandTest(scriptCommand(options));
 }

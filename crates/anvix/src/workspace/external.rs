@@ -205,7 +205,11 @@ impl Config {
             .any(|s| s.patches.iter().any(|p| Path::new(p) == file))
     }
 
-    pub fn resolve_sources(&self, nodes: &mut BTreeMap<String, Rule>, fetch: bool) -> Result<()> {
+    pub fn resolve_sources(
+        &self,
+        nodes: &mut indexmap::IndexMap<String, Rule>,
+        fetch: bool,
+    ) -> Result<()> {
         let mut paths = BTreeMap::new();
         let mut exposed = BTreeSet::new();
         for (label, rule) in nodes {

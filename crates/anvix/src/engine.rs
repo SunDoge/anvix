@@ -171,12 +171,13 @@ fn batch_fingerprint(
 impl Input {
     fn read(name: &str, graph: &Graph, release: bool) -> Result<Self> {
         let pkg = Path::new(package(name));
-        let mut rule = graph.nodes[name].clone();
+        let mut rule = graph.action_rule(name);
         let mut includes = vec![];
         if rule.kind.cc().is_some() {
             includes = cc::resolve(&mut rule, graph)?;
         }
         let tool = match &rule.kind {
+            Kind::Filegroup => "",
             Kind::JsTask(script) => &script.manager,
             Kind::Genrule { tool, .. }
             | Kind::CommandTest { tool, .. }
@@ -195,7 +196,9 @@ impl Input {
             _ => "g++",
         };
         let mut managed = BTreeMap::new();
-        let (exe, tool_hash) = if let Some(idx) = tool_index(tool) {
+        let (exe, tool_hash) = if matches!(rule.kind, Kind::Filegroup) {
+            (PathBuf::new(), String::new())
+        } else if let Some(idx) = tool_index(tool) {
             ensure!(idx < rule.deps.len(), "invalid tool reference for {name}");
             (PathBuf::new(), String::new())
         } else if tool == "tsrs" {
@@ -245,13 +248,17 @@ impl Input {
         };
         let headers = rule.kind.cc().map_or(&[][..], |c| c.hdrs.as_slice());
         let salt = env::var("ANVIX_CACHE_SALT").ok();
-        let fingerprint = if rule.srcs.len() >= 512 && incremental::epoch().is_some() {
+        let fingerprint = if rule.srcs.len() >= 512
+            && incremental::epoch().is_some()
+            && !rule.srcs.iter().any(|s| s.starts_with("//"))
+        {
             batch_fingerprint(pkg, &rule.srcs, headers, &tool_hash, salt)?
         } else {
             let files = rule
                 .srcs
                 .iter()
                 .chain(headers)
+                .filter(|s| !s.starts_with("//"))
                 .map(|s| hash(&pkg.join(s)))
                 .collect::<Result<Vec<_>>>()?;
             key((files, tool_hash, salt))?
@@ -275,52 +282,80 @@ impl Input {
         let target = trace::span("target", name);
         target.record("key", self.fingerprint.as_str());
         let pkg = Path::new(".").join(package(name));
+        // Borrow the ordinary list, copying it only for generated inputs.
+        let mut sources = std::borrow::Cow::Borrowed(self.rule.srcs.as_slice());
+        for (slot, src) in self.rule.srcs.iter().enumerate() {
+            if src.starts_with("//") {
+                let index = self
+                    .rule
+                    .deps
+                    .iter()
+                    .position(|dep| dep == src)
+                    .context("missing generated input")?;
+                sources.to_mut()[slot] = deps[index].to_string_lossy().into_owned();
+            }
+        }
         let expand = |args: &[String], dir: Option<(&Path, &Path)>| -> Result<Vec<String>> {
-            args.iter()
-                .map(|arg| {
-                    let mut value = arg
-                        .replace(
-                            "{configuration}",
-                            if self.release { "Release" } else { "Debug" },
-                        )
-                        .replace("{profile}", if self.release { "release" } else { "dev" });
-                    if let Some(cross) = &self.rule.cross {
-                        value = value.replace("{target}", &cross.target);
+            let mut expanded = Vec::new();
+            for arg in args {
+                if arg == "{srcs}" {
+                    expanded.extend(sources.iter().cloned());
+                    continue;
+                }
+                let mut value = arg
+                    .replace(
+                        "{configuration}",
+                        if self.release { "Release" } else { "Debug" },
+                    )
+                    .replace("{profile}", if self.release { "release" } else { "dev" });
+                if let Some(cross) = &self.rule.cross {
+                    value = value.replace("{target}", &cross.target);
+                }
+                if let Some((dir, dest)) = dir {
+                    value = value
+                        .replace("{out}", &dest.to_string_lossy())
+                        .replace("{dir}", &dir.to_string_lossy());
+                }
+                for (i, path) in deps.iter().enumerate() {
+                    value = value.replace(&format!("{{dep:{i}}}"), &path.to_string_lossy());
+                    if let Some(parent) = path.parent() {
+                        value =
+                            value.replace(&format!("{{depdir:{i}}}"), &parent.to_string_lossy());
                     }
-                    if let Some((dir, dest)) = dir {
-                        value = value
-                            .replace("{out}", &dest.to_string_lossy())
-                            .replace("{dir}", &dir.to_string_lossy());
-                    }
-                    for (i, path) in deps.iter().enumerate() {
-                        value = value.replace(&format!("{{dep:{i}}}"), &path.to_string_lossy());
-                        if let Some(parent) = path.parent() {
-                            value = value
-                                .replace(&format!("{{depdir:{i}}}"), &parent.to_string_lossy());
-                        }
-                    }
-                    for (i, path) in self.rule.srcs.iter().enumerate() {
-                        value = value.replace(&format!("{{src:{i}}}"), path);
-                    }
-                    ensure!(
-                        !value.contains("{src:")
-                            && !value.contains("{dep:")
-                            && !value.contains("{depdir:"),
-                        "invalid input in {arg}"
-                    );
-                    Ok(value)
-                })
-                .collect()
+                }
+                for (i, path) in sources.iter().enumerate() {
+                    value = value.replace(&format!("{{src:{i}}}"), path);
+                }
+                ensure!(
+                    !value.contains("{src:")
+                        && !value.contains("{dep:")
+                        && !value.contains("{depdir:"),
+                    "invalid input in {arg}"
+                );
+                expanded.push(value);
+            }
+            Ok(expanded)
         };
         let environment = |values: &BTreeMap<String, String>| -> Result<BTreeMap<String, String>> {
             let mut env = self.managed.clone();
             for (k, v) in values {
+                ensure!(
+                    v != "{srcs}",
+                    "{{srcs}} can only expand in an argument list"
+                );
                 env.insert(k.clone(), expand(std::slice::from_ref(v), None)?.remove(0));
             }
             Ok(env)
         };
         let tool_path = |tool: &str| tool_index(tool).map_or(&self.exe, |idx| &deps[idx]);
         let path = match &self.rule.kind {
+            Kind::Filegroup => {
+                let id = key(("filegroup-v1", name, &self.fingerprint, &sources))?;
+                action(name, &id, "files.json", |dir| {
+                    fs::write(dir.join("files.json"), serde_json::to_vec(&sources)?)?;
+                    Ok(())
+                })?
+            }
             Kind::JsTask(script) => {
                 if script.task.persistent {
                     let mut args = script.args(&self.rule.name);
@@ -586,7 +621,36 @@ impl Engine {
         graph.workspace.prepare(graph)?;
         let prepare = trace::span("phase", "inputs and invalidation");
         // Keep BTreeMap order for deterministic errors and DICE updates.
-        let nodes: Vec<_> = graph.nodes.iter().collect();
+        // A source-only group is flattened into the consumer. Produce its
+        // manifest only when requested explicitly or referenced as an artifact.
+        let mut manifests = std::collections::BTreeSet::new();
+        if graph
+            .nodes
+            .values()
+            .any(|r| matches!(r.kind, Kind::Filegroup))
+        {
+            for name in graph.roots.iter().chain(
+                graph
+                    .nodes
+                    .values()
+                    .filter(|r| !matches!(r.kind, Kind::Alias | Kind::Filegroup))
+                    .flat_map(Rule::artifact_deps),
+            ) {
+                let actual = graph.actual(name);
+                if matches!(graph.nodes[actual].kind, Kind::Filegroup) {
+                    manifests.insert(actual);
+                }
+            }
+        }
+        let nodes: Vec<_> = graph
+            .nodes
+            .iter()
+            .filter(|(name, rule)| match rule.kind {
+                Kind::Alias | Kind::ConfigSetting { .. } => false,
+                Kind::Filegroup => manifests.contains(name.as_str()),
+                _ => true,
+            })
+            .collect();
         let inputs = nodes
             .par_iter()
             .with_min_len(32)
@@ -606,6 +670,7 @@ impl Engine {
             .with_min_len(32)
             .filter(|(name, r)| {
                 matches!(&r.kind, Kind::Genrule {out,..} if cache::dirty(name,out))
+                    || matches!(r.kind, Kind::Filegroup)
                     || r.kind.cc().is_some()
                     || r.kind.cargo().is_some()
                     || matches!(
@@ -626,7 +691,12 @@ impl Engine {
             cc::database(graph, &tx, release).await?;
             return Ok(vec![]);
         }
-        build_many(&mut tx.ctx(), &graph.roots).await
+        let roots: Vec<_> = graph
+            .roots
+            .iter()
+            .map(|name| graph.actual(name).to_owned())
+            .collect();
+        build_many(&mut tx.ctx(), &roots).await
     }
 }
 

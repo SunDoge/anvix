@@ -15,15 +15,17 @@ interface CargoBinary extends Target, CargoOptions {
   bin?: string;
 }
 
-function cargo_workspace(options: Omit<CargoOptions, "package"> = {}): void {
+function cargoWorkspace(
+  options: Omit<CargoOptions, "package"> & Pick<Target, "visibility"> = {},
+): void {
   emitTarget("cargo_workspace", { ...options, name: "__cargo" });
 }
-function cargo_library(options: Target & CargoOptions) {
+function cargoLibrary(options: Target & CargoOptions) {
   return emitTarget("cargo_library", options);
 }
-function cargo_test(options: Target & CargoOptions & { test?: string }): void {
+function cargoTest(options: Target & CargoOptions & { test?: string }): void {
   emitTarget("cargo_test", options);
 }
-function cargo_binary(options: CargoBinary) {
+function cargoBinary(options: CargoBinary) {
   return emitTarget("cargo_binary", options);
 }

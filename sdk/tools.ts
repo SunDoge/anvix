@@ -1,8 +1,8 @@
 interface NativeOptions extends Target {
   flags?: readonly string[];
 }
-function go_binary({ pkg = ".", flags = [], ...target }: NativeOptions & { pkg?: string }) {
-  return tool_build({
+function goBinary({ pkg = ".", flags = [], ...target }: NativeOptions & { pkg?: string }) {
+  return toolBuild({
     ...target,
     tool: "go",
     args: ["build", ...flags, "-o", "{out}", pkg],
@@ -10,11 +10,11 @@ function go_binary({ pkg = ".", flags = [], ...target }: NativeOptions & { pkg?:
     executable: true,
   });
 }
-function go_test({ pkg = "./...", flags = [], ...target }: NativeOptions & { pkg?: string }): void {
-  command_test({ ...target, tool: "go", args: ["test", ...flags, pkg] });
+function goTest({ pkg = "./...", flags = [], ...target }: NativeOptions & { pkg?: string }): void {
+  commandTest({ ...target, tool: "go", args: ["test", ...flags, pkg] });
 }
-function zig_binary({ entry, flags = [], ...target }: NativeOptions & { entry: string }) {
-  return tool_build({
+function zigBinary({ entry, flags = [], ...target }: NativeOptions & { entry: string }) {
+  return toolBuild({
     ...target,
     tool: "zig",
     args: ["build-exe", entry, ...flags, "-femit-bin={out}"],
@@ -22,11 +22,11 @@ function zig_binary({ entry, flags = [], ...target }: NativeOptions & { entry: s
     executable: true,
   });
 }
-function zig_test({ entry, flags = [], ...target }: NativeOptions & { entry: string }): void {
-  command_test({ ...target, tool: "zig", args: ["test", entry, ...flags] });
+function zigTest({ entry, flags = [], ...target }: NativeOptions & { entry: string }): void {
+  commandTest({ ...target, tool: "zig", args: ["test", entry, ...flags] });
 }
-function dart_binary({ entry, flags = [], ...target }: NativeOptions & { entry: string }) {
-  return tool_build({
+function dartBinary({ entry, flags = [], ...target }: NativeOptions & { entry: string }) {
+  return toolBuild({
     ...target,
     tool: "dart",
     args: ["compile", "exe", entry, ...flags, "-o", "{out}"],
@@ -34,18 +34,18 @@ function dart_binary({ entry, flags = [], ...target }: NativeOptions & { entry: 
     executable: true,
   });
 }
-function dart_test({ flags = [], ...target }: NativeOptions): void {
-  command_test({ ...target, tool: "dart", args: ["test", ...flags] });
+function dartTest({ flags = [], ...target }: NativeOptions): void {
+  commandTest({ ...target, tool: "dart", args: ["test", ...flags] });
 }
-function java_binary({
+function javaBinary({
   mainClass,
   flags = [],
   ...target
-}: NativeOptions & { mainClass: string; srcs: readonly string[] }) {
-  return tool_build({
+}: NativeOptions & { mainClass: string; srcs: readonly Source[] }) {
+  return toolBuild({
     ...target,
     tool: "javac",
-    args: ["-d", "{dir}", ...flags, ...target.srcs],
+    args: ["-d", "{dir}", ...flags, "{srcs}"],
     out: mainClass.replaceAll(".", "/") + ".class",
     executable: true,
     launcher: ["java", "-cp", "{dir}", mainClass],
@@ -54,7 +54,7 @@ function java_binary({
 interface DotnetOptions extends NativeOptions {
   project: string;
 }
-function dotnet_binary({
+function dotnetBinary({
   project,
   assembly,
   flags = [],
@@ -66,8 +66,8 @@ function dotnet_binary({
       .split("/")
       .pop()
       ?.replace(/\.(cs|fs|vb)proj$/, "");
-  if (!dll) throw Error("dotnet_binary needs an assembly name");
-  return tool_build({
+  if (!dll) throw Error("dotnetBinary needs an assembly name");
+  return toolBuild({
     ...target,
     tool: "dotnet",
     args: ["build", project, "-c", "{configuration}", "-o", "{dir}", ...flags],
@@ -76,19 +76,19 @@ function dotnet_binary({
     launcher: ["dotnet", "{out}"],
   });
 }
-function dotnet_test({ project, flags = [], ...target }: DotnetOptions): void {
-  command_test({
+function dotnetTest({ project, flags = [], ...target }: DotnetOptions): void {
+  commandTest({
     ...target,
     tool: "dotnet",
     args: ["test", project, "-c", "{configuration}", ...flags],
   });
 }
 
-function proto_descriptor({ flags = [], ...target }: NativeOptions & { srcs: readonly string[] }) {
-  return tool_build({
+function protoDescriptor({ flags = [], ...target }: NativeOptions & { srcs: readonly Source[] }) {
+  return toolBuild({
     ...target,
     tool: "protoc",
-    args: ["--include_imports", "--descriptor_set_out={out}", ...flags, ...target.srcs],
+    args: ["--include_imports", "--descriptor_set_out={out}", ...flags, "{srcs}"],
     out: target.name + ".pb",
   });
 }

@@ -1,15 +1,15 @@
 use super::*;
 use crate::graph::Rule;
 use anvix_runtime::evaluate;
+use std::{cell::RefCell, rc::Rc};
 
 // Cache checked ESM. Evaluate BUILD.ts on each analysis so adding or removing
 // a glob match changes the graph without forcing another tsrs invocation.
 fn compile<T: serde::de::DeserializeOwned>(
     package: &Path,
     entry: &str,
-    cross: Option<&Cross>,
     generated: Option<String>,
-    workspace: Option<&workspace::Config>,
+    scripts: Option<&Rc<Scripts>>,
 ) -> Result<Vec<T>> {
     let _ts = trace::span("frontend", entry);
     let graph = entry != "build.ts";
@@ -152,37 +152,142 @@ fn compile<T: serde::de::DeserializeOwned>(
     {
         incremental::track(|_| None);
     }
-    let external = workspace.map(workspace::Config::external_loader);
+    let external = scripts.cloned();
+    let settings = scripts.cloned();
+    let caller = package
+        .to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    let cross = scripts.and_then(|s| s.cross.as_ref());
     Ok(serde_json::from_str(&evaluate(
         &modules,
         &js,
         package,
         graph,
-        cross.map(|c| c.target.as_str()),
+        anvix_runtime::Configuration {
+            target: cross.map(|c| c.target.as_str()),
+            release: scripts.is_none_or(|s| s.release),
+            zig: cross.is_some_and(|c| c.zig),
+        },
         move |name| {
-            external
+            (external
                 .as_ref()
-                .context("external glob requires BUILD.ts")?(name)
+                .context("external glob requires BUILD.ts")?
+                .external)(name)
+        },
+        move |label| {
+            settings
+                .as_ref()
+                .context("select requires BUILD.ts")?
+                .setting(&caller, label)
         },
     )?)?)
 }
 
-pub fn load(
-    package: &Path,
-    cross: Option<&Cross>,
-    config: &workspace::Config,
-) -> Result<Vec<Rule>> {
-    let generated = projects::implicit(package)
-        .then(|| projects::script(package, cross, config))
-        .transpose()?;
-    compile(package, "BUILD.ts", cross, generated, Some(config))
+// A select may consult a different package before the normal target walk
+// reaches it. Share the checked evaluation within this one configuration.
+type ExternalLoader = dyn Fn(&str) -> Result<String>;
+
+pub struct Scripts {
+    cross: Option<Cross>,
+    release: bool,
+    external: Box<ExternalLoader>,
+    active: RefCell<Vec<PathBuf>>,
+    conditions: RefCell<BTreeMap<PathBuf, BTreeMap<String, Rule>>>,
+    pending: RefCell<BTreeMap<PathBuf, Vec<Rule>>>,
 }
+
+impl Scripts {
+    pub fn new(cross: Option<&Cross>, release: bool, config: &workspace::Config) -> Rc<Self> {
+        Rc::new(Self {
+            cross: cross.cloned(),
+            release,
+            external: Box::new(config.external_loader()),
+            active: Default::default(),
+            conditions: Default::default(),
+            pending: Default::default(),
+        })
+    }
+
+    fn read(self: &Rc<Self>, package: &Path, generated: Option<String>) -> Result<Vec<Rule>> {
+        {
+            let mut active = self.active.borrow_mut();
+            ensure!(
+                !active.iter().any(|p| p == package),
+                "configSetting package cycle at //{}",
+                package.display()
+            );
+            ensure!(active.len() < 8, "configSetting package nesting too deep");
+            active.push(package.to_owned());
+        }
+        let rules = compile::<Rule>(package, "BUILD.ts", generated, Some(self));
+        self.active.borrow_mut().pop();
+        let rules = rules?;
+        let mut settings = BTreeMap::new();
+        let mut names = std::collections::BTreeSet::new();
+        for rule in &rules {
+            if !matches!(rule.kind, graph::Kind::ConfigSetting { .. }) {
+                continue;
+            }
+            let mut setting = rule.clone();
+            let name = graph::label(
+                package.to_str().context("invalid package")?,
+                &format!(":{}", rule.name),
+            )?;
+            setting.prepare_edges(&name)?;
+            names.insert(rule.name.as_str());
+            settings.insert(name, setting);
+        }
+        if !settings.is_empty() {
+            for rule in &rules {
+                if !matches!(rule.kind, graph::Kind::ConfigSetting { .. }) {
+                    ensure!(
+                        !names.contains(rule.name.as_str()),
+                        "duplicate configSetting {}",
+                        rule.name
+                    );
+                }
+            }
+        }
+        self.conditions
+            .borrow_mut()
+            .insert(package.to_owned(), settings);
+        Ok(rules)
+    }
+
+    pub fn load(self: &Rc<Self>, package: &Path, config: &workspace::Config) -> Result<Vec<Rule>> {
+        if let Some(rules) = self.pending.borrow_mut().remove(package) {
+            return Ok(rules);
+        }
+        let generated = projects::implicit(package)
+            .then(|| projects::script(package, self.cross.as_ref(), config))
+            .transpose()?;
+        self.read(package, generated)
+    }
+
+    fn setting(self: &Rc<Self>, caller: &str, key: &str) -> Result<String> {
+        let name = graph::label(caller, key)?;
+        let dir = Path::new(graph::package(&name));
+        if !self.conditions.borrow().contains_key(dir) {
+            let rules = self
+                .read(dir, None)
+                .with_context(|| format!("reading {name}"))?;
+            self.pending.borrow_mut().insert(dir.to_owned(), rules);
+        }
+        let conditions = self.conditions.borrow();
+        let setting = conditions[dir]
+            .get(&name)
+            .with_context(|| format!("unknown configSetting {name}"))?;
+        setting.check_visible(&name, &format!("//{caller}:select"))?;
+        Ok(serde_json::to_string(&setting.kind)?)
+    }
+}
+
 pub fn plan() -> Result<Project> {
-    let mut calls = compile(Path::new(""), "build.ts", None, None, None)?;
+    let mut calls = compile(Path::new(""), "build.ts", None, None)?;
     ensure!(calls.len() == 1, "build.ts must call build() once");
     Ok(calls.remove(0))
 }
 
 pub fn workspace() -> Result<Vec<workspace::Declaration>> {
-    compile(Path::new(""), "WORKSPACE.ts", None, None, None)
+    compile(Path::new(""), "WORKSPACE.ts", None, None)
 }

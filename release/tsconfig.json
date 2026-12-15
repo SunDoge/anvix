@@ -7,11 +7,12 @@
     },
     "rootDir": ".."
   },
-  "display": "Anvix build scripts (0552062c33b3cd81)",
+  "display": "Anvix build scripts (5d01cbea6067665f)",
   "extends": "../template.json",
   "files": [
     "BUILD.ts",
     "../sdk/core.ts",
+    "../sdk/config.ts",
     "../sdk/cc.ts",
     "../sdk/cargo.ts",
     "../sdk/uv.ts",

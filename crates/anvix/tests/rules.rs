@@ -1,0 +1,426 @@
+use std::{fs, path::Path, process::Command};
+use tempfile::tempdir;
+
+fn run(root: &Path, args: &[&str], success: bool) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_anvix"))
+        .current_dir(root)
+        .args(args)
+        .env_remove("ANVIX_CACHE_URL")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.success(), success, "{args:?}: {stderr}");
+    if success {
+        String::from_utf8(out.stdout).unwrap()
+    } else {
+        stderr.into_owned()
+    }
+}
+
+fn write(root: &Path, name: &str, body: &str) {
+    let file = root.join(name);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, body).unwrap();
+}
+
+#[test]
+fn visibility_guards_every_edge_including_public_aliases() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "lib/BUILD.ts",
+        r#"
+packageDefaults({visibility:["//visibility:private"]});
+const hidden = fileGroup({name:"hidden",srcs:["data"]});
+alias({name:"api",actual:hidden,visibility:["//apps:__subpackages__"]});
+alias({name:"exact",actual:hidden,visibility:["//apps:__pkg__"]});
+alias({name:"open",actual:hidden,visibility:["//visibility:public"]});
+"#,
+    );
+    for pkg in ["apps", "apps/player", "apps2"] {
+        write(
+            d,
+            &format!("{pkg}/BUILD.ts"),
+            r#"
+fileGroup({name:"allowed",srcs:["//lib:api"]});
+alias({name:"direct",actual:"//lib:hidden"});
+alias({name:"pkg",actual:"//lib:exact"});
+alias({name:"public",actual:"//lib:open"});
+ccLibrary({name:"bad",srcs:["file.c"],hdrs:["//lib:hidden"]});
+genRule({name:"leak",deps:["//lib:hidden"],tool:"cp",args:[],out:"out"});
+"#,
+        );
+    }
+    for target in [
+        "//lib:hidden",
+        "//apps:allowed",
+        "//apps/player:allowed",
+        "//apps:pkg",
+        "//apps2:public",
+    ] {
+        run(d, &["check", target], true);
+    }
+    for target in [
+        "//apps2:allowed",
+        "//apps/player:pkg",
+        "//apps:direct",
+        "//apps:bad",
+        "//apps:leak",
+    ] {
+        let err = run(d, &["check", target], false);
+        assert!(err.contains("not visible") && err.contains(target), "{err}");
+    }
+    assert_eq!(
+        run(
+            d,
+            &["query", "somepath(//apps/player:allowed, //lib:hidden)"],
+            true
+        ),
+        "//apps/player:allowed\n//lib:api\n//lib:hidden\n"
+    );
+}
+
+#[test]
+fn select_uses_target_specificity_and_host_tools() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "BUILD.ts",
+        r#"
+const arm = configSetting({name:"arm",values:{arch:"aarch64",cross:true}});
+const darwin = configSetting({name:"darwin",values:{os:"macos",arch:"aarch64",cross:true}});
+const debug = configSetting({name:"debug",values:{profile:"debug"}});
+const flag = select({[arm]:"arm",[darwin]:"darwin","//conditions:default":"native"});
+const tool = genRule({name:"generator",tool:"cp",srcs:[flag],args:["{src:0}","{out}"],out:"tool"});
+const host = alias({name:"host",actual:tool});
+genRule({name:"app",tool:host,args:[flag,select({[debug]:"dbg","//conditions:default":"opt"}),"{out}"],out:"out"});
+"#,
+    );
+    let plan =
+        |args: &[&str]| -> serde_json::Value { serde_json::from_str(&run(d, args, true)).unwrap() };
+    let graph = plan(&[
+        "plan",
+        "--target",
+        "aarch64-apple-darwin",
+        "--debug",
+        ":app",
+    ]);
+    let nodes = &graph["nodes"];
+    assert_eq!(nodes["//:app"]["args"][0], "darwin");
+    assert_eq!(nodes["//:app"]["args"][1], "dbg");
+    assert_eq!(nodes["//:generator[host]"]["srcs"][0], "native");
+    assert_eq!(nodes["//:host[host]"]["deps"][0], "//:generator[host]");
+    let graph = plan(&["plan", "--target", "aarch64-unknown-linux-gnu", ":app"]);
+    assert_eq!(graph["nodes"]["//:app"]["args"][0], "arm");
+    assert_eq!(graph["nodes"]["//:app"]["args"][1], "opt");
+    assert_eq!(
+        run(d, &["query", "--kind", "config_setting"], true),
+        "//:arm\n//:darwin\n//:debug\n"
+    );
+    assert!(run(d, &["build", "--no-daemon", ":debug"], false).contains("not a build target"));
+}
+
+#[test]
+fn invalid_rules_are_diagnosed_before_execution() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    for (script, reason) in [
+        (
+            r#"alias({name:"a",actual:":b"}); fileGroup({name:"b",srcs:[":a"]});"#,
+            "dependency cycle",
+        ),
+        (
+            r#"fileGroup({name:"a",srcs:["../escape"]});"#,
+            "project-relative",
+        ),
+        (r#"alias({name:"a",actual:":missing"});"#, "unknown target"),
+        (
+            r#"fileGroup({name:"a",srcs:[],visibility:["//visibility:private","//:__pkg__"]});"#,
+            "stand alone",
+        ),
+        (
+            r#"fileGroup({name:"a",srcs:[],visibility:["//lib:__bad__"]});"#,
+            "TS2322",
+        ),
+        (
+            r#"configSetting({name:"debug",values:{profile:"fast"}});"#,
+            "TS2322",
+        ),
+        (
+            r#"configSetting({name:"a",values:{cross:true}}); select({":a":"x"});"#,
+            "no matching",
+        ),
+        (
+            r#"select({":missing":"bad","//conditions:default":"ok"});"#,
+            "unknown configSetting",
+        ),
+        (
+            r#"const a=configSetting({name:"a",values:{cross:false}});
+            const b=configSetting({name:"b",values:{zig:false}});
+            select({[a]:"one",[b]:"two"});"#,
+            "ambiguous select",
+        ),
+        (
+            r#"const a=configSetting({name:"a",values:{cross:false}});
+            fileGroup({name:"group",srcs:select({[a]:["ok"],"//conditions:default":[42]})});"#,
+            "TS2322",
+        ),
+    ] {
+        write(d, "BUILD.ts", script);
+        let err = run(d, &["check"], false);
+        assert!(err.contains(reason), "{script}: {err}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn nested_groups_forward_generated_inputs_and_invalidate_in_daemon() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(d, "assets/first file", "A");
+    write(d, "assets/last", "B");
+    write(
+        d,
+        "assets/BUILD.ts",
+        r#"
+const initial = fileGroup({name:"initial",srcs:glob(["first*"])});
+const generated = genRule({name:"generated",srcs:["last"],tool:"cp",args:["{src:0}","{out}"],out:"result"});
+const both = fileGroup({name:"both",srcs:[initial,generated,initial]});
+alias({name:"api",actual:both});
+"#,
+    );
+    write(
+        d,
+        "app/BUILD.ts",
+        r#"
+const debug = configSetting({name:"debug",values:{profile:"debug"}});
+const data = fileGroup({name:"data",srcs:select({[debug]:["//assets:initial"],"//conditions:default":["//assets:api"]})});
+const concat = genRule({name:"concat",tool:"sh",srcs:[data],args:["-c",'cat "$@" > "{out}"',"sh","{srcs}"],out:"data.txt"});
+alias({name:"export",actual:concat});
+commandTest({name:"verify",tool:"test",args:["-f","BUILD.ts"]});
+"#,
+    );
+    write(
+        d,
+        "BUILD.ts",
+        r#"
+alias({name:"result",actual:"//app:export"});
+alias({name:"test",actual:"//app:verify"});
+commandRun({name:"echo",srcs:["//assets:api"],tool:"cat",args:["{src:1}","{src:0}"]});
+"#,
+    );
+    let build = |profile: &str, target: &str| {
+        let output = run(d, &["build", profile, target], true);
+        let path = output.trim().split_once(' ').unwrap().1;
+        (path.to_owned(), fs::read_to_string(path).unwrap())
+    };
+    let first = build("--release", ":result");
+    assert_eq!(first.1, "AB");
+    assert_eq!(first, build("--release", "//app:concat"));
+    assert_eq!(build("--debug", ":result").1, "A");
+    assert_eq!(run(d, &["run", ":echo"], true), "BA");
+    let manifest: serde_json::Value =
+        serde_json::from_str(&build("--release", "//assets:api").1).unwrap();
+    assert_eq!(manifest[0], "first file");
+    assert_eq!(manifest.as_array().unwrap().len(), 2);
+    write(d, "assets/last", "C");
+    assert_eq!(build("--release", ":result").1, "AC");
+    write(d, "assets/first file", "D");
+    assert_eq!(build("--release", ":result").1, "DC");
+    write(d, "assets/first2", "E");
+    assert_eq!(build("--release", ":result").1, "DEC");
+    assert!(run(d, &["test", ":test"], true).contains("PASS //app:verify"));
+    #[cfg(target_os = "linux")]
+    run(d, &["daemon", "stop"], true);
+}
+
+#[test]
+fn shared_conditions_check_visibility_and_cycles() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "platforms/BUILD.ts",
+        r#"
+configSetting({name:"windows",values:{os:"windows"}});
+configSetting({name:"win64",values:{os:"windows",arch:"x86_64"}});
+configSetting({name:"internal",values:{cross:true},visibility:["//visibility:private"]});
+"#,
+    );
+    write(
+        d,
+        "BUILD.ts",
+        r#"
+fileGroup({name:"selected",srcs:select({"//platforms:windows":["windows"],"//platforms:win64":["win64"],"//conditions:default":["fallback"]})});
+"#,
+    );
+    let out = run(
+        d,
+        &["plan", "--target", "x86_64-pc-windows-gnu", "//..."],
+        true,
+    );
+    let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(value["nodes"]["//:selected"]["srcs"][0], "win64");
+    assert_eq!(value["nodes"]["//platforms:win64"]["matches"], true);
+    write(
+        d,
+        "BUILD.ts",
+        r#"select({"//platforms:internal":1,"//conditions:default":0});"#,
+    );
+    assert!(run(d, &["check"], false).contains("not visible"));
+    write(d, "platforms/BUILD.ts", r#"select({"//:loop":1});"#);
+    let err = run(d, &["check"], false);
+    assert!(err.contains("package cycle"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn native_files_and_aliases_preserve_include_paths_and_link_order() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "lib/src/a.cpp",
+        "#include \"a.h\"\nint value() {return 42;}",
+    );
+    write(d, "lib/include/a.h", "int value();");
+    write(
+        d,
+        "lib/BUILD.ts",
+        r#"
+packageDefaults({visibility:["//visibility:private"]});
+const sources=fileGroup({name:"sources",srcs:glob(["src/*.cpp"])});
+const headers=fileGroup({name:"headers",srcs:glob(["include/*.h"])});
+const impl=ccLibrary({name:"impl",srcs:[sources],hdrs:[headers],publicIncludes:["include"]});
+alias({name:"api",actual:impl,visibility:["//visibility:public"]});
+"#,
+    );
+    write(
+        d,
+        "src/main.cpp",
+        "#include <a.h>\nint main() {return value() == 42 ? 0 : 1;}",
+    );
+    write(
+        d,
+        "src/BUILD.ts",
+        r#"fileGroup({name:"main",srcs:["main.cpp"]});"#,
+    );
+    write(
+        d,
+        "BUILD.ts",
+        r#"
+const lib=alias({name:"library",actual:"//lib:api"});
+const bin=ccBinary({name:"app",srcs:["//src:main"],deps:[lib]});
+alias({name:"run",actual:bin});
+"#,
+    );
+    run(d, &["run", "--no-daemon", ":run"], true);
+    run(d, &["compdb", ":run"], true);
+    let db = fs::read_to_string(d.join("compile_commands.json")).unwrap();
+    assert!(
+        db.contains("src/main.cpp") && db.contains("src/a.cpp") && db.contains("lib/include"),
+        "{db}"
+    );
+    let json = run(d, &["query", "--kind", "run", "--json", ":run"], true);
+    assert!(
+        json.contains("\"kind\":\"alias\"") && json.contains("//:run"),
+        "{json}"
+    );
+}
+
+#[test]
+fn camel_case_sdk_and_named_imports_share_types_and_rule_kinds() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "BUILD.ts",
+        r#"
+import { binary, library, test } from "anvix/cc";
+import { workspace as cargo } from "anvix/cargo";
+import { wheel } from "anvix/uv";
+import * as go from "anvix/go";
+import * as zig from "anvix/zig";
+import * as java from "anvix/java";
+import * as dart from "anvix/dart";
+import * as dotnet from "anvix/dotnet";
+import { descriptor } from "anvix/proto";
+if (cargo !== cargoWorkspace || wheel !== uvWheel || go.binary !== goBinary ||
+    zig.binary !== zigBinary || java.binary !== javaBinary || dart.test !== dartTest ||
+    dotnet.test !== dotnetTest || descriptor !== protoDescriptor) throw Error("rule mismatch");
+const lib = library({ name: "lib", srcs: ["lib.cpp"] });
+binary({ name: "app", srcs: ["app.cpp"], deps: [lib] });
+ccBinary({ name: "other", srcs: ["other.cpp"] });
+test({ name: "unit", srcs: ["test.cpp"], deps: [lib] });
+"#,
+    );
+    assert_eq!(
+        run(d, &["query", "--kind", "cc_binary"], true),
+        "//:app\n//:other\n"
+    );
+    write(
+        d,
+        "BUILD.ts",
+        r#"import { binary } from "anvix/cc";
+binary({ name: "bad", srcs: [42] });"#,
+    );
+    assert!(run(d, &["check"], false).contains("TS2322"));
+    write(
+        d,
+        "BUILD.ts",
+        r#"cc_binary({ name: "old", srcs: ["a.cpp"] });"#,
+    );
+    let err = run(d, &["check"], false);
+    assert!(err.contains("Cannot find name 'cc_binary'"), "{err}");
+}
+
+#[test]
+fn deep_alias_chain_is_loaded_and_queried_iteratively() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "BUILD.ts",
+        r#"
+let previous = fileGroup({name:"leaf", srcs:[]});
+for (let i = 0; i < 4096; i++) {
+    previous = alias({name:"a" + i, actual:previous});
+}
+"#,
+    );
+    let labels = run(d, &["query", "rdeps(:a4095, :leaf)"], true);
+    assert_eq!(labels.lines().count(), 4097);
+    assert!(labels.starts_with("//:leaf\n//:a0\n"));
+    assert!(labels.ends_with("//:a4095\n"));
+}
+
+#[test]
+fn cycle_diagnostic_is_a_closed_path_without_unrelated_ancestors() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "BUILD.ts",
+        r#"
+fileGroup({name:"root", srcs:[":a", ":leaf"]});
+fileGroup({name:"a", srcs:[":leaf", ":b"]});
+fileGroup({name:"b", srcs:[":a"]});
+fileGroup({name:"leaf", srcs:[]});
+alias({name:"self", actual:":self"});
+"#,
+    );
+    let err = run(d, &["check", ":root"], false);
+    assert!(
+        err.contains("dependency cycle: //:a -> //:b -> //:a")
+            || err.contains("dependency cycle: //:b -> //:a -> //:b"),
+        "{err}"
+    );
+    let err = run(d, &["check", ":self"], false);
+    assert!(
+        err.contains("dependency cycle: //:self -> //:self"),
+        "{err}"
+    );
+    run(d, &["check", ":leaf"], true);
+}

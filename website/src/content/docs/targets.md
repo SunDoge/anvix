@@ -6,6 +6,8 @@ title: 目标、标签与规则
 
 工作区目录默认为当前目录。根目标可写作 `hello`、`:hello` 或 `//:hello`。目录名有歧义时用显式标签。跨包引用写作 `//lib:greeting`。`//pkg:all` 选择包内全部目标，`//...` 递归扫描工作区，跳过隐藏目录、node_modules、target 和有 `.anvixroot` 标记的嵌套工作区。工程目录放在命令后面，程序实参放在 `--` 后面。
 
+`//lib/...` 递归选择 `lib` 及其子目录中有 `BUILD.ts` 的包。可用于 `build`、`test`、`check` 和 [依赖查询](/cli/#查询依赖关系)。扫描不会跟随符号链接。选择范围限定入口目标，构建仍会加载这些目标依赖的其他包。
+
 ## 运行仓库中的示例
 
 在 Anvix 源码仓库根目录执行以下命令。
@@ -13,8 +15,8 @@ title: 目标、标签与规则
 ```sh
 ./anvix check examples/graph
 ./anvix query examples/graph //...
-./anvix build examples/graph :hello :greeting_test
-./anvix run examples/graph hello
+./anvix build examples/graph :hello
+./anvix run examples/graph --debug :demo
 ./anvix test examples/graph //...
 ./anvix watch examples/graph :hello
 ```
@@ -22,7 +24,73 @@ title: 目标、标签与规则
 `run` 应打印 `Hello from Anvix`。在 `watch` 运行时修改 examples/graph/lib/message.txt 可观察生成、编译、归档和重新链接。用 Ctrl-C 退出。
 
 - `check` 默认递归检查工作区。`query` 列出所选目标及传递依赖，`plan` 输出 JSON 图。这三个命令不执行项目构建动作。重复目标、未知引用和依赖环会报错。
-- 用 `cargo_workspace` 导入工作区，或用 `cargo_binary`、`cargo_library`、`cargo_test` 单独声明目标。详见[接入 Cargo 项目](/cargo/)。
-- `genrule` 在包目录运行工具，每个 `args` 元素是独立参数。可使用 `{src:0}`、`{dep:0}`、`{out}`、`{dir}`、`{profile}` 引用输入、依赖产物、输出文件、动作目录及 Cargo 配置名。示例见 [lib/BUILD.ts](https://github.com/SunDoge/anvix/blob/main/examples/graph/lib/BUILD.ts)。
-- `command_test` 支持将产物用作工具或参数，在依赖成功后执行，退出码非零时失败。设置 `manual: true` 后仅在显式选择时执行。
+- 用 `cargoWorkspace` 导入工作区，或用 `cargoBinary`、`cargoLibrary`、`cargoTest` 单独声明目标。详见[接入 Cargo 项目](/cargo/)。
+- `genRule` 在包目录运行工具，每个 `args` 元素是独立参数。可使用 `{src:0}`、`{dep:0}`、`{out}`、`{dir}`、`{profile}` 引用输入、依赖产物、输出文件、动作目录及 Cargo 配置名。示例见 [lib/BUILD.ts](https://github.com/SunDoge/anvix/blob/main/examples/graph/lib/BUILD.ts)。
+- `commandTest` 支持将产物用作工具或参数，在依赖成功后执行，退出码非零时失败。设置 `manual: true` 后仅在显式选择时执行。
 - 使用 [规则 SDK](https://github.com/SunDoge/anvix/blob/main/sdk/core.ts) 的 `rule<Options, Info>` 定义自定义规则。每次 `ctx.actions.run` 生成一个有独立缓存的目标。默认使用调用方的目标名，中间动作须指定不同名称。返回的 Provider 可以携带类型化元数据和 Artifact，作为其他规则的依赖。跨包仍用标签引用主产物。见 [发行包规则](https://github.com/SunDoge/anvix/blob/main/rules/distribution.ts)。
+
+## 共享源文件与构建入口
+
+下面是 [examples/graph](https://github.com/SunDoge/anvix/blob/main/examples/graph/BUILD.ts) 中的构建入口。运行 `anvix run examples/graph --debug :demo` 会通过别名找到 `hello`，并用 `-Wall` 编译它。
+
+```ts
+const debug = configSetting({ name: "debug", values: { profile: "debug" } });
+const sources = fileGroup({ name: "sources", srcs: ["hello.cpp"] });
+const hello = ccBinary({
+  name: "hello",
+  srcs: [sources],
+  flags: select({ [debug]: ["-Wall"], "//conditions:default": [] }),
+  deps: ["//lib:greeting"],
+});
+alias({ name: "demo", actual: hello });
+```
+
+`fileGroup` 可以混合使用包内路径、`glob()` 结果、生成文件和其他文件组。放进 `srcs` 或 C/C++ 的 `hdrs` 时，Anvix 按声明顺序展开、去重，并保留每个文件所属的目录。跨包时可直接写 `srcs: ["//assets:icons"]`。
+
+在动作的 `args` 中，单独一个 `"{srcs}"` 会为展开后的每个文件传入一个参数，路径里有空格也适用。`{src:0}` 指第一个文件。显式构建文件组或通过 `deps` 引用它会得到 `files.json` 清单。
+
+`alias` 的 `actual` 接受目标对象或标签。查询图会保留别名，构建时复用实际目标的产物。可以显式对别名执行 `build`、`run` 或 `test`，具体取决于实际目标的类型。批量构建和测试会跳过别名。
+
+## 限制跨包访问
+
+在包的 `BUILD.ts` 开头设置默认可见性。它只影响后续声明，每个目标都能单独覆盖。未指定时默认公开，同包的目标始终可以相互引用。
+
+```ts
+packageDefaults({ visibility: ["//visibility:private"] });
+const internal = fileGroup({ name: "internal", srcs: glob(["*.h"]) });
+alias({
+  name: "headers",
+  actual: internal,
+  visibility: ["//:__pkg__", "//apps:__subpackages__"],
+});
+```
+
+根包、`apps` 包及其子包可以引用这个包的 `headers`，但不能直接引用 `internal`。每条直接引用都要通过检查，包括工具和跨包条件。`//visibility:public` 和 `//visibility:private` 必须单独使用。
+
+## 按构建配置选择属性
+
+`configSetting` 的 `values` 至少要有一个条件，所有字段都匹配才生效。
+
+- `os`、`arch` 默认来自宿主机，指定 `--target` 时从目标三元组解析。构建宿主工具时仍使用宿主配置。
+- `target` 匹配显式指定的完整三元组。`cross` 表示是否指定了 `--target`，`zig` 表示是否启用了 Zig。
+- `profile` 默认为 `"release"`，传入 `--debug` 时为 `"debug"`。
+
+同包条件要在 `select` 前声明。也可以在 `platforms/BUILD.ts` 中声明共享条件，然后在其他包使用完整标签。
+
+```ts
+// platforms/BUILD.ts
+configSetting({ name: "linux", values: { os: "linux" } });
+configSetting({ name: "linux_arm", values: { os: "linux", arch: "aarch64" } });
+```
+
+```ts
+// app/BUILD.ts
+const platform = select({
+  "//platforms:linux": "linux.cpp",
+  "//platforms:linux_arm": "linux_arm.cpp",
+  "//conditions:default": "portable.cpp",
+});
+ccBinary({ name: "app", srcs: ["main.cpp", platform] });
+```
+
+在 Linux AArch64 上，两个条件都匹配，包含全部 Linux 条件并额外限定架构的分支优先。同等优先级的匹配若给出不同结果，分析会报错。没有匹配时使用 `//conditions:default`，缺少默认值则报错。所有分支都经过 TypeScript 类型检查，只有选中的值会传给规则。跨包条件不能循环引用，当前最多同时加载八层包。

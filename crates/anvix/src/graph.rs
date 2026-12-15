@@ -1,5 +1,9 @@
 use super::*;
 use allocative::Allocative;
+mod rules;
+mod topology;
+use indexmap::IndexMap;
+use petgraph::graph::{DiGraph, NodeIndex};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Allocative)]
@@ -7,6 +11,8 @@ pub struct Rule {
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub cross: Option<Cross>,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<Vec<String>>,
     #[serde(default)]
     pub srcs: Vec<String>,
     #[serde(default)]
@@ -38,6 +44,12 @@ pub struct Cc {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Allocative)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Kind {
+    Filegroup,
+    Alias,
+    ConfigSetting {
+        values: BTreeMap<String, rules::Setting>,
+        matches: bool,
+    },
     Genrule {
         tool: String,
         args: Vec<String>,
@@ -93,6 +105,9 @@ pub enum Kind {
 impl Kind {
     pub fn tag(&self) -> &'static str {
         match self {
+            Self::Filegroup => "filegroup",
+            Self::Alias => "alias",
+            Self::ConfigSetting { .. } => "config_setting",
             Self::Genrule { .. } => "genrule",
             Self::CommandTest { .. } => "command_test",
             Self::ToolBuild { .. } => "tool_build",
@@ -192,16 +207,24 @@ pub struct Graph {
     #[serde(rename = "uvPackages", skip_serializing_if = "BTreeMap::is_empty")]
     pub uv_packages: BTreeMap<PathBuf, uv::Member>,
     pub roots: Vec<String>,
-    pub nodes: BTreeMap<String, Rule>,
+    // Capture each query operand before merging overlapping root selections.
+    #[serde(skip)]
+    pub query_roots: BTreeMap<String, Vec<String>>,
+    pub nodes: IndexMap<String, Rule>,
+    #[serde(skip)]
+    pub edges: DiGraph<(), ()>,
+    #[serde(skip)]
+    actuals: Vec<NodeIndex>,
 }
 
 struct Loader<'a> {
+    scripts: std::rc::Rc<frontend::Scripts>,
     fetch_sources: bool,
+    release: bool,
     cross: Option<&'a Cross>,
     packages: BTreeSet<String>,
     declarations: BTreeMap<String, Rule>,
     graph: Graph,
-    stack: Vec<String>,
 }
 
 impl Loader<'_> {
@@ -215,7 +238,8 @@ impl Loader<'_> {
         } else if uv::implicit(dir) {
             vec![uv::discover()]
         } else {
-            frontend::load(dir, self.cross, &self.graph.workspace)
+            self.scripts
+                .load(dir, &self.graph.workspace)
                 .with_context(|| format!("loading //{pkg}:BUILD.ts"))?
         };
         let rules = cargo::expand(
@@ -239,9 +263,14 @@ impl Loader<'_> {
                         "bun.project() requires a bun toolchain in WORKSPACE.ts"
                     );
                 } else {
-                    ensure!(pkg.is_empty(), "declare js_workspace in the root BUILD.ts");
+                    ensure!(pkg.is_empty(), "declare jsWorkspace in the root BUILD.ts");
                 }
-                expanded.extend(js::expand(config, pkg)?);
+                for mut task in js::expand(config, pkg)? {
+                    if task.visibility.is_none() {
+                        task.visibility.clone_from(&rule.visibility);
+                    }
+                    expanded.push(task);
+                }
             } else {
                 expanded.push(rule);
             }
@@ -253,23 +282,13 @@ impl Loader<'_> {
             };
             ensure!(rule.name != "all", "target name 'all' is reserved");
             let name = label(pkg, &format!(":{}", rule.name))?;
-            for dep in &mut rule.deps {
-                *dep = label(pkg, dep)?;
-            }
-            for file in &rule.srcs {
-                safe(file)?;
-            }
+            rule.prepare_edges(&name)?;
             if let Some(cc) = rule.kind.cc() {
                 ensure!(
                     rule.srcs.iter().collect::<BTreeSet<_>>().len() == rule.srcs.len(),
                     "duplicate source in {name}"
                 );
-                for file in cc
-                    .hdrs
-                    .iter()
-                    .chain(&cc.includes)
-                    .chain(&cc.public_includes)
-                {
+                for file in cc.includes.iter().chain(&cc.public_includes) {
                     if file != "." {
                         safe(file)?;
                     }
@@ -317,10 +336,25 @@ impl Loader<'_> {
         let key = format!("{label}[host]");
         if !self.graph.nodes.contains_key(&key) {
             let op = if self.fetch_sources { "build" } else { "plan" };
-            let host = Graph::load(&[label.to_owned()], op, None)?;
+            let host = Graph::selected(
+                &[label.to_owned()],
+                op,
+                None,
+                &affected::Scope::default(),
+                self.release,
+            )?;
             for (name, mut rule) in host.nodes {
                 for dep in &mut rule.deps {
                     dep.push_str("[host]");
+                }
+                let headers = rule.kind.cc_mut().into_iter().flat_map(|cc| &mut cc.hdrs);
+                for file in rule
+                    .srcs
+                    .iter_mut()
+                    .chain(headers)
+                    .filter(|p| p.starts_with("//"))
+                {
+                    file.push_str("[host]");
                 }
                 self.graph.nodes.insert(format!("{name}[host]"), rule);
             }
@@ -330,64 +364,63 @@ impl Loader<'_> {
         Ok(key)
     }
 
-    fn visit(&mut self, name: &str) -> Result<()> {
-        if self.graph.nodes.contains_key(name) {
-            return Ok(());
-        }
-        ensure!(
-            !self.stack.iter().any(|n| n == name),
-            "dependency cycle: {} -> {name}",
-            self.stack.join(" -> ")
-        );
-        if !self.declarations.contains_key(name) {
-            self.load(package(name))?;
-        }
-        let mut rule = self
-            .declarations
-            .get(name)
-            .with_context(|| format!("unknown target {name}"))?
-            .clone();
-        if let Some(cross) = self.cross {
-            ensure!(
-                !matches!(rule.kind, Kind::JsTask(_)),
-                "{name}: JS tasks do not support --target"
-            );
-            cross.configure(name, &mut rule)?;
-            if let Kind::Genrule { tool, .. }
-            | Kind::ToolBuild { tool, .. }
-            | Kind::CommandRun { tool, .. }
-            | Kind::CommandTest { tool, .. } = &rule.kind
-                && let Some(i) = engine::tool_index(tool)
-            {
-                let dep = rule.deps.get_mut(i).context("missing tool dependency")?;
-                *dep = self.host_tool(dep)?;
+    fn load_reachable(&mut self) -> Result<()> {
+        let mut pending: Vec<_> = self.graph.roots.iter().rev().cloned().collect();
+        while let Some(label) = pending.pop() {
+            let name = label.as_str();
+            if self.graph.nodes.contains_key(name) {
+                continue;
             }
+            if !self.declarations.contains_key(name) {
+                self.load(package(name))?;
+            }
+            let mut rule = self
+                .declarations
+                .get(name)
+                .with_context(|| format!("unknown target {name}"))?
+                .clone();
+            if let Some(cross) = self.cross {
+                ensure!(
+                    !matches!(rule.kind, Kind::JsTask(_)),
+                    "{name}: JS tasks do not support --target"
+                );
+                cross.configure(name, &mut rule)?;
+                if let Kind::Genrule { tool, .. }
+                | Kind::ToolBuild { tool, .. }
+                | Kind::CommandRun { tool, .. }
+                | Kind::CommandTest { tool, .. } = &rule.kind
+                    && let Some(i) = engine::tool_index(tool)
+                {
+                    let dep = rule.deps.get_mut(i).context("missing tool dependency")?;
+                    *dep = self.host_tool(dep)?;
+                }
+            }
+            pending.extend(rule.deps.iter().rev().cloned());
+            self.graph.nodes.insert(label, rule);
         }
-        self.stack.push(name.into());
-        for dep in &rule.deps {
-            self.visit(dep)?;
-            ensure!(
-                !self.graph.nodes[dep].kind.service(),
-                "persistent task {dep} cannot be a dependency"
-            );
-            ensure!(
-                !matches!(
-                    self.graph.nodes[dep].kind,
-                    Kind::CommandTest { .. }
-                        | Kind::CargoTest(_)
-                        | Kind::UvTest(_)
-                        | Kind::UvRun(_)
-                        | Kind::UvSync(_)
-                        | Kind::CommandRun { .. }
-                        | Kind::ToolBuild { out: None, .. }
-                ),
-                "command {dep} does not produce a dependency artifact"
-            );
-        }
-        self.stack.pop();
-        self.graph.nodes.insert(name.into(), rule);
-        Ok(())
+        self.graph.nodes.sort_keys();
+        self.graph.index_dependencies()
     }
+}
+
+fn traversable(name: &str) -> bool {
+    !name.starts_with('.') && !matches!(name, "node_modules" | "target")
+}
+
+fn subtree(pkg: &str, expanded: &mut Vec<String>) -> Result<()> {
+    label(pkg, ":all")?;
+    let mut dir = PathBuf::from(".");
+    for part in pkg.split('/') {
+        dir.push(part);
+        ensure!(
+            traversable(part)
+                && dir.symlink_metadata().is_ok_and(|m| m.is_dir())
+                && !dir.join(".anvixroot").exists(),
+            "not a workspace directory: {}",
+            dir.display()
+        );
+    }
+    collect_packages(&dir, expanded)
 }
 
 fn collect_packages(dir: &Path, requests: &mut Vec<String>) -> Result<()> {
@@ -405,8 +438,7 @@ fn collect_packages(dir: &Path, requests: &mut Vec<String>) -> Result<()> {
         let name = name.to_string_lossy();
         if entry.file_type()?.is_dir()
             && !entry.path().join(".anvixroot").exists()
-            && !name.starts_with('.')
-            && !matches!(name.as_ref(), "node_modules" | "target")
+            && traversable(&name)
         {
             collect_packages(&entry.path(), requests)?;
         }
@@ -420,7 +452,8 @@ impl Graph {
             self.roots.len() == 1,
             "--cargo-native requires one Cargo target"
         );
-        let root = self.nodes.get_mut(&self.roots[0]).unwrap();
+        let name = self.actual(&self.roots[0]).to_owned();
+        let root = self.nodes.get_mut(&name).unwrap();
         match &mut root.kind {
             Kind::CargoBinary(opts) | Kind::CargoLibrary(opts) => opts.direct = true,
             _ => bail!("--cargo-native requires a Cargo binary or library"),
@@ -428,15 +461,12 @@ impl Graph {
         Ok(())
     }
 
-    pub fn load(requests: &[String], op: &str, cross: Option<&Cross>) -> Result<Self> {
-        Self::selected(requests, op, cross, &affected::Scope::default())
-    }
-
     pub fn selected(
         requests: &[String],
         op: &str,
         cross: Option<&Cross>,
         scope: &affected::Scope,
+        release: bool,
     ) -> Result<Self> {
         if let Some(c) = cross {
             c.validate(op)?;
@@ -444,16 +474,18 @@ impl Graph {
         }
         let _analysis = trace::span("phase", "graph analysis");
         let tests = op == "test";
+        let workspace = workspace::load()?;
         let mut loader = Loader {
+            scripts: frontend::Scripts::new(cross, release, &workspace),
+            release,
             fetch_sources: !matches!(op, "check" | "plan" | "query" | "affected"),
             cross,
             packages: Default::default(),
             declarations: Default::default(),
             graph: Self {
-                workspace: workspace::load()?,
+                workspace,
                 ..Self::default()
             },
-            stack: vec![],
         };
         let defaults = requests.is_empty() && matches!(op, "run" | "build" | "watch" | "test");
         let mut expanded = vec![];
@@ -477,7 +509,9 @@ impl Graph {
                 );
             }
         }
+        let mut operands = vec![];
         for request in requests {
+            let start = expanded.len();
             if request == "//..." {
                 if implicit() {
                     expanded.push("//:all".into());
@@ -491,10 +525,19 @@ impl Graph {
                     );
                 } else {
                     collect_packages(Path::new("."), &mut expanded)?;
-                    expanded.sort();
                 }
+            } else if let Some(pkg) = request
+                .strip_prefix("//")
+                .and_then(|s| s.strip_suffix("/..."))
+            {
+                ensure!(!pkg.is_empty(), "invalid recursive pattern {request}");
+                subtree(pkg, &mut expanded)?;
             } else {
                 expanded.push(request.clone());
+            }
+            expanded[start..].sort();
+            if op == "query" {
+                operands.resize(expanded.len(), request.as_str());
             }
         }
         if files::has_graph(Path::new("."))
@@ -507,7 +550,8 @@ impl Graph {
         {
             loader.load("")?;
         }
-        for request in &expanded {
+        for (i, request) in expanded.iter().enumerate() {
+            let start = loader.graph.roots.len();
             if let Some(pkg) = request.strip_suffix(":all") {
                 let pkg = pkg
                     .strip_prefix("//")
@@ -572,7 +616,9 @@ impl Graph {
                         }
                         "build" | "watch" | "compdb" => !matches!(
                             rule.kind,
-                            Kind::CommandTest { .. }
+                            Kind::Alias
+                                | Kind::ConfigSetting { .. }
+                                | Kind::CommandTest { .. }
                                 | Kind::CargoTest(_)
                                 | Kind::UvTest(_)
                                 | Kind::UvRun(_)
@@ -600,28 +646,37 @@ impl Graph {
                     loader.graph.roots.extend(group);
                 }
             }
+            if let Some(operand) = operands.get(i) {
+                loader
+                    .graph
+                    .query_roots
+                    .entry((*operand).to_owned())
+                    .or_default()
+                    .extend_from_slice(&loader.graph.roots[start..]);
+            }
         }
         let mut seen = BTreeSet::new();
         loader.graph.roots.retain(|name| seen.insert(name.clone()));
         ensure!(!loader.graph.roots.is_empty(), "no matching targets");
         scope.filter(&mut loader.graph.roots, &loader.declarations)?;
-        for name in loader.graph.roots.clone() {
-            loader.visit(&name)?;
+        loader.load_reachable()?;
+        for name in &loader.graph.roots {
+            let target = &loader.graph.nodes[loader.graph.actual(name)];
+            if loader.fetch_sources {
+                ensure!(
+                    !matches!(target.kind, Kind::ConfigSetting { .. }),
+                    "{name} is a configuration condition, not a build target"
+                );
+            }
             if matches!(op, "build" | "watch") {
+                ensure!(!target.kind.service(), "use run for {name}");
                 ensure!(
-                    !loader.graph.nodes[&name].kind.service(),
+                    !matches!(target.kind, Kind::UvRun(_) | Kind::CommandRun { .. }),
                     "use run for {name}"
                 );
                 ensure!(
                     !matches!(
-                        loader.graph.nodes[&name].kind,
-                        Kind::UvRun(_) | Kind::CommandRun { .. }
-                    ),
-                    "use run for {name}"
-                );
-                ensure!(
-                    !matches!(
-                        loader.graph.nodes[&name].kind,
+                        target.kind,
                         Kind::CommandTest { .. } | Kind::CargoTest(_) | Kind::UvTest(_)
                     ),
                     "use test for {name}"
@@ -629,8 +684,8 @@ impl Graph {
             }
             ensure!(
                 !tests
-                    || loader.graph.nodes[&name].kind.is_test()
-                    || matches!(&loader.graph.nodes[&name].kind,Kind::JsTask(s) if !s.task.persistent),
+                    || target.kind.is_test()
+                    || matches!(&target.kind,Kind::JsTask(s) if !s.task.persistent),
                 "{name} is not a test"
             );
         }
@@ -638,6 +693,7 @@ impl Graph {
             affected::select(base, &mut loader.graph, &loader.declarations)?;
         }
         let _ = cli::index(
+            &loader.graph,
             &loader.declarations,
             &loader.packages,
             requests.iter().any(|r| r == "//..."),
@@ -646,6 +702,16 @@ impl Graph {
             .graph
             .workspace
             .resolve_sources(&mut loader.graph.nodes, loader.fetch_sources)?;
+        if matches!(op, "run" | "test") {
+            let mut seen = BTreeSet::new();
+            loader.graph.roots = loader
+                .graph
+                .roots
+                .iter()
+                .map(|name| loader.graph.actual(name).to_owned())
+                .filter(|name| seen.insert(name.clone()))
+                .collect();
+        }
         trace::roots(&loader.graph.roots);
         Ok(loader.graph)
     }

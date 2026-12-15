@@ -9,14 +9,14 @@ if (__host.os === "linux" && __target?.endsWith("-apple-darwin")) {
   cliEnv[`CARGO_TARGET_${triple}_RUSTFLAGS`] = "-Lframework=crates/anvix-platform/darwin";
 }
 const cli = rust.binary({ name: "anvix", package: "anvix", locked: true, env: cliEnv });
-command_test({
+commandTest({
   name: "tests",
   deps: [cli],
   tool: "cargo",
   args: ["test", "--workspace", "--locked", "--profile", "{profile}"],
 });
 
-command_test({
+commandTest({
   name: "graph_example",
   tool: cli,
   args: ["test", "examples/graph", "//..."],
@@ -25,7 +25,7 @@ command_test({
 // The bundler runs on the host, even when the artifact targets another OS.
 const dist = distribution({ name: "dist", cli });
 if (__target === undefined) {
-  command_test({
+  commandTest({
     name: "dist_check",
     tool: "env",
     args: ["-i", "PATH=/missing", dist.executable, "check", "examples/graph"],
@@ -33,18 +33,18 @@ if (__target === undefined) {
 }
 
 // Run the produced executable on this workspace. Never recurse into test.
-command_test({ name: "selfhost", tool: cli, args: ["build", ":anvix"] });
+commandTest({ name: "selfhost", tool: cli, args: ["build", ":anvix"] });
 
 // Optional checks have extra host dependencies. Request them by label.
-command_test({ name: "fmt", manual: true, tool: "cargo", args: ["fmt", "--all", "--check"] });
-command_test({
+commandTest({ name: "fmt", manual: true, tool: "cargo", args: ["fmt", "--all", "--check"] });
+commandTest({
   name: "lint",
   manual: true,
   tool: "cargo",
   args: ["clippy", "--workspace", "--locked", "--all-targets", "--", "-D", "warnings"],
 });
 for (const full of [false, true]) {
-  command_test({
+  commandTest({
     name: full ? "smoke_full" : "smoke",
     manual: true,
     tool: "python3",
@@ -53,7 +53,7 @@ for (const full of [false, true]) {
   });
 }
 
-command_test({
+commandTest({
   name: "toolchains",
   manual: true,
   deps: [cli],
@@ -61,7 +61,7 @@ command_test({
   args: ["test", "--locked", "--profile", "{profile}", "--test", "toolchains", "--", "--ignored"],
 });
 
-command_test({
+commandTest({
   name: "cross",
   manual: true,
   deps: [cli],

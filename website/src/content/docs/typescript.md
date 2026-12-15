@@ -2,6 +2,32 @@
 title: TypeScript 类型检查
 ---
 
+## 规则命名与导入
+
+构建脚本中的函数和属性使用 camelCase。可以直接调用全局函数，也可以从语言模块导入简短的名字。两种写法引用同一个函数，参数和返回类型一致。
+
+```ts
+import { binary, library } from "anvix/cc";
+import { binary as rustBinary } from "anvix/cargo";
+
+const math = library({ name: "math", srcs: ["math.cpp"] });
+binary({ name: "demo", srcs: ["main.cpp"], deps: [math] });
+rustBinary({ name: "cli", package: "cli" });
+```
+
+| 模块                                                  | 导出的规则                                  |
+| ----------------------------------------------------- | ------------------------------------------- |
+| `anvix/cc`                                            | `binary`、`library`、`shared`、`test`       |
+| `anvix/cargo`                                         | `workspace`、`binary`、`library`、`test`    |
+| `anvix/uv`                                            | `workspace`、`sync`、`wheel`、`run`、`test` |
+| `anvix/go`、`anvix/zig`、`anvix/dart`、`anvix/dotnet` | `binary`、`test`                            |
+| `anvix/java`                                          | `binary`                                    |
+| `anvix/proto`                                         | `descriptor`                                |
+
+升级时将 `cc_binary` 改为 `ccBinary`，`config_setting` 改为 `configSetting`，`filegroup` 改为 `fileGroup`，`genrule` 改为 `genRule`。旧函数名已移除。目标标签、查询中的规则类型和 JSON 字段保持原样。例如，查找 `ccBinary` 声明的目标仍用 `anvix query --kind cc_binary`。更新 CLI 后运行 `anvix tsconfig` 刷新编辑器配置。
+
+## 检查范围与执行环境
+
 每个包的入口和 `rules/` 下全部 `.ts` 文件一起交给 tsrs，包括未导入的模块和声明文件。共享函数放在包内 `rules/` 下，用相对路径导入，例如 `import { filters } from "./rules/video.ts"`。规则目录只接受 TypeScript。不要在构建声明中使用 `@ts-nocheck`、`@ts-ignore` 或 `@ts-expect-error`。
 
 两套入口使用内置 [编译选项](https://github.com/SunDoge/anvix/blob/main/template.json) 和对应的 [规则 SDK](https://github.com/SunDoge/anvix/blob/main/sdk/core.ts) 或 [Cargo 声明](https://github.com/SunDoge/anvix/blob/main/sdk.d.ts)。项目 tsconfig 和同名声明文件不会覆盖检查策略。开启 strict、索引访问检查、精确可选属性和声明文件检查。显式 any 和类型断言仍遵循 TypeScript 语义。QuickJS 只能导入本次编译产生的模块。所有选中包及其依赖都通过分析后才调度动作。Anvix 在进程内调用 tsrs，虚拟文件系统只包含本包构建脚本、内置配置、SDK 和标准库。编译器直接把 ESM 交给 QuickJS，并按输入、编译选项、SDK 和 CLI 指纹将模块集合持久化到本地缓存。QuickJS 在每次分析时执行 ESM。
@@ -22,7 +48,7 @@ daemon、watch 和独立 CLI 进程共享工作区缓存。类型错误不会覆
 
 ```ts title="rules/native.ts"
 export function nativeApp(name: string, srcs: readonly string[]) {
-  return cc_binary({ name, srcs, flags: ["-Wall"] });
+  return ccBinary({ name, srcs, flags: ["-Wall"] });
 }
 ```
 

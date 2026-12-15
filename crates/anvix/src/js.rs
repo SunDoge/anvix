@@ -21,6 +21,8 @@ pub struct Workspace {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Allocative)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Task {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    visibility: Option<Vec<String>>,
     depends_on: Vec<String>,
     inputs: Vec<String>,
     outputs: Vec<String>,
@@ -349,6 +351,7 @@ pub fn expand(config: Workspace, pkg: &str) -> Result<Vec<Rule>> {
             };
             result.push(Rule {
                 cross: None,
+                visibility: task.visibility.clone(),
                 name: name.clone(),
                 srcs,
                 deps: deps.into_iter().collect(),
@@ -358,7 +361,7 @@ pub fn expand(config: Workspace, pkg: &str) -> Result<Vec<Rule>> {
     }
     ensure!(
         !result.is_empty(),
-        "no package scripts match js_workspace tasks"
+        "no package scripts match jsWorkspace tasks"
     );
     Ok(result)
 }

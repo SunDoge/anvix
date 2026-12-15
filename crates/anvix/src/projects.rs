@@ -97,12 +97,12 @@ fn go(dir: &Path, cross: Option<&Cross>, config: &workspace::Config) -> Result<S
         } else {
             (rel.replace('/', "."), format!("./{rel}"))
         };
-        writeln!(s, "go_binary({});", json!({"name":name,"pkg":pkg}))?;
+        writeln!(s, "goBinary({});", json!({"name":name,"pkg":pkg}))?;
     }
     if s.is_empty() {
-        s.push_str("tool_build({name:'build', tool:'go', args:['build','./...']});\n");
+        s.push_str("toolBuild({name:'build', tool:'go', args:['build','./...']});\n");
     }
-    s.push_str("go_test({name:'test'});\n");
+    s.push_str("goTest({name:'test'});\n");
     Ok(s)
 }
 
@@ -131,7 +131,7 @@ fn javascript(dir: &Path) -> Result<String> {
         if !tasks[script].is_null() {
             writeln!(
                 s,
-                "package_script({});",
+                "packageScript({});",
                 json!({"name":script,"mode":mode,"manager":manager,"script":script})
             )?;
         }
@@ -148,12 +148,12 @@ fn javascript(dir: &Path) -> Result<String> {
         };
         writeln!(
             s,
-            "script_run({});",
+            "scriptRun({});",
             json!({"name":"app","runtime":runtime,"entry":entry})
         )?;
     }
     if deno && tasks["test"].is_null() {
-        s.push_str("command_test({name:'test',tool:'deno',args:['test']});\n");
+        s.push_str("commandTest({name:'test',tool:'deno',args:['test']});\n");
     }
     ensure!(
         !s.is_empty(),
@@ -169,7 +169,7 @@ pub fn script(dir: &Path, cross: Option<&Cross>, config: &workspace::Config) -> 
         return go(dir, cross, config);
     }
     if has("build.zig") {
-        return Ok("tool_build({name:'build',tool:'zig',args:['build']});\ncommand_run({name:'app',tool:'zig',args:['build','run','--']});\ncommand_test({name:'test',tool:'zig',args:['build','test']});\n".into());
+        return Ok("toolBuild({name:'build',tool:'zig',args:['build']});\ncommandRun({name:'app',tool:'zig',args:['build','run','--']});\ncommandTest({name:'test',tool:'zig',args:['build','test']});\n".into());
     }
     if has("main.zig") || has("src/main.zig") {
         let entry = if has("main.zig") {
@@ -178,18 +178,18 @@ pub fn script(dir: &Path, cross: Option<&Cross>, config: &workspace::Config) -> 
             "src/main.zig"
         };
         return Ok(format!(
-            "zig_binary({{name:'app',entry:'{entry}'}});\nzig_test({{name:'test',entry:'{entry}'}});\n"
+            "zigBinary({{name:'app',entry:'{entry}'}});\nzigTest({{name:'test',entry:'{entry}'}});\n"
         ));
     }
     if has("pubspec.yaml") || has("main.dart") {
         let mut s = String::from(
-            "for (const entry of glob(['bin/*.dart','main.dart'])) {\n  dart_binary({name:entry.replace(/^bin\\//,'').replace(/\\.dart$/,''),entry});\n}\n",
+            "for (const entry of glob(['bin/*.dart','main.dart'])) {\n  dartBinary({name:entry.replace(/^bin\\//,'').replace(/\\.dart$/,''),entry});\n}\n",
         );
         if dir.join("test").is_dir() {
-            s.push_str("dart_test({name:'dart.test'});\n");
+            s.push_str("dartTest({name:'dart.test'});\n");
         }
         if !has("main.dart") && !dir.join("bin").is_dir() {
-            s.push_str("tool_build({name:'analyze',tool:'dart',args:['analyze']});\n");
+            s.push_str("toolBuild({name:'analyze',tool:'dart',args:['analyze']});\n");
         }
         return Ok(s);
     }
@@ -200,30 +200,30 @@ pub fn script(dir: &Path, cross: Option<&Cross>, config: &workspace::Config) -> 
             let name = project.rsplit_once('.').unwrap().0;
             writeln!(
                 s,
-                "tool_build({});",
+                "toolBuild({});",
                 json!({"name":format!("{name}.build"),"tool":"dotnet","args":["build",project,"-c","{configuration}"]})
             )?;
             writeln!(
                 s,
-                "command_run({});",
+                "commandRun({});",
                 json!({"name":name,"tool":"dotnet","args":["run","--project",project,"-c","{configuration}","--"]})
             )?;
             writeln!(
                 s,
-                "dotnet_test({});",
+                "dotnetTest({});",
                 json!({"name":format!("{name}.test"),"project":project})
             )?;
         }
         return Ok(s);
     }
     if has("Main.java") || has("src/Main.java") {
-        return Ok("java_binary({name:'app',mainClass:'Main',srcs:glob(['**/*.java'])});\n".into());
+        return Ok("javaBinary({name:'app',mainClass:'Main',srcs:glob(['**/*.java'])});\n".into());
     }
     if has("deno.json") || has("package.json") {
         return javascript(dir);
     }
     if has("buf.yaml") {
-        return Ok("tool_build({name:'proto',tool:'buf',args:['build','-o','{out}'],out:'image.bin'});\ncommand_test({name:'lint',tool:'buf',args:['lint']});\n".into());
+        return Ok("toolBuild({name:'proto',tool:'buf',args:['build','-o','{out}'],out:'image.bin'});\ncommandTest({name:'lint',tool:'buf',args:['lint']});\n".into());
     }
     for (entry, runtime) in [
         ("main.ts", "node"),
@@ -234,7 +234,7 @@ pub fn script(dir: &Path, cross: Option<&Cross>, config: &workspace::Config) -> 
     ] {
         if has(entry) {
             return Ok(format!(
-                "script_run({});\n",
+                "scriptRun({});\n",
                 json!({"name":"app","entry":entry,"runtime":runtime})
             ));
         }

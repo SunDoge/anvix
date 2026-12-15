@@ -51,7 +51,7 @@ pub enum Commands {
     Plan(Analysis),
     /// List targets affected by Git changes, including dependents
     Affected(Analysis),
-    /// List available target labels
+    /// List labels or evaluate a quoted deps, rdeps, somepath or allpaths expression
     Query {
         #[usage(flatten)]
         analysis: Analysis,
@@ -59,8 +59,11 @@ pub enum Commands {
         #[usage(long)]
         kind: Option<String>,
         /// Print target metadata as a JSON array
-        #[usage(long)]
+        #[usage(long, conflicts = "--output")]
         json: bool,
+        /// Output format (label, json, graph). Graph emits Graphviz DOT.
+        #[usage(long, conflicts = "--json")]
+        output: Option<String>,
     },
     /// Explain the latest recorded cache decision for one target
     Explain {
@@ -278,6 +281,7 @@ fn labels(dir: &Path) -> Index {
 }
 
 pub fn index(
+    graph: &crate::graph::Graph,
     rules: &BTreeMap<String, crate::graph::Rule>,
     packages: &BTreeSet<String>,
     full: bool,
@@ -292,7 +296,11 @@ pub fn index(
         }
     }
     for (label, rule) in rules {
-        names.insert(label.clone(), actions(rule));
+        if matches!(rule.kind, crate::graph::Kind::Alias) && graph.nodes.contains_key(label) {
+            names.insert(label.clone(), actions(&graph.nodes[graph.actual(label)]));
+        } else {
+            names.insert(label.clone(), actions(rule));
+        }
     }
     if names == old {
         return Ok(());
@@ -313,7 +321,14 @@ fn targets<T>(_: &T, ctx: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {
             Some(s)
                 if matches!(
                     s.as_str(),
-                    "--target" | "--color" | "--kind" | "--filter" | "--since" | "--jobs" | "-j"
+                    "--target"
+                        | "--color"
+                        | "--output"
+                        | "--kind"
+                        | "--filter"
+                        | "--since"
+                        | "--jobs"
+                        | "-j"
                 ) =>
             {
                 words.next();
@@ -354,7 +369,14 @@ fn targets<T>(_: &T, ctx: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {
                 local.to_owned()
             });
         } else if op != "run" {
-            names.insert(format!("//{}:all", crate::graph::package(&label)));
+            let pkg = crate::graph::package(&label);
+            names.insert(format!("//{pkg}:all"));
+            for dir in Path::new(pkg)
+                .ancestors()
+                .filter(|p| !p.as_os_str().is_empty())
+            {
+                names.insert(format!("//{}/...", dir.display()));
+            }
         }
         names.insert(label);
     }
@@ -383,21 +405,42 @@ fn actions(rule: &crate::graph::Rule) -> Actions {
     Actions {
         build: !kind.service()
             && !test
-            && !matches!(kind, Kind::CommandRun { .. } | Kind::UvRun(_)),
+            && !matches!(
+                kind,
+                Kind::CommandRun { .. } | Kind::UvRun(_) | Kind::ConfigSetting { .. }
+            ),
         run: kind.runnable(),
         test,
         cc: kind.cc().is_some(),
     }
 }
 
-pub fn query(graph: &crate::graph::Graph, filter: Option<&str>, json: bool) -> anyhow::Result<()> {
+#[derive(Default)]
+pub struct QueryOptions {
+    pub filter: Option<String>,
+    pub dot: bool,
+}
+
+pub fn query(
+    graph: &crate::graph::Graph,
+    expression: Option<&crate::query::Expr>,
+    options: QueryOptions,
+    json: bool,
+) -> anyhow::Result<()> {
+    let filter = options.filter.as_deref();
     let mut rows = Vec::new();
-    for (label, rule) in &graph.nodes {
-        if filter.is_none() && !json {
+    let mut selected = BTreeSet::new();
+    let labels = match expression {
+        Some(expr) => expr.evaluate(graph),
+        None => graph.nodes.keys().map(String::as_str).collect(),
+    };
+    for label in labels {
+        let rule = &graph.nodes[label];
+        if filter.is_none() && !json && !options.dot {
             println!("{label}");
             continue;
         }
-        let actions = actions(rule);
+        let actions = actions(&graph.nodes[graph.actual(label)]);
         let kind = rule.kind.tag();
         let matches = match filter {
             None => true,
@@ -409,7 +452,9 @@ pub fn query(graph: &crate::graph::Graph, filter: Option<&str>, json: bool) -> a
         if !matches {
             continue;
         }
-        if json {
+        if options.dot {
+            selected.insert(label);
+        } else if json {
             rows.push(
                 serde_json::json!({"label":label,"kind":kind,"actions":actions,"deps":rule.deps}),
             );
@@ -417,7 +462,18 @@ pub fn query(graph: &crate::graph::Graph, filter: Option<&str>, json: bool) -> a
             println!("{label}");
         }
     }
-    if json {
+    if options.dot {
+        println!("digraph dependencies {{");
+        for label in &selected {
+            println!("  {label:?};");
+            for dep in &graph.nodes[*label].deps {
+                if selected.contains(dep.as_str()) {
+                    println!("  {label:?} -> {dep:?};");
+                }
+            }
+        }
+        println!("}}");
+    } else if json {
         println!("{}", serde_json::to_string(&rows)?);
     }
     Ok(())

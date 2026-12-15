@@ -42,6 +42,7 @@ pub fn discover() -> Rule {
 fn rule(name: String, kind: Kind) -> Rule {
     Rule {
         cross: None,
+        visibility: None,
         name,
         kind,
         srcs: vec![],
@@ -253,6 +254,7 @@ pub fn expand(
         }
         let paths = &roots[&root];
         if workspace {
+            let start = out.len();
             for path in paths {
                 let m = &info[path];
                 let mut base = opts.clone();
@@ -292,6 +294,9 @@ pub fn expand(
                     out.push(rule(format!("{}.run", m.name), Kind::UvRun(base)));
                 }
             }
+            for target in &mut out[start..] {
+                target.visibility.clone_from(&r.visibility);
+            }
         } else {
             let m = paths
                 .iter()
@@ -310,11 +315,7 @@ pub fn expand(
             if test {
                 opts.test_defaults(m);
             }
-            ensure!(
-                !run || !opts.args.is_empty(),
-                "{} needs uv_run args",
-                r.name
-            );
+            ensure!(!run || !opts.args.is_empty(), "{} needs uvRun args", r.name);
             out.push(r);
         }
     }

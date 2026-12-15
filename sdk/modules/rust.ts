@@ -12,8 +12,8 @@ export const rust = {
     const release = version ?? (date ? `${channel}-${date}` : channel);
     __emit({ kind: "toolchain", name: "rust", version: release, provider });
   },
-  binary: cargo_binary,
-  library: cargo_library,
-  test: cargo_test,
-  workspace: cargo_workspace,
+  binary: cargoBinary,
+  library: cargoLibrary,
+  test: cargoTest,
+  workspace: cargoWorkspace,
 };

@@ -37,12 +37,12 @@ daemon 复用工作区元数据。对于本机构建，工作区未发生写入�
 
 分析阶段调用 `cargo metadata --format-version 1 --no-deps`。plan 的 `cargoPackages` 按 Cargo package ID 索引，包含 manifest、targets、features 和成员间声明的路径依赖 localDependencies，保留依赖别名、用途、可选标记和平台条件。它不含完整的第三方解析图。check 校验构建声明和元数据，检查 Rust 源码仍用 `cargo check`。Cargo 负责解析依赖和增量编译，Anvix 从 Cargo JSON 消息按包和目标提取产物并保存快照。
 
-需要严格类型检查的自定义流程时，工作区可在 BUILD.ts 里写 `cargo_workspace({locked: true});`。也可以只声明所需的目标，例如下面的配置假设 server 包定义了 tls feature 和名为 api 的集成测试。
+需要严格类型检查的自定义流程时，工作区可在 BUILD.ts 里写 `cargoWorkspace({locked: true});`。也可以只声明所需的目标，例如下面的配置假设 server 包定义了 tls feature 和名为 api 的集成测试。
 
 ```ts
-cargo_library({ name: "core", package: "core-utils" });
-cargo_binary({ name: "serve", package: "server", bin: "server", features: ["tls"] });
-cargo_test({ name: "api-test", package: "server", test: "api", locked: true });
+cargoLibrary({ name: "core", package: "core-utils" });
+cargoBinary({ name: "serve", package: "server", bin: "server", features: ["tls"] });
+cargoTest({ name: "api-test", package: "server", test: "api", locked: true });
 ```
 
 这些规则还支持 manifest、profile、target、allFeatures 和 noDefaultFeatures。显式 profile 优先于命令行的 debug/release 选择。Cargo.toml 已声明的 Rust 依赖无需重复写入 deps。Anvix 通过 ANVIX_DEP_0、ANVIX_DEP_1 等环境变量传递额外依赖产物，构建二进制或库时还会将 .a、.so、.o 作为链接参数传给 cargo rustc。
@@ -52,7 +52,7 @@ cargo_test({ name: "api-test", package: "server", test: "api", locked: true });
 在 `WORKSPACE.ts` 中用 [Git 或 HTTP 规则](/external/) 声明名为 `airhand` 的源码。在根目录的 `BUILD.ts` 中指定来源。
 
 ```ts
-cargo_workspace({ locked: true, externalSources: ["airhand"] });
+cargoWorkspace({ locked: true, externalSources: ["airhand"] });
 ```
 
 在根目录的 `Cargo.toml` 中使用固定路径。子目录中的清单需要相应调整相对路径。
@@ -62,7 +62,7 @@ cargo_workspace({ locked: true, externalSources: ["airhand"] });
 airhand-link = { path = ".anvix/external/by-name/airhand/crates/airhand-link" }
 ```
 
-`cargo_binary`、`cargo_library` 和 `cargo_test` 也接受 `externalSources`。构建、运行和测试会自动准备选中目标的源码。提交或补丁变化时，Anvix 会用新的副本替换旧目录。构建脚本生成的文件留在副本中，不影响原始快照。请保留源码根目录的 `.anvix-source` 文件供 Anvix 管理，勿直接编辑副本。
+`cargoBinary`、`cargoLibrary` 和 `cargoTest` 也接受 `externalSources`。构建、运行和测试会自动准备选中目标的源码。提交或补丁变化时，Anvix 会用新的副本替换旧目录。构建脚本生成的文件留在副本中，不影响原始快照。请保留源码根目录的 `.anvix-source` 文件供 Anvix 管理，勿直接编辑副本。
 
 使用 rust-analyzer 或直接调用 Cargo 前，可先执行 `anvix fetch airhand`。此命令也会更新固定路径。`anvix clean` 清理副本和快照。Cargo 在分析阶段就必须能读取工作区成员的清单，因此外部依赖应放在工作区成员之外，必要时用 `workspace.exclude` 排除。
 

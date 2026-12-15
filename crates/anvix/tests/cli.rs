@@ -53,8 +53,8 @@ fn completion_uses_the_index_without_running_the_project() {
     fs::write(
         d.join("BUILD.ts"),
         r#"
-       cc_binary({name:"app",srcs:["main.c"]});
-       command_test({name:"unit",tool:"true",args:[]});
+       ccBinary({name:"app",srcs:["main.c"]});
+       commandTest({name:"unit",tool:"true",args:[]});
     "#,
     )
     .unwrap();
@@ -74,7 +74,7 @@ fn forwarded_flags_belong_to_the_program() {
     let d = tmp.path();
     fs::write(
         d.join("BUILD.ts"),
-        r#"command_run({name:"echo",tool:"printf",args:["<%s>\n"]});"#,
+        r#"commandRun({name:"echo",tool:"printf",args:["<%s>\n"]});"#,
     )
     .unwrap();
     let log = invoke(
@@ -108,7 +108,7 @@ fn diagnostics_are_filtered_and_do_not_pollute_stdout_or_require_traces() {
     let dir = tmp.path();
     fs::write(
         dir.join("BUILD.ts"),
-        r#"genrule({name:"hello",tool:"touch",args:["{out}"],out:"hello"});"#,
+        r#"genRule({name:"hello",tool:"touch",args:["{out}"],out:"hello"});"#,
     )
     .unwrap();
     let build = |filter: &str| {
@@ -156,9 +156,9 @@ fn structured_output_and_cache_explanations() {
     let d = tmp.path();
     fs::write(d.join("input"), "one").unwrap();
     fs::write(d.join("BUILD.ts"), r#"
-        genrule({name:"copy",srcs:["input"],tool:"sh",args:["-c","echo tool-output; cp {src:0} {out}"],out:"result"});
-        command_test({name:"check",tool:"true",args:[]});
-        genrule({name:"bad",tool:"sh",args:["-c","echo failed-tool; exit 7"],out:"missing"});
+        genRule({name:"copy",srcs:["input"],tool:"sh",args:["-c","echo tool-output; cp {src:0} {out}"],out:"result"});
+        commandTest({name:"check",tool:"true",args:[]});
+        genRule({name:"bad",tool:"sh",args:["-c","echo failed-tool; exit 7"],out:"missing"});
     "#).unwrap();
     let exec = |args: &[&str], success: bool| {
         let r = Command::new(env!("CARGO_BIN_EXE_anvix"))
@@ -244,4 +244,149 @@ fn structured_output_and_cache_explanations() {
     exec(&["build", "--color", "bad"], false);
     #[cfg(target_os = "linux")]
     exec(&["daemon", "stop"], true);
+}
+
+#[test]
+fn query_expressions_follow_edges_and_respect_the_universe() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::create_dir_all(d.join("lib/shared")).unwrap();
+    fs::write(d.join("BUILD.ts"), r#"
+genRule({name:"app", deps:["//lib:left", "//lib:right",":other"], tool:"touch",args:["ran","{out}"],out:"app"});
+genRule({name:"other", tool:"touch",args:["ran","{out}"],out:"other"});
+commandTest({name:"unit",deps:["//lib:left"],tool:"true",args:[]});
+"#).unwrap();
+    fs::write(
+        d.join("lib/BUILD.ts"),
+        r#"
+for (const name of ["left","right"]) {
+  genRule({name, deps:["//lib/shared:base"],tool:"touch",args:["{out}"],out:name});
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        d.join("lib/shared/BUILD.ts"),
+        r#"
+genRule({name:"base",tool:"touch",args:["{out}"],out:"base"});
+"#,
+    )
+    .unwrap();
+    let query = |expr: &str| invoke(d, &["query", expr], true);
+    assert_eq!(query("deps(:app, 0)"), "//:app\n");
+    assert_eq!(
+        query("deps(//:app, 1)"),
+        "//:app\n//lib:left\n//lib:right\n//:other\n"
+    );
+    assert_eq!(
+        query("rdeps(//lib/..., //lib/shared:base)"),
+        "//lib/shared:base\n//lib:left\n//lib:right\n"
+    );
+    assert_eq!(
+        query("rdeps(//..., //lib/shared:base, 1)"),
+        "//lib/shared:base\n//lib:left\n//lib:right\n"
+    );
+    assert_eq!(query("rdeps(//lib/..., :other)"), "");
+    assert_eq!(
+        query("somepath(:app, //lib/shared:base)"),
+        "//:app\n//lib:left\n//lib/shared:base\n"
+    );
+    assert_eq!(query("somepath(:other, //lib:left)"), "");
+    assert_eq!(query("somepath(:app, :app)"), "//:app\n");
+    assert_eq!(
+        query("allpaths(:app, //lib/shared:base)"),
+        "//lib/shared:base\n//lib:left\n//lib:right\n//:app\n"
+    );
+    assert_eq!(
+        query("(deps(:app) intersect deps(:unit)) except //lib:all"),
+        "//lib/shared:base\n"
+    );
+    assert_eq!(query("deps(:app, 0) union :other"), "//:app\n//:other\n");
+    let json = invoke(
+        d,
+        &[
+            "query",
+            "--json",
+            "--kind",
+            "test",
+            "rdeps(//..., //lib/shared:base)",
+        ],
+        true,
+    );
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["label"], "//:unit");
+    assert_eq!(rows[0]["deps"], serde_json::json!(["//lib:left"]));
+    assert_eq!(
+        invoke(d, &["query", "--json", "somepath(:other, :unit)"], true).trim(),
+        "[]"
+    );
+    for expr in [
+        "deps()",
+        "deps(:app, -1)",
+        "rdeps(:app)",
+        "other(:app)",
+        "deps(:app",
+        "deps(:app) extra",
+        "deps(:missing)",
+    ] {
+        invoke(d, &["query", expr], false);
+    }
+    invoke(d, &["query", "deps(:app)", ":unit"], false);
+    let dot = invoke(d, &["query", "--output", "graph", "deps(:app, 1)"], true);
+    assert!(dot.starts_with("digraph dependencies {"));
+    assert!(dot.contains(r#""//:app" -> "//lib:left";"#));
+    assert!(!dot.contains("shared"));
+    invoke(d, &["query", "--output", "bad"], false);
+    invoke(d, &["query", "--json", "--output", "graph"], false);
+    assert!(!d.join("ran").exists());
+}
+
+#[test]
+fn recursive_selection_skips_siblings_and_nested_workspaces() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    for dir in [
+        "pkg/inner",
+        "pkg/vendor",
+        "pkg/target",
+        "pkg/.hidden",
+        "pkg2",
+    ] {
+        fs::create_dir_all(d.join(dir)).unwrap();
+        fs::write(
+            d.join(dir).join("BUILD.ts"),
+            "throw Error('outside selected tree');",
+        )
+        .unwrap();
+    }
+    fs::write(d.join("pkg/vendor/.anvixroot"), "").unwrap();
+    fs::write(
+        d.join("pkg/inner/BUILD.ts"),
+        r#"
+genRule({name:"ok",tool:"touch",args:["{out}"],out:"ok"});
+commandTest({name:"unit",tool:"true",args:[]});
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        invoke(d, &["query", "//pkg/..."], true),
+        "//pkg/inner:ok\n//pkg/inner:unit\n"
+    );
+    invoke(d, &["check", "//pkg/..."], true);
+    #[cfg(unix)]
+    {
+        invoke(d, &["build", "--no-daemon", "//pkg/..."], true);
+        invoke(d, &["test", "//pkg/..."], true);
+        std::os::unix::fs::symlink(d.join("pkg/inner"), d.join("alias")).unwrap();
+        invoke(d, &["query", "//alias/..."], false);
+    }
+    for pattern in [
+        "//pkg/vendor/...",
+        "//pkg/../pkg/...",
+        "//pkg/target/...",
+        "//missing/...",
+    ] {
+        invoke(d, &["query", pattern], false);
+    }
 }

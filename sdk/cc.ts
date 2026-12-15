@@ -1,7 +1,7 @@
 interface CcTarget extends Target {
   clang?: boolean;
-  srcs: readonly string[];
-  hdrs?: readonly string[];
+  srcs: readonly Source[];
+  hdrs?: readonly Source[];
   includes?: readonly string[];
   publicIncludes?: readonly string[];
   flags?: readonly string[];
@@ -9,15 +9,15 @@ interface CcTarget extends Target {
   standard?: string;
 }
 
-function cc_binary(options: CcTarget) {
+function ccBinary(options: CcTarget) {
   return emitTarget("cc_binary", options);
 }
-function cc_library(options: CcTarget) {
+function ccLibrary(options: CcTarget) {
   return emitTarget("cc_library", options);
 }
-function cc_shared(options: CcTarget) {
+function ccShared(options: CcTarget) {
   return emitTarget("cc_shared", options);
 }
-function cc_test(options: CcTarget) {
+function ccTest(options: CcTarget) {
   return emitTarget("cc_test", options);
 }

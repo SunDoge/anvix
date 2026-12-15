@@ -31,6 +31,47 @@ anvix query --json //...           # 以 JSON 数组列出整个工作区
 
 默认每行一个标签。`--json` 返回每个目标的 `label`、规则类型 `kind`、直接依赖 `deps` 和能力标记 `actions`。一个目标可以同时支持 build 和 run。查询和命令行补全采用相同的能力判断。
 
+## 查询依赖关系
+
+在 Anvix 仓库根目录用 `examples/graph` 试一下。把整个表达式放在引号内，作为一个参数传给 `query`。
+
+```sh
+# hello 直接依赖哪些目标？去掉起点，只保留第一层。
+anvix query examples/graph 'deps(:hello, 1) except :hello'
+
+# 修改生成源码的规则后，哪些测试可能受影响？
+anvix query examples/graph --kind test 'rdeps(//..., //lib:source)'
+
+# 为什么 hello 依赖生成源码的规则？
+anvix query examples/graph 'somepath(:hello, //lib:source)'
+```
+
+最后一条命令按路径顺序输出以下标签。
+
+```text
+//:hello
+//lib:greeting
+//lib:source
+```
+
+表达式支持 [Bazel query](https://bazel.build/query/language) 的一部分语法。查询对象是 Anvix 构建图中的目标，文件和编译动作不会单独列出。
+
+| 表达式                                     | 返回结果                                                    |
+| ------------------------------------------ | ----------------------------------------------------------- |
+| `deps(x, n)`                               | 从 x 出发，最多经过 n 条依赖边可达的目标，包含 x            |
+| `rdeps(u, x, n)`                           | 在 u 及其全部依赖范围内，沿反向边从 x 最多走 n 步可达的目标 |
+| `somepath(x, y)`                           | 从 x 到 y 的一条最短依赖路径，找不到时返回空结果            |
+| `allpaths(x, y)`                           | 从 x 到 y 的所有路径上出现的目标，按目标去重                |
+| `x union y`、`x intersect y`、`x except y` | 并集、交集、差集，也可写作 `+`、`^`、`-`                    |
+
+省略深度 n 时遍历所有层，深度 0 只保留起点。集合运算符两侧用空格分隔，优先级相同，从左到右计算，可用括号改变顺序。表达式中的标签只代表匹配的目标，普通 `query :hello` 仍会列出传递依赖。使用 `--kind` 在计算完成后筛选结果。
+
+`--output label` 是默认格式。`--output json` 等同于 `--json`，保留每个目标原有的直接依赖字段。`--output graph` 输出 Graphviz DOT，只保留结果集内的节点和边。安装 Graphviz 后可以渲染成 SVG。
+
+```sh
+anvix query examples/graph --output graph 'allpaths(:all, //lib:source)' | dot -Tsvg > deps.svg
+```
+
 ## 构建输出
 
 `anvix build` 将产物路径写入标准输出，进度和汇总写入标准错误。交互终端先显示前五次缓存决策，之后每 250 次更新一次进度。重定向标准错误时保留逐条记录。汇总分别统计入口目标和缓存动作，后者还包含构建脚本编译和产物快照。复用率计入本地命中、恢复和远程命中。

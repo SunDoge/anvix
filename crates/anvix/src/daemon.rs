@@ -227,6 +227,7 @@ async fn build(engine: &engine::Engine, resident: &mut Resident, req: Request) -
             if req.run { "run" } else { "build" },
             req.cross.as_ref(),
             &req.scope,
+            req.release,
         )?;
         if req.native {
             next.direct_output()?;

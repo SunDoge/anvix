@@ -16,6 +16,7 @@ mod graph;
 mod js;
 mod progress;
 mod projects;
+mod query;
 use progress::progress;
 mod scheduler;
 use anvix_runtime::{files, files::safe, sdk};
@@ -243,7 +244,7 @@ fn init() -> Result<()> {
         )?);
     }
     if uv::implicit(Path::new(".")) {
-        return init_graph("uv_workspace();\n");
+        return init_graph("uvWorkspace();\n");
     }
     if !Path::new("Cargo.toml").exists() {
         let name = env::current_dir()?
@@ -254,7 +255,7 @@ fn init() -> Result<()> {
             .to_owned();
         let empty = fs::read_dir(".")?.next().is_none();
         let script = format!(
-            r#"cc_binary({{
+            r#"ccBinary({{
   name: "{name}",
   srcs: glob(["**/*.c", "**/*.cc", "**/*.cpp", "**/*.cxx"]),
 }});
@@ -280,7 +281,7 @@ fn init() -> Result<()> {
         || bins.len() != 1
         || packages[0].manifest_path.as_std_path() != Path::new("Cargo.toml").canonicalize()?
     {
-        return init_graph("cargo_workspace();\n");
+        return init_graph("cargoWorkspace();\n");
     }
     let script = format!(
         "build({{\n  bin: {},\n  cpp: [],\n  assets: {{}}\n}});\n",
@@ -310,7 +311,7 @@ fn create_files(files: [(&str, &str); 3]) -> Result<()> {
 fn main() -> Result<()> {
     use cli::Commands::*;
     trace::init();
-    let mut kind = None;
+    let mut query_options = cli::QueryOptions::default();
     let (op, options) = match cli::Anvix::parse().command {
         Completion(c) => {
             return Ok(c.run_split("anvix", &mut std::io::stdout(), &mut std::io::stderr())?);
@@ -371,10 +372,16 @@ fn main() -> Result<()> {
             analysis,
             kind: filter,
             json,
+            output,
         } => {
-            kind = filter;
             let mut options: cli::Build = analysis.into();
-            options.json = json;
+            query_options.filter = filter;
+            match output.as_deref() {
+                None | Some("label") => options.json = json,
+                Some("json") => options.json = true,
+                Some("graph") => query_options.dot = true,
+                Some(_) => bail!("--output expects label, json or graph"),
+            }
             ("query", options)
         }
         Explain { target, json } => return trace::explain(&target, json),
@@ -399,11 +406,11 @@ fn main() -> Result<()> {
                     cross: Default::default(),
                 },
                 args,
-                None,
+                Default::default(),
             );
         }
     };
-    execute(op, options, vec![], kind.as_deref())
+    execute(op, options, vec![], query_options)
 }
 
 fn validate_run(graph: &graph::Graph) -> Result<()> {
@@ -418,10 +425,15 @@ fn validate_run(graph: &graph::Graph) -> Result<()> {
     Ok(())
 }
 
-fn execute(op: &str, options: cli::Build, program: Vec<String>, kind: Option<&str>) -> Result<()> {
+fn execute(
+    op: &str,
+    options: cli::Build,
+    program: Vec<String>,
+    query_options: cli::QueryOptions,
+) -> Result<()> {
     let start = Instant::now();
     progress::configure(&options.local.selection, op == "build" && options.json)?;
-    let result = execute_inner(op, options, program, kind);
+    let result = execute_inner(op, options, program, query_options);
     if op == "build" {
         progress::finish(start, &result);
     }
@@ -432,7 +444,7 @@ fn execute_inner(
     op: &str,
     options: cli::Build,
     program: Vec<String>,
-    kind: Option<&str>,
+    query_options: cli::QueryOptions,
 ) -> Result<()> {
     let cli::Local {
         selection,
@@ -478,12 +490,22 @@ fn execute_inner(
         || projects::implicit(Path::new("."))
         || files::has_graph(Path::new("."))
         || Path::new("WORKSPACE.ts").is_file()
-        || args
-            .peek()
-            .is_some_and(|s| s.starts_with("//") || s.starts_with(':'))
+        || args.peek().is_some_and(|s| {
+            s.starts_with("//") || s.starts_with(':') || (op == "query" && query::is_expression(s))
+        })
     {
         let mut targets = vec![];
+        let mut expression = None;
         for s in args {
+            if op == "query" && query::is_expression(&s) {
+                ensure!(
+                    targets.is_empty() && expression.is_none(),
+                    "pass one quoted query expression"
+                );
+                expression = Some(query::parse(&s, &mut targets)?);
+                continue;
+            }
+            ensure!(expression.is_none(), "pass one quoted query expression");
             match s.as_str() {
                 _ if s.starts_with("//") || s.starts_with(':') => targets.push(s),
                 _ if graph::valid(&s) => targets.push(format!(":{s}")),
@@ -523,7 +545,7 @@ fn execute_inner(
         }
         let session = trace::Session::start(op, &targets, release, native, false);
         let (lock, index) = workspace()?;
-        let mut graph = graph::Graph::selected(&targets, op, cross.as_ref(), &scope)?;
+        let mut graph = graph::Graph::selected(&targets, op, cross.as_ref(), &scope, release)?;
         if native {
             graph.direct_output()?;
         }
@@ -541,7 +563,7 @@ fn execute_inner(
                 return Ok(());
             }
             "query" => {
-                cli::query(&graph, kind, options.json)?;
+                cli::query(&graph, expression.as_ref(), query_options, options.json)?;
                 session.finish();
                 return Ok(());
             }
@@ -704,7 +726,7 @@ async fn watch(
     loop {
         let attempt = async {
             let session = trace::Session::start("watch", targets, release, false, false);
-            let graph = graph::Graph::selected(targets, "watch", cross, scope)?;
+            let graph = graph::Graph::selected(targets, "watch", cross, scope, release)?;
             let paths = engine.build(&graph, release, false).await?;
             for (name, path) in graph.roots.iter().zip(paths) {
                 println!("{name} {}", path.path.display());

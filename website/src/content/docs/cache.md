@@ -25,7 +25,7 @@ ANVIX_CACHE_WRITE=1 anvix build //website:build
 | HTTP 对象存储       | `https://cache.example.org/my-project` | OpenDAL 读取，写入需要服务端支持 PUT |
 | S3 或 Cloudflare R2 | `s3://build-cache/my-project`          | OpenDAL 原生访问，需预先创建存储桶   |
 
-默认只共享启用缓存的 JS 工作区任务。设置 `ANVIX_CACHE_GENRULES=1` 还会共享 genrule 的完整动作目录，包括未通过 `publish` 暴露的副产物。只对输入完整、产物不含敏感数据或工作区绝对路径的可移植规则开启。Cargo 编译、C++ 编译和任意测试进程不会自动上传。不同工程、工具环境和信任范围应使用独立前缀，工具环境变化时更新 `ANVIX_CACHE_SALT`。
+默认只共享启用缓存的 JS 工作区任务。设置 `ANVIX_CACHE_GENRULES=1` 还会共享 genRule 的完整动作目录，包括未通过 `publish` 暴露的副产物。只对输入完整、产物不含敏感数据或工作区绝对路径的可移植规则开启。Cargo 编译、C++ 编译和任意测试进程不会自动上传。不同工程、工具环境和信任范围应使用独立前缀，工具环境变化时更新 `ANVIX_CACHE_SALT`。
 
 在共享目录、HTTP 和 S3 后端，本地未命中时，Anvix 从 `ac/<key>` 读取清单，复用已有 CAS 文件，按需下载 `cas/<blake3>` 或 `cas/zstd/<blake3>`，验证路径、权限和摘要后才使用。下载失败或内容损坏时回退到本地执行。设置 `ANVIX_CACHE_WRITE=1` 后，新执行的动作会先上传文件，再发布清单。上传失败只发出警告。用 `anvix trace` 查看共享命中数量。
 
@@ -92,7 +92,7 @@ anvix build //website:build
 
 ## 为 Cargo 提供原生 SDK
 
-构建规则可以通过 `__host.os` 和 `__host.arch` 选择宿主平台的依赖，例如 Linux x86_64 对应 `linux` 和 `x86_64`。操作系统和架构参与 genrule 缓存键。参数和环境变量未使用 `{profile}` 或 `{configuration}` 时，genrule 在 Debug 和 Release 之间共享结果。
+构建规则可以通过 `__host.os` 和 `__host.arch` 选择宿主平台的依赖，例如 Linux x86_64 对应 `linux` 和 `x86_64`。操作系统和架构参与 genRule 缓存键。参数和环境变量未使用 `{profile}` 或 `{configuration}` 时，genRule 在 Debug 和 Release 之间共享结果。
 
 Cargo 规则和命令规则都支持 env。使用 `{dep:0}` 引用第一个依赖的文件，`{depdir:0}` 引用该文件所在目录。例如，假设 `:sdk` 声明的主产物为 sdk/ready，安装目录中还有 lib/pkgconfig，可以写成以下形式。
 
@@ -103,14 +103,14 @@ const env = {
   LD_LIBRARY_PATH: "{depdir:0}/lib",
   CARGO_TARGET_DIR: ".anvix/cargo",
 };
-cargo_binary({ name: "app", deps, env, locked: true });
-cargo_test({ name: "unit", deps, env, locked: true });
-command_run({ name: "cargo", tool: "cargo", args: [], deps, env });
+cargoBinary({ name: "app", deps, env, locked: true });
+cargoTest({ name: "unit", deps, env, locked: true });
+commandRun({ name: "cargo", tool: "cargo", args: [], deps, env });
 ```
 
-env 只传给相应子进程。若程序离开构建环境后仍需要动态库，应在构建时写入运行时搜索路径，或通过 command_run 指定启动环境。
+env 只传给相应子进程。若程序离开构建环境后仍需要动态库，应在构建时写入运行时搜索路径，或通过 commandRun 指定启动环境。
 
-如果 SDK 脚本会生成日志或临时标记，可以在 genrule 上指定 `publish: ["include", "lib"]`。这些路径相对于主产物所在目录，例如主产物为 `sdk/ready` 时，会发布 `sdk/ready`、`sdk/include` 和 `sdk/lib`。声明的路径必须有文件，记得包含运行或打包所需的许可证等配套文件。未指定 publish 或传入空数组时，保持原有行为。
+如果 SDK 脚本会生成日志或临时标记，可以在 genRule 上指定 `publish: ["include", "lib"]`。这些路径相对于主产物所在目录，例如主产物为 `sdk/ready` 时，会发布 `sdk/ready`、`sdk/include` 和 `sdk/lib`。声明的路径必须有文件，记得包含运行或打包所需的许可证等配套文件。未指定 publish 或传入空数组时，保持原有行为。
 
 Anvix 仍按输入变化重跑脚本。发布目录的路径只取决于标签、主产物路径及对外文件的相对路径、内容和权限。修改未发布的日志不会改变下游的 PKG_CONFIG_PATH，修改已发布的头文件或库会生成新目录。第一次开启 publish 会切换路径，可能触发一次下游重建。
 

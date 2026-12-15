@@ -7,18 +7,20 @@ interface UvEnvironment extends UvProject {
   extras?: readonly string[];
   groups?: readonly string[];
 }
-function uv_workspace(options: Omit<UvEnvironment, "package"> = {}): void {
+function uvWorkspace(
+  options: Omit<UvEnvironment, "package"> & Pick<Target, "visibility"> = {},
+): void {
   emitTarget("uv_workspace", { ...options, name: "__uv" });
 }
-function uv_wheel(options: Target & UvProject) {
+function uvWheel(options: Target & UvProject) {
   return emitTarget("uv_wheel", options);
 }
-function uv_sync(options: Target & UvEnvironment): void {
+function uvSync(options: Target & UvEnvironment): void {
   emitTarget("uv_sync", options);
 }
-function uv_run(options: Target & UvEnvironment & { args: readonly [string, ...string[]] }): void {
+function uvRun(options: Target & UvEnvironment & { args: readonly [string, ...string[]] }): void {
   emitTarget("uv_run", options);
 }
-function uv_test(options: Target & UvEnvironment & { args?: readonly string[] }): void {
+function uvTest(options: Target & UvEnvironment & { args?: readonly string[] }): void {
   emitTarget("uv_test", options);
 }

@@ -82,7 +82,7 @@ fn roundtrip(s3: bool, input: &[u8], level: Option<u8>, compressed: bool, corrup
         fs::create_dir(&root).unwrap();
         fs::write(
             root.join("BUILD.ts"),
-            r#"genrule({name:"copy",tool:"cp",srcs:["in"],args:["{src:0}","{out}"],out:"out"});"#,
+            r#"genRule({name:"copy",tool:"cp",srcs:["in"],args:["{src:0}","{out}"],out:"out"});"#,
         )
         .unwrap();
         fs::write(root.join("in"), input).unwrap();
@@ -205,7 +205,7 @@ fn reapi_bytestream_roundtrip() {
         fs::create_dir(&root).unwrap();
         fs::write(
             root.join("BUILD.ts"),
-            r#"genrule({name:"copy",tool:"cp",srcs:["in"],args:["{src:0}","{out}"],out:"out"});"#,
+            r#"genRule({name:"copy",tool:"cp",srcs:["in"],args:["{src:0}","{out}"],out:"out"});"#,
         )
         .unwrap();
         fs::write(root.join("in"), &data).unwrap();

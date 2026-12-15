@@ -88,9 +88,9 @@ function measure(binary: string, count: number) {
     write(
       "BUILD.ts",
       `
-      const shared = genrule({name:"shared", srcs:["shared"], tool:"cp", args:["{src:0}", "{out}"], out:"data"});
+      const shared = genRule({name:"shared", srcs:["shared"], tool:"cp", args:["{src:0}", "{out}"], out:"data"});
       for (let i = 1; i < ${count}; i++) {
-        genrule({name:"copy" + i, srcs:i === 1 ? ["private"] : [], deps:[shared],
+        genRule({name:"copy" + i, srcs:i === 1 ? ["private"] : [], deps:[shared],
           tool:"cp", args:[i === 1 ? "{src:0}" : "{dep:0}", "{out}"], out:"data"});
       }`,
     );

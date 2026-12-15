@@ -35,7 +35,7 @@ fn strict_workspace_precedes_provider_and_target_execution() {
     let d = tmp.path();
     fs::write(
         d.join("BUILD.ts"),
-        r#"genrule({name:"ok",tool:"touch",args:["ran","{out}"],out:"x"});"#,
+        r#"genRule({name:"ok",tool:"touch",args:["ran","{out}"],out:"x"});"#,
     )
     .unwrap();
     tool(d, "bin/mise", "touch provider; exit 1");
@@ -201,7 +201,7 @@ fn rustup_provisions_the_requested_tools_without_changing_defaults() {
     .unwrap();
     fs::write(
         d.join("BUILD.ts"),
-        "command_run({name:'compiler',tool:'rustc',args:['--version']});",
+        "commandRun({name:'compiler',tool:'rustc',args:['--version']});",
     )
     .unwrap();
     tool(
@@ -229,7 +229,7 @@ fn embedded_modules_enforce_provider_types_and_dates() {
     let d = tmp.path();
     fs::write(
         d.join("BUILD.ts"),
-        "command_run({name:'demo',tool:'echo',args:[]});",
+        "commandRun({name:'demo',tool:'echo',args:[]});",
     )
     .unwrap();
     let imports = r#"
@@ -336,7 +336,7 @@ system().toolchain({{name:"demo",version:"{v}"}});
     };
     fs::write(
         d.join("BUILD.ts"),
-        "command_run({name:'demo',tool:'demo',args:['run']});",
+        "commandRun({name:'demo',tool:'demo',args:['run']});",
     )
     .unwrap();
     let args = ["run", "--no-daemon", ":demo"];
@@ -361,7 +361,7 @@ fn archive_mirrors_checksum_and_offline_recovery() {
     fs::write(d.join("bad"), "bad").unwrap();
     fs::write(
         d.join("BUILD.ts"),
-        "command_run({name:'demo',tool:'demo',args:[]});",
+        "commandRun({name:'demo',tool:'demo',args:[]});",
     )
     .unwrap();
     let declare = |algorithm: &str, digest: &str, exe: &str| {
@@ -406,8 +406,8 @@ yq.toolchain({version:"4.45.2",provider:bazel.yq()});
     fs::write(
         d.join("BUILD.ts"),
         r#"
-command_run({name:"yq",tool:"yq",args:["--version"]});
-command_run({name:"python",tool:"python3",args:["-c","import ssl, sys; print(sys.version)"]});
+commandRun({name:"yq",tool:"yq",args:["--version"]});
+commandRun({name:"python",tool:"python3",args:["-c","import ssl, sys; print(sys.version)"]});
 "#,
     )
     .unwrap();
@@ -448,7 +448,7 @@ rust.toolchain({channel:"nightly",date:"2026-10-15",provider:rustup({
     .unwrap();
     fs::write(
         d.join("BUILD.ts"),
-        "command_run({name:'compiler',tool:'rustc',args:[]});",
+        "commandRun({name:'compiler',tool:'rustc',args:[]});",
     )
     .unwrap();
     tool(
@@ -494,7 +494,7 @@ yq.toolchain({version:"4.45.2"});
 "#).unwrap();
     fs::write(
         d.join("BUILD.ts"),
-        "command_run({name:'demo',tool:'echo',args:[]});",
+        "commandRun({name:'demo',tool:'echo',args:[]});",
     )
     .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_anvix"))
@@ -569,7 +569,7 @@ git.repository({{name:"dep",url:"file://{}",commit:"{commit}",patches:{patches}}
         d.join("pkg/BUILD.ts"),
         r#"
 import {external} from "anvix/external";
-genrule({name:"copy",srcs:[external("dep").path("value")],tool:"cp",args:["{src:0}","{out}"],out:"copy"});
+genRule({name:"copy",srcs:[external("dep").path("value")],tool:"cp",args:["{src:0}","{out}"],out:"copy"});
 "#,
     )
     .unwrap();
@@ -672,7 +672,7 @@ import {external} from "anvix/external";
 const lib = external("lib");
 const files = lib.glob(["**/*.txt"], ["src/skip.txt"]);
 if (files.length !== 1 || files[0] !== lib.path("src/value.txt")) throw Error("bad glob");
-genrule({name:"copy",srcs:files,tool:"cp",args:["{src:0}","{out}"],out:"copy"});
+genRule({name:"copy",srcs:files,tool:"cp",args:["{src:0}","{out}"],out:"copy"});
 "#,
     )
     .unwrap();

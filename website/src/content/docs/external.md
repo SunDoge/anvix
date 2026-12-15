@@ -50,7 +50,7 @@ http.archive({
 import { external } from "anvix/external";
 
 const hello = external("hello");
-genrule({
+genRule({
   name: "readme",
   srcs: [hello.path("README")],
   tool: "cp",
@@ -65,7 +65,7 @@ genrule({
 import { external } from "anvix/external";
 
 const codec = external("codec");
-cc_library({
+ccLibrary({
   name: "codec",
   srcs: codec.glob(["src/**/*.c"], ["src/**/*_test.c"]),
   hdrs: codec.glob(["include/**/*.h"]),

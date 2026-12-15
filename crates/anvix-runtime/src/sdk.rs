@@ -11,6 +11,7 @@ macro_rules! rules {
 
 rules!(
     "core.ts",
+    "config.ts",
     "cc.ts",
     "cargo.ts",
     "uv.ts",
@@ -30,6 +31,14 @@ macro_rules! modules {
     };
 }
 modules!(
+    "cc.ts",
+    "cargo.ts",
+    "uv.ts",
+    "zig.ts",
+    "dart.ts",
+    "dotnet.ts",
+    "java.ts",
+    "proto.ts",
     "rust.ts",
     "go.ts",
     "git.ts",

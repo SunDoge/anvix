@@ -1,4 +1,8 @@
-const generated = genrule({
+import { library } from "anvix/cc";
+
+packageDefaults({ visibility: ["//visibility:private"] });
+
+const generated = genRule({
   name: "source",
   srcs: ["message.txt"],
   tool: "sed",
@@ -6,4 +10,4 @@ const generated = genrule({
   out: "greeting.cpp",
 });
 
-cc_library({ name: "greeting", srcs: [], deps: [generated] });
+library({ name: "greeting", srcs: [generated], visibility: ["//:__pkg__"] });

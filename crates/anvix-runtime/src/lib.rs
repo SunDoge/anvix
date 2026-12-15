@@ -10,13 +10,20 @@ use rquickjs::{Function, Object};
 use std::{cell::RefCell, rc::Rc};
 use std::{collections::BTreeMap, path::Path, time::Instant};
 
+pub struct Configuration<'a> {
+    pub target: Option<&'a str>,
+    pub release: bool,
+    pub zig: bool,
+}
+
 pub fn evaluate(
     modules: &BTreeMap<String, String>,
     entry: &str,
     package: &Path,
     graph: bool,
-    target: Option<&str>,
+    config: Configuration<'_>,
     source_root: impl Fn(&str) -> Result<String> + 'static,
+    read_setting: impl Fn(&str) -> Result<String> + 'static,
 ) -> Result<String> {
     let rt = Runtime::new()?;
     rt.set_memory_limit(64 * 1024 * 1024);
@@ -56,12 +63,29 @@ pub fn evaluate(
             host.set("os", std::env::consts::OS)?;
             host.set("arch", std::env::consts::ARCH)?;
             ctx.globals().set("__host", host)?;
-            if let Some(triple) = target {
+            ctx.globals().set("__release", config.release)?;
+            ctx.globals().set("__zig", config.zig)?;
+            if let Some(triple) = config.target {
                 ctx.globals().set("__target", triple)?;
             } else {
                 ctx.globals().set("__target", rquickjs::Undefined)?;
             }
             ctx.globals().set("__emit", callback)?;
+            ctx.globals().set(
+                "__package",
+                package
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/"),
+            )?;
+            let waiting = io.clone();
+            let condition =
+                Function::new(ctx.clone(), move |ctx: rquickjs::Ctx<'_>, label: String| {
+                    let start = Instant::now();
+                    let result = read_setting(&label);
+                    waiting.set(waiting.get() + start.elapsed());
+                    result.map_err(|e| rquickjs::Exception::throw_message(&ctx, &format!("{e:#}")))
+                })?;
+            ctx.globals().set("__readSetting", condition)?;
             let pkg = package.to_owned();
             let glob = Function::new(
                 ctx.clone(),
@@ -131,7 +155,12 @@ mod tests {
                 entry,
                 Path::new("."),
                 false,
-                None,
+                Configuration {
+                    target: None,
+                    release: true,
+                    zig: false
+                },
+                |_| unreachable!(),
                 |_| unreachable!()
             )
             .is_err()

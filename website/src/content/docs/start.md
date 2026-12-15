@@ -16,7 +16,7 @@ anvix --version
 若使用 `@latest`，mise 的 `minimum_release_age` 设置可能会暂时过滤新版本。项目内固定版本可用 `mise use github:SunDoge/anvix@0.1.0`。手动安装 v0.1.0 时需保留相邻的 `libexec`。当前源码已把 tsrs 和标准库嵌入 `anvix`，只需将可执行文件放入 PATH。构建项目还需安装项目使用的工具链。
 
 :::note[版本说明]
-本站对应主分支源码。要使用 `js_workspace()` 和 `anvix tsconfig` 等新功能，请先[从源码构建](/contributing/)，将 `target/release/anvix` 放入 PATH。
+本站对应主分支源码。要使用 `jsWorkspace()` 和 `anvix tsconfig` 等新功能，请先[从源码构建](/contributing/)，将 `target/release/anvix` 放入 PATH。
 :::
 
 ## 运行第一个程序

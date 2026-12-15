@@ -21,20 +21,20 @@ anvix build --debug --cargo-native --target aarch64-unknown-linux-gnu --zig :app
 | ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Cargo | 给 Cargo 传递 `--target`。已有规则的 target 若与命令行冲突会报错。加 `--zig` 时使用 cargo-zigbuild，仍按 Cargo JSON 消息定位产物。                                                                                    |
 | C/C++ | 默认通过 Clang 的 `--target` 预处理和编译，使用 ar 归档、LLD 链接。目标系统的头文件和库需要另行提供，可通过 flags 和 linkFlags 指定 sysroot。加 `--zig` 时改用 zig cc、zig c++ 和 zig ar。动态库命名沿用 Linux 约定。 |
-| Go    | go_binary 及自动发现的 Go 项目按三元组设置 GOOS、GOARCH 和 CGO_ENABLED=0，仅支持纯 Go 交叉构建。                                                                                                                      |
-| Zig   | zig_binary 传入 `-target`，build.zig 项目传入 `-Dtarget`。例如 aarch64-unknown-linux-gnu 映射为 aarch64-linux-gnu。                                                                                                   |
+| Go    | goBinary 及自动发现的 Go 项目按三元组设置 GOOS、GOARCH 和 CGO_ENABLED=0，仅支持纯 Go 交叉构建。                                                                                                                       |
+| Zig   | zigBinary 传入 `-target`，build.zig 项目传入 `-Dtarget`。例如 aarch64-unknown-linux-gnu 映射为 aarch64-linux-gnu。                                                                                                    |
 
 在 BUILD.ts 中，`__host` 表示运行 Anvix 的机器，`__target` 的类型是 `string | undefined`。下例中的 generator 以宿主配置编译和运行，生成的 C 源码再按目标配置编译。
 
 ```ts
-const generator = cc_binary({ name: "generator", srcs: ["generator.c"] });
-const generated = genrule({
+const generator = ccBinary({ name: "generator", srcs: ["generator.c"] });
+const generated = genRule({
   name: "source",
   tool: generator,
   args: ["{out}", __target ?? __host.arch],
   out: "generated.c",
 });
-cc_library({ name: "core", srcs: [], deps: [generated] });
+ccLibrary({ name: "core", srcs: [], deps: [generated] });
 ```
 
 ```sh
@@ -42,7 +42,7 @@ anvix build --target aarch64-unknown-linux-gnu --zig :core
 anvix compdb --target aarch64-unknown-linux-gnu --zig :core
 ```
 
-作为 tool 传入的 Artifact 及其依赖以宿主配置重新分析，在 plan 中带有 `[host]` 后缀。普通 deps 保持目标配置。genrule 的外部命令在宿主机执行，编译第三方 SDK 的脚本仍需自行选择目标工具链和库。可在 args 或 env 中使用 `{target}`，交叉构建时替换为原始三元组。自定义 tool_build 必须显式使用这个占位符。uv wheel 和同步操作暂不支持跨平台。可在 [rustup()](/toolchains/) 的 `targets` 中显式声明需要的 Rust 标准库。单独指定构建目标不会自动补齐交叉编译器和 SDK。
+作为 tool 传入的 Artifact 及其依赖以宿主配置重新分析，在 plan 中带有 `[host]` 后缀。普通 deps 保持目标配置。genRule 的外部命令在宿主机执行，编译第三方 SDK 的脚本仍需自行选择目标工具链和库。可在 args 或 env 中使用 `{target}`，交叉构建时替换为原始三元组。自定义 toolBuild 必须显式使用这个占位符。uv wheel 和同步操作暂不支持跨平台。可在 [rustup()](/toolchains/) 的 `targets` 中显式声明需要的 Rust 标准库。单独指定构建目标不会自动补齐交叉编译器和 SDK。
 
 ## 从 Linux 交叉构建 Anvix CLI
 

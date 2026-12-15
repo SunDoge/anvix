@@ -91,8 +91,7 @@ pub fn select(base: &str, graph: &mut Graph, rules: &BTreeMap<String, Rule>) -> 
     let mut cargo = BTreeMap::new();
     let mut manifests = BTreeMap::new();
     let mut global = BTreeSet::new();
-    let mut reverse = BTreeMap::new();
-    let mut owners: BTreeMap<PathBuf, Vec<&String>> = BTreeMap::new();
+    let mut owners: BTreeMap<PathBuf, Vec<&str>> = BTreeMap::new();
     for (id, info) in &graph.cargo_packages {
         manifests.insert(
             info.manifest
@@ -112,9 +111,6 @@ pub fn select(base: &str, graph: &mut Graph, rules: &BTreeMap<String, Rule>) -> 
             for dep in &s.dependencies {
                 js.entry(dep.as_str()).or_default().push(s.dir.as_str());
             }
-        }
-        for dep in &rule.deps {
-            reverse.entry(dep).or_insert_with(Vec::new).push(name);
         }
         let pkg = Path::new(package(name));
         let headers = rule.kind.cc().into_iter().flat_map(|cc| &cc.hdrs);
@@ -141,7 +137,7 @@ pub fn select(base: &str, graph: &mut Graph, rules: &BTreeMap<String, Rule>) -> 
         let path = root.join(&file);
         let mut known = false;
         if let Some(names) = owners.get(&file) {
-            selected.extend(names);
+            selected.extend(names.iter().copied());
             known = true;
         }
         if let Some(dir) = file.ancestors().find_map(|p| {
@@ -199,19 +195,8 @@ pub fn select(base: &str, graph: &mut Graph, rules: &BTreeMap<String, Rule>) -> 
                 .cargo()
                 .is_some_and(|opts| crates.contains(&opts.package_id)),
         } {
-            selected.insert(name);
+            selected.insert(name.as_str());
         }
     }
-    let selected = closure(selected, &reverse);
-    graph.roots.retain(|name| selected.contains(name));
-    // Dependencies of selected roots still need to build, even if unchanged.
-    let mut needed = BTreeSet::new();
-    let mut pending = graph.roots.clone();
-    while let Some(name) = pending.pop() {
-        if needed.insert(name.clone()) {
-            pending.extend(graph.nodes[&name].deps.iter().cloned());
-        }
-    }
-    graph.nodes.retain(|name, _| needed.contains(name));
-    Ok(())
+    graph.retain_affected(&selected)
 }

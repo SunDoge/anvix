@@ -309,6 +309,7 @@ fn import_workspace(
         let mut add = |name: String, kind: Kind| {
             out.push(Rule {
                 cross: None,
+                visibility: None,
                 name,
                 kind,
                 srcs: vec![],
@@ -349,6 +350,7 @@ pub fn implicit(dir: &Path) -> bool {
 pub fn discover() -> Rule {
     Rule {
         cross: None,
+        visibility: None,
         name: String::new(),
         srcs: vec![],
         deps: vec![],
@@ -404,7 +406,11 @@ pub fn expand(
         });
         let opts = &options;
         if matches!(rule.kind, Kind::CargoWorkspace(_)) {
+            let start = out.len();
             import_workspace(opts, meta, &manifest, &mut out)?;
+            for target in &mut out[start..] {
+                target.visibility.clone_from(&rule.visibility);
+            }
             continue;
         }
         let mut candidates = meta.workspace_packages();
