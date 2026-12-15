@@ -1,0 +1,26 @@
+---
+import { icons as logos } from "@iconify-json/logos";
+import { icons as lucide } from "@iconify-json/lucide";
+import { getIconData, iconToSVG, replaceIDs } from "@iconify/utils";
+
+interface Props {
+  name: string;
+  brand?: boolean;
+  size?: number;
+  class?: string;
+}
+const { name, brand, class: classes } = Astro.props;
+const data = getIconData(brand ? logos : lucide, name);
+if (!data) throw new Error(`Missing icon ${name}`);
+const { attributes, body } = iconToSVG(data, {
+  height: Astro.props.size ?? "1em",
+  width: Astro.props.size ?? "1em",
+});
+---
+
+<svg
+  {...attributes}
+  class={classes}
+  aria-hidden="true"
+  set:html={replaceIDs(body)}
+/>

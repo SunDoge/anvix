@@ -2,9 +2,11 @@
 title: 从源码构建 Anvix
 ---
 
-Rust 代码使用 Cargo workspace。`crates/anvix` 负责 CLI、构建图和调度。`crates/anvix-typescript` 负责 tsrs 类型检查和增量编译，`crates/anvix-runtime` 提供内置 SDK、文件匹配和 QuickJS 执行环境。`crates/anvix-platform` 封装文件指纹、复制、目录发布、Linux 文件事件和服务进程管理。`crates/anvix-sources` 负责 Git 引用解析、共享对象缓存、补丁生成和源码导出。四个内部库随 CLI 一起交付。可以用 `cargo test --workspace --locked` 测试全部成员，或用 `cargo test -p anvix-runtime` 单独测试一个库。
+在 Linux x86_64 glibc 上准备 rustup、GCC/G++、binutils、GNU Make 和 GNU sed。首次启动需要网络或已有依赖缓存。
 
-在 Linux x86_64 glibc 上准备 rustup、GCC/G++、binutils、GNU Make 和 GNU sed。首次启动需要网络或已有依赖缓存。在仓库根目录运行：
+## 构建与测试
+
+在仓库根目录运行以下命令。
 
 ```sh
 ./anvix check
@@ -19,6 +21,22 @@ Rust 代码使用 Cargo workspace。`crates/anvix` 负责 CLI、构建图和调�
 [根构建文件](https://github.com/SunDoge/anvix/blob/main/BUILD.ts) 管理本仓库。启动脚本在缺少 `target/release/anvix` 时调用 Cargo 编译第一份 CLI，构建 Anvix 本身无需 npm。之后开发时运行 `./anvix build :anvix` 更新 CLI。修改内置 SDK 或编译器接口导致旧 CLI 无法解析新的 BUILD.ts 时，可以用 `ANVIX_BOOTSTRAP=1 ./anvix build :anvix` 强制引导。
 
 只构建 CLI 时，用 `./anvix build :anvix` 即可。直接运行 `./anvix build` 还会生成运行包、构建文档站并检查基准脚本。请先安装 mise，Anvix 会按 [WORKSPACE.ts](https://github.com/SunDoge/anvix/blob/main/WORKSPACE.ts) 指定的版本准备 Bun。保留 `rust-toolchain.toml` 是为了让 rustup 在首次编译 CLI 时就能选择相同的 Rust 版本。
+
+## Rust 工作区
+
+各 crate 共享工作区版本，随 CLI 一起交付。
+
+| Crate              | 职责                                                   |
+| ------------------ | ------------------------------------------------------ |
+| `anvix`            | CLI、基于 petgraph 的依赖图、DICE 增量求值和任务调度   |
+| `anvix-typescript` | tsrs 类型检查和增量编译                                |
+| `anvix-runtime`    | 内置 SDK、文件匹配和 QuickJS 执行环境                  |
+| `anvix-platform`   | 文件指纹、复制、目录发布、Linux 文件事件和服务进程管理 |
+| `anvix-sources`    | Git 引用解析、共享对象缓存、补丁生成和源码导出         |
+
+用 `cargo test --workspace --locked` 测试全部成员，或用 `cargo test -p anvix-runtime` 单独测试一个库。
+
+## 仓库构建目标
 
 Cargo 负责 Rust crate、宏、`build.rs` 和增量编译。构建本仓库时，Anvix 先让 Cargo 判断二进制是否需要更新，再决定能否复用缓存中的产物快照。
 

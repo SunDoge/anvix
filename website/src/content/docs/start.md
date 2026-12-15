@@ -1,27 +1,30 @@
 ---
 title: 安装与第一次构建
+description: 通过 mise 安装 Anvix，运行第一个 C++ 程序，或在已有仓库里查询目标、检查构建规则和运行测试。
 ---
 
-Anvix 主要支持 Linux。macOS 和 Windows 的实验版可[从 Linux 交叉构建](/cross/)。你可以直接使用已有的 Cargo 或 uv 项目，也可以在 `BUILD.ts` 里把多种语言的目标连在一起。
+准备好 Anvix 和项目使用的工具链后，可以[新建一个 C++ 示例](#运行第一个程序)，也可以直接[接手已有仓库](#接手已有仓库)。
 
 ## 安装
 
-[GitHub Releases](https://github.com/SunDoge/anvix/releases) 中的 v0.1.0 仅提供 Linux x86_64 GNU 预编译包，包含原生 tsrs 和 TypeScript 标准库，需要 glibc 2.35 或更高版本及 libgcc_s。后续多平台版本可按系统和架构选择压缩包，具体以该版本的附件为准。
+在 Linux 上使用 [mise](https://mise.jdx.dev/) 安装 CLI，然后检查版本。
 
 ```sh
-mise use -g github:SunDoge/anvix@0.1.0
+mise use -g github:SunDoge/anvix@latest
 anvix --version
 ```
 
-若使用 `@latest`，mise 的 `minimum_release_age` 设置可能会暂时过滤新版本。项目内固定版本可用 `mise use github:SunDoge/anvix@0.1.0`。手动安装 v0.1.0 时需保留相邻的 `libexec`。当前源码已把 tsrs 和标准库嵌入 `anvix`，只需将可执行文件放入 PATH。构建项目还需安装项目使用的工具链。
+团队项目建议把 `latest` 换成已验证的版本号，并去掉 `-g`，将版本固定在项目内。如果 mise 找不到刚发布的版本，检查 `minimum_release_age` 设置。
 
-:::note[版本说明]
-本站对应主分支源码。要使用 `jsWorkspace()` 和 `anvix tsconfig` 等新功能，请先[从源码构建](/contributing/)，将 `target/release/anvix` 放入 PATH。
+手动安装时，在 [GitHub Releases](https://github.com/SunDoge/anvix/releases) 选择对应系统和架构的压缩包，解压后把 `anvix` 所在目录加入 `PATH`。若包中包含 `libexec`，请保留它与可执行文件的相对位置。macOS 和 Windows 支持仍处于实验阶段。
+
+:::note[使用主分支功能]
+本文档跟随主分支。若已安装的 CLI 不识别本文档里的命令或 camelCase 规则，请[从源码构建](/contributing/)，再用 `anvix --version` 确认当前版本。
 :::
 
 ## 运行第一个程序
 
-准备好 G++ 后，在一个空目录中运行以下命令。
+安装 G++ 后，在空目录中初始化项目。
 
 ```sh
 mkdir hello-anvix
@@ -30,21 +33,49 @@ anvix init
 anvix run
 ```
 
-程序会打印 `Hello from Anvix`。打开生成的 `BUILD.ts`，可以看到一个以目录名命名的 C++ 目标。把 `main.cpp` 中的问候语换成自己的内容，再运行一次。
+终端会打印 `Hello from Anvix`。打开生成的 `BUILD.ts`，可以看到一个以目录名命名的可执行目标。
 
-## 构建脚本如何执行
+```ts
+ccBinary({
+  name: "hello-anvix",
+  srcs: glob(["**/*.c", "**/*.cc", "**/*.cpp", "**/*.cxx"]),
+});
+```
 
-Anvix 先用 tsrs 解析并严格检查每个包的 TypeScript 脚本，编译成 ES 模块，再用 QuickJS 执行这些模块，收集目标和依赖声明。Buck2 的 DICE 引擎根据依赖图调度任务。没有依赖关系的任务可以并行执行。
+`glob` 收集当前包的源文件。修改 `main.cpp` 中的问候语，再运行 `anvix run :hello-anvix`。冒号表示[当前包中的目标](/targets/)。
 
-[普通 Rust 项目](/cargo/)可以直接从 Cargo 元数据导入目标。单包、单二进制项目还可以用小写 `build.ts` 声明原生代码或资源的构建步骤。
+## 接手已有仓库
 
-## 检查构建结果
+在项目根目录先检查脚本，再列出所有可构建的目标。已有 [Cargo](/cargo/) 和 [uv](/uv/) 项目可以先利用自动发现，无需运行 `init`。
 
 ```sh
 anvix check
-anvix build
-anvix build
+anvix query --kind build //...
+```
+
+从结果中选择一个标签。假设目标是 `//:app`，可以先查看它的直接依赖，再执行构建。
+
+```sh
+anvix query 'deps(//:app, 1)'
+anvix build //:app
+```
+
+如果仓库使用了[外部源码](/external/)，构建会按需准备依赖。希望提前下载所有来源时，运行 `anvix fetch`。在 Git 仓库中，开发者和 AI Agent 还可以用以下命令缩小测试范围。
+
+```sh
+anvix query --json //...
+anvix affected
+anvix test --affected //...
+```
+
+## 检查构建结果
+
+在示例目录中连续构建两次，观察日志里的 `HIT`，再查看最近一次构建的耗时。
+
+```sh
+anvix build :hello-anvix
+anvix build :hello-anvix
 anvix trace show
 ```
 
-第二次构建时观察 `HIT` 行，再用追踪报告确认哪些动作得到了复用。接下来可以阅读[目标与规则](/targets/)或[配置编辑器](/editor/)。
+Anvix 先严格检查 TypeScript 脚本，再执行声明、建立依赖图。独立的目标可以并行构建。想知道某个动作为什么重新执行，可以查看[缓存决策](/cli/#构建输出)和[性能追踪](/trace/)。

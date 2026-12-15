@@ -1,0 +1,85 @@
+---
+import Icon from "./Icon.astro";
+const guides = [
+  {
+    href: "/typescript/",
+    icon: "file-code-2",
+    title: "TypeScript 构建脚本",
+    text: "用类型检查发现配置错误，把可复用的构建规则拆成模块。",
+  },
+  {
+    href: "/external/",
+    icon: "git-branch",
+    title: "外部源码与补丁",
+    text: "锁定 Git 分支和标签，用本地源码联调，按顺序应用补丁。",
+  },
+  {
+    href: "/cache/",
+    icon: "layers",
+    title: "增量构建与缓存",
+    text: "复用本地产物，在开发机与 CI 之间共享缓存，排查未命中的原因。",
+  },
+];
+const projects = [
+  ["cargo", "rust", "Rust 与 Cargo", "从 Cargo 元数据导入构建目标"],
+  ["cpp", "c-plusplus", "C 与 C++", "编译原生库并生成编译数据库"],
+  ["workspace", "typescript-icon", "JS 与 TS 工作区", "组织 Bun、npm 和 pnpm 任务"],
+  ["uv", "python", "Python 与 uv", "管理虚拟环境、测试和 wheel 包"],
+];
+---
+
+<section aria-labelledby="explore" class="border-t border-gray-200 pt-9 dark:border-gray-700">
+  <div class="mb-5 flex items-center justify-between">
+    <h2 id="explore" class="text-2xl font-bold tracking-tight text-gray-900 dark:text-white">
+      探索指南
+    </h2>
+    <a
+      class="inline-flex items-center gap-2 text-sm font-semibold text-accent-600 no-underline hover:underline dark:text-orange-300"
+      href="/cli/"
+    >
+      CLI 命令参考
+      <Icon name="arrow-right" />
+    </a>
+  </div>
+  <div class="grid gap-4 md:grid-cols-3 lg:gap-5">
+    {guides.map(({ href, icon, title, text }) => (
+      <a
+        {href}
+        class="group rounded-2xl border border-gray-200 p-6 no-underline transition-colors hover:border-orange-300 hover:bg-orange-50/30 dark:border-gray-700 dark:hover:border-orange-400 dark:hover:bg-gray-800"
+      >
+        <div class="flex items-center justify-between">
+          <span class="grid size-11 place-items-center rounded-xl bg-orange-50 text-accent-600 dark:bg-accent-950 dark:text-orange-300">
+            <Icon name={icon} class="size-[23px]" />
+          </span>
+          <Icon name="arrow-up-right" class="size-5 text-gray-400 group-hover:text-accent-500" />
+        </div>
+        <h3 class="mt-5 text-lg font-bold text-gray-900 dark:text-white">{title}</h3>
+        <p class="mt-2 text-[.94rem] leading-7 text-pretty text-gray-600 dark:text-gray-300">
+          {text}
+        </p>
+      </a>
+    ))}
+  </div>
+</section>
+<section aria-labelledby="projects" class="mt-14 mb-12">
+  <h2 id="projects" class="mb-5 text-2xl font-bold tracking-tight text-gray-900 dark:text-white">
+    按项目开始
+  </h2>
+  <div class="grid gap-x-10 sm:grid-cols-2">
+    {projects.map(([path, icon, title, text]) => (
+      <a
+        href={`/${path}/`}
+        class="group flex items-center gap-4 border-t border-gray-200 py-5 text-inherit no-underline dark:border-gray-700"
+      >
+        <Icon name={icon} brand class="size-8 shrink-0 dark:rounded-md dark:bg-white dark:p-1" />
+        <div>
+          <h3 class="text-base font-bold text-gray-900 group-hover:text-accent-600 dark:text-white dark:group-hover:text-orange-300">
+            {title}
+          </h3>
+          <p class="mt-1 text-sm text-gray-500 dark:text-gray-300">{text}</p>
+        </div>
+        <Icon name="chevron-right" class="ml-auto shrink-0" />
+      </a>
+    ))}
+  </div>
+</section>

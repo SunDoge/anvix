@@ -19,6 +19,21 @@ git.repository({
 
 Anvix 调用系统 Git 按完整的 40 位 SHA-1 提交 ID 浅拉取。服务端需要支持按提交拉取。使用私有仓库时可指定 `ssh://git@host/team/repo.git`，预先配置 SSH 或 Git 凭据助手。不要在 URL 中写入凭据。
 
+## 从 Git submodule 迁移
+
+假设主项目把编解码库放在 `third_party/codec`。先查看主仓库实际记录的提交和远端地址。
+
+```sh
+git ls-tree HEAD -- third_party/codec
+git config -f .gitmodules --get-regexp '^submodule\..*\.url$'
+```
+
+1. 从第一条命令的 `160000 commit` 行复制完整提交 ID。用它填写 `git.repository` 的 `commit`，名称设为 `codec`。将相对地址或 `git@host:team/repo.git` 转为绝对 URL，例如 `ssh://git@host/team/repo.git`。
+2. 运行 `anvix fetch codec`。把构建脚本中指向 `third_party/codec` 的路径替换为[外部源码引用](#在-buildts-引用源码)。如果上游已有可信的构建规则，也可以[直接引用目标](#引用上游构建目标)。
+3. 在未初始化子模块的新工作副本中验证构建和测试。检查 CI、打包脚本和编辑器配置中是否还有旧路径，再移除子模块。先保存子模块内尚未提交的修改。
+
+后续需要修改上游源码时，可用[本地覆盖](#本地联调)切换到独立工作副本。准备好交付的更改可以[导出为补丁](#维护补丁)。
+
 ## 跟踪分支或标签
 
 在 `commit`、`branch`、`tag` 中选择一个。可以在 `WORKSPACE.ts` 中跟踪内部仓库的分支，同时让团队使用同一个提交。

@@ -1,0 +1,148 @@
+---
+import Icon from "./Icon.astro";
+const ports = [
+  { name: "rust", x: 86, y: 111, path: "M86 111v56q0 8 8 12l111 57" },
+  { name: "typescript-icon", x: 510, y: 90, path: "M510 90v73q0 8-8 12l-110 55" },
+  { name: "python", x: 74, y: 319, path: "M74 319v-38q0-8 8-12l100-50" },
+  { name: "c-plusplus", x: 525, y: 304, path: "M525 304v-38q0-8-8-12l-103-52" },
+];
+const layers = [
+  { y: 286, top: "graphite", side: "black", line: "#77808f" },
+  { y: 218, top: "silver", side: "steel", line: "#ffffff" },
+  { y: 150, top: "tangerine", side: "copper", line: "#ffaf6e" },
+];
+---
+
+<svg
+  viewBox="0 0 600 440"
+  class="block h-auto w-full overflow-visible"
+  role="img"
+  aria-label="Anvix 将 Rust、TypeScript、Python 和 C++ 目标连接到同一张构建图"
+>
+  <defs>
+    <pattern id="pins" width="18" height="18" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="currentColor" opacity=".33" />
+    </pattern>
+    <radialGradient id="fade">
+      <stop offset=".45" stop-color="white" />
+      <stop offset="1" stop-color="white" stop-opacity="0" />
+    </radialGradient>
+    <mask id="grid">
+      <ellipse cx="300" cy="220" rx="355" ry="251" fill="url(#fade)" />
+    </mask>
+    <linearGradient id="graphite" x2=".3" y2="1">
+      <stop stop-color="#141a24" />
+      <stop offset="1" stop-color="#56626f" />
+    </linearGradient>
+    <linearGradient id="silver" x2="0" y2="1">
+      <stop stop-color="#abb5c4" />
+      <stop offset="1" stop-color="#fafcfe" />
+    </linearGradient>
+    <linearGradient id="tangerine" x2=".8" y2="1">
+      <stop stop-color="#ff9843" />
+      <stop offset=".52" stop-color="#ff7027" />
+      <stop offset="1" stop-color="#ff4a12" />
+    </linearGradient>
+    {[
+      ["black", "#202631", "#404a59", "#1a2029", "#111721"],
+      ["steel", "#bec7d2", "#f9fbff", "#c1cbd8", "#a0acbe"],
+      ["copper", "#eb4712", "#ff6920", "#d53705", "#f6530e"],
+    ].map(([id, a, b, c, d]) => (
+      <linearGradient id={id}>
+        <stop stop-color={a} />
+        <stop offset=".48" stop-color={b} />
+        <stop offset=".53" stop-color={c} />
+        <stop offset="1" stop-color={d} />
+      </linearGradient>
+    ))}
+    <filter id="shadow" x="-50%" y="-60%" width="200%" height="240%">
+      <feGaussianBlur stdDeviation="12" />
+    </filter>
+    <filter id="portShadow" x="-50%" y="-50%" width="200%" height="220%">
+      <feDropShadow dx="0" dy="6" stdDeviation="6" flood-color="#172237" flood-opacity=".13" />
+    </filter>
+    <path
+      id="plate"
+      d="M-145 -9 -17 -74 Q0 -83 17 -74 L145 -9 Q163 0 145 9 L17 74 Q0 83 -17 74 L-145 9 Q-163 0 -145 -9Z"
+    />
+    <path id="rim" d="M-154 0v17q0 5 9 10l128 65q17 9 34 0l128-65q9-5 9-10V0Z" />
+  </defs>
+  <rect width="600" height="440" fill="url(#pins)" mask="url(#grid)" class="text-slate-400" />
+  <g fill="none" stroke="#96a1b3" stroke-width="1.1" opacity=".55">
+    <path
+      d="m30 207 270 138 270-138M41 229 300 361 559 229M120 105 300 13 480 105M125 322l175 89 175-89"
+      stroke-dasharray="4 6"
+    />
+    {[
+      [160, 62],
+      [408, 49],
+      [152, 371],
+      [457, 359],
+      [47, 211],
+      [552, 193],
+    ].map(([x, y]) => (
+      <path d={`M${x - 5} ${y}h10m-5 -5v10`} />
+    ))}
+  </g>
+  <use
+    href="#plate"
+    transform="translate(300 325)"
+    filter="url(#shadow)"
+    fill="#24334a"
+    opacity=".28"
+  />
+  {ports.map(({ path }) => (
+    <path d={path} stroke="#ff773e" fill="none" stroke-width="2" stroke-linecap="round" />
+  ))}
+  {layers.map(({ y, top, side, line }, i) => (
+    <g transform={`translate(300 ${y})`}>
+      {i > 0 && (
+        <use
+          href="#plate"
+          transform="translate(0 44) scale(.84)"
+          filter="url(#shadow)"
+          fill="#1e293b"
+          opacity=".38"
+        />
+      )}
+      <use href="#rim" fill={`url(#${side})`} />
+      <use href="#plate" fill={`url(#${top})`} stroke={line} stroke-width="1.3" />
+      <use href="#plate" fill="none" stroke={line} opacity=".58" transform="scale(.93)" />
+      {i < 2 && (
+        <>
+          <g transform="matrix(1 .51 0 1 -119 33)">
+            {[0, 8, 16].map((x) => (
+              <circle cx={x} cy="0" r="2.1" fill={i === 0 ? "#ff7e42" : "#939fae"} />
+            ))}
+          </g>
+          {[-126, 126].map((x) => (
+            <path d={`M${x} -16v-35`} stroke="#fa733c" stroke-width="1.5" stroke-dasharray="4 4" />
+          ))}
+        </>
+      )}
+    </g>
+  ))}
+  <path
+    transform="matrix(3.52 0 -0.52 2.50 240 97)"
+    fill="white"
+    d="M2 33 16 6h8L10 33zm13 0 11-21 12 21h-9l-3-6-3 6z"
+  />
+  {ports.map(({ name, x, y }) => (
+    <g transform={`translate(${x} ${y})`}>
+      <rect
+        x="-34"
+        y="-34"
+        width="68"
+        height="68"
+        rx="17"
+        fill="#fff"
+        stroke="#e0e4eb"
+        filter="url(#portShadow)"
+      />
+      <g transform="translate(-20 -20)">
+        <Icon name={name} brand size={40} />
+      </g>
+      <circle cy={y < 200 ? 34 : -34} r="4" stroke="#ff641f" stroke-width="2" fill="white" />
+    </g>
+  ))}
+</svg>

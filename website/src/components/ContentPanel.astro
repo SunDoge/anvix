@@ -1,0 +1,16 @@
+---
+import Panel from "@astrojs/starlight/components/ContentPanel.astro";
+const { entry } = Astro.locals.starlightRoute;
+---
+
+{entry.data.hero ? (
+  <div class="mx-auto max-w-[76rem] px-5 sm:px-8">
+    <slot />
+  </div>
+) : (
+  <div class="[&:has(h1)_.content-panel]:pb-0 [&_h1]:text-3xl [&_h1]:font-bold [&_h1]:tracking-tight sm:[&_h1]:text-4xl [&_footer_nav_a]:rounded-xl [&_footer_nav_a]:shadow-none">
+    <Panel>
+      <slot />
+    </Panel>
+  </div>
+)}

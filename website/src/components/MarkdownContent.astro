@@ -1,0 +1,35 @@
+---
+import Markdown from "@astrojs/starlight/components/MarkdownContent.astro";
+const { entry } = Astro.locals.starlightRoute;
+
+// Keep the command and its explanation together on small screens.
+// Tables with more columns retain Starlight's horizontal scrolling.
+const tables = [
+  "[&_table]:w-full [&_table]:text-sm [&_th]:bg-gray-100 dark:[&_th]:bg-gray-800",
+  "[&_td]:px-3 [&_th]:px-3 [&_td]:py-3 [&_th]:py-3",
+  "max-sm:[&_table:has(th:nth-child(2):last-child)_thead]:sr-only",
+  "max-sm:[&_table:has(th:nth-child(2):last-child)_tbody]:block",
+  "max-sm:[&_tr:has(td:nth-child(2):last-child)]:grid max-sm:[&_tr:has(td:nth-child(2):last-child)]:py-3",
+  "max-sm:[&_tr:has(td:nth-child(2):last-child)_td]:p-0 max-sm:[&_tr:has(td:nth-child(2):last-child)_td]:break-words",
+  "max-sm:[&_tr:has(td:nth-child(2):last-child)]:mt-0 max-sm:[&_tr:has(td:nth-child(2):last-child)]:border-b max-sm:[&_tr:has(td:nth-child(2):last-child)]:border-gray-200 dark:max-sm:[&_tr:has(td:nth-child(2):last-child)]:border-gray-700",
+  "max-sm:[&_tr:has(td:nth-child(2):last-child)_td]:mt-0 max-sm:[&_tr:has(td:nth-child(2):last-child)_td]:border-0",
+  "max-sm:[&_td:first-child:nth-last-child(2)]:mb-1 max-sm:[&_td:first-child:nth-last-child(2)]:font-semibold",
+];
+---
+
+{entry.data.hero ? (
+  <slot />
+) : (
+  <div
+    class:list={[
+      tables,
+      "leading-[1.85] [&_.sl-heading-wrapper]:mt-8 [&_.sl-heading-wrapper:first-child]:mt-0",
+      "[&_h2]:scroll-mt-24 [&_h2]:text-2xl [&_h2]:tracking-tight [&_h3]:scroll-mt-24 [&_h3]:text-xl",
+      "[&_p_a]:underline-offset-4 [&_aside]:rounded-r-lg [&_:not(pre)>code]:rounded-md [&_.expressive-code]:[--ec-brdRad:0.75rem]",
+    ]}
+  >
+    <Markdown>
+      <slot />
+    </Markdown>
+  </div>
+)}

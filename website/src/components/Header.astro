@@ -1,0 +1,51 @@
+---
+import Search from "@astrojs/starlight/components/Search.astro";
+import ThemeSelect from "@astrojs/starlight/components/ThemeSelect.astro";
+import SocialIcons from "@astrojs/starlight/components/SocialIcons.astro";
+import mark from "../assets/mark.svg";
+const { siteTitleHref, hasSidebar } = Astro.locals.starlightRoute;
+---
+
+<div class:list={["flex h-full items-center gap-4 sm:gap-6", !hasSidebar && "mx-auto max-w-6xl"]}>
+  <a
+    href={siteTitleHref}
+    class="flex items-center gap-2 text-2xl font-bold tracking-[-0.055em] text-gray-900 no-underline dark:text-white"
+  >
+    <img src={mark.src} alt="" width="33" height="33" />
+    Anvix
+  </a>
+  <div class="ml-auto flex items-center md:ml-4 [&_button[data-open-modal]]:rounded-lg [&_button[data-open-modal]]:shadow-none md:[&_button[data-open-modal]]:w-64">
+    <Search />
+  </div>
+  <nav class="ml-auto hidden items-center gap-7 text-sm font-medium lg:flex" aria-label="站点导航">
+    <a
+      class="text-inherit no-underline hover:text-accent-600 dark:hover:text-accent-200"
+      href="/start/"
+    >
+      开发指南
+    </a>
+    <a
+      class="text-inherit no-underline hover:text-accent-600 dark:hover:text-accent-200"
+      href="/cli/"
+    >
+      CLI 参考
+    </a>
+    <a
+      class="text-inherit no-underline hover:text-accent-600 dark:hover:text-accent-200"
+      href="/contributing/"
+    >
+      参与开发
+    </a>
+  </nav>
+  <div
+    class:list={[
+      "flex items-center gap-5 md:ml-auto lg:ml-0 [&_a]:text-inherit max-[360px]:gap-2",
+      hasSidebar && "max-[50rem]:hidden",
+    ]}
+  >
+    <SocialIcons />
+    <div class="border-l border-gray-200 pl-3 dark:border-gray-700">
+      <ThemeSelect />
+    </div>
+  </div>
+</div>

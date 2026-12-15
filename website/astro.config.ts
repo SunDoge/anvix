@@ -1,11 +1,19 @@
 import { defineConfig } from "astro/config";
+import tailwindcss from "@tailwindcss/vite";
 import starlight from "@astrojs/starlight";
 
 export default defineConfig({
+  vite: { plugins: [tailwindcss()] },
   integrations: [
     starlight({
       title: "Anvix",
-      logo: { src: "./src/assets/mark.svg" },
+      components: {
+        Header: "./src/components/Header.astro",
+        ContentPanel: "./src/components/ContentPanel.astro",
+        MarkdownContent: "./src/components/MarkdownContent.astro",
+        Sidebar: "./src/components/Sidebar.astro",
+        Hero: "./src/components/Hero.astro",
+      },
       favicon: "/favicon.svg",
       defaultLocale: "root",
       locales: { root: { label: "简体中文", lang: "zh-CN" } },

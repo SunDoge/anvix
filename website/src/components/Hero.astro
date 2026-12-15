@@ -1,0 +1,78 @@
+---
+import BuildStack from "./BuildStack.astro";
+import Icon from "./Icon.astro";
+const { title, tagline } = Astro.locals.starlightRoute.entry.data.hero!;
+const install = "mise use -g github:SunDoge/anvix@latest";
+---
+
+<section class="grid items-center gap-3 pt-12 pb-6 sm:pt-16 md:grid-cols-[1fr_1.08fr] md:gap-0 md:py-14 lg:py-16">
+  <div class="min-w-0">
+    <h1
+      id="_top"
+      class="text-[clamp(4.5rem,7.8vw,6.75rem)] leading-none font-bold tracking-[-0.065em] text-gray-900 dark:text-white"
+    >
+      {title}
+    </h1>
+    <p class="mt-5 text-[clamp(1.35rem,2.25vw,2rem)] leading-tight font-bold tracking-tight text-gray-900 dark:text-white">
+      {tagline}
+    </p>
+    <p class="mt-5 max-w-[29rem] text-[1.05rem] leading-[1.85] text-pretty text-gray-600 dark:text-gray-300">
+      用 TypeScript 编写构建规则，沿用 Cargo、uv 和 Bun。
+      <span class="lg:block">开发者与 AI Agent 共享依赖图，按需构建和测试。</span>
+    </p>
+    <div class="mt-7 flex flex-wrap gap-3 text-[0.95rem] font-semibold">
+      <a
+        class="inline-flex h-12 items-center gap-3 rounded-xl bg-accent-600 px-5 text-white no-underline transition-colors hover:bg-accent-900"
+        href="/start/"
+      >
+        快速开始
+        <Icon name="arrow-right" class="size-5" />
+      </a>
+      <a
+        class="inline-flex h-12 items-center gap-2 rounded-xl border border-gray-300 px-5 text-gray-900 no-underline transition-colors hover:bg-gray-100 dark:border-gray-600 dark:text-white dark:hover:bg-gray-800"
+        href="/targets/"
+      >
+        <Icon name="book-open" class="size-[18px]" />
+        构建规则
+      </a>
+    </div>
+    <div class="mt-5 inline-flex max-w-full items-center gap-2 rounded-lg border border-gray-200 bg-gray-100 pl-3 font-mono text-[clamp(.60rem,1.18vw,.83rem)] min-[370px]:max-md:text-[.70rem] dark:border-gray-700 dark:bg-gray-800">
+      <span aria-hidden="true" class="text-accent-600 dark:text-orange-300">
+        $
+      </span>
+      <code class="break-all" id="install-command">
+        {install}
+      </code>
+      <button
+        type="button"
+        id="copy-command"
+        class="group relative grid size-10 shrink-0 cursor-pointer place-items-center bg-transparent text-gray-500 hover:text-accent-600 dark:text-gray-300 dark:hover:text-orange-300"
+        aria-label="复制安装命令"
+      >
+        <Icon name="copy" class="size-4" />
+        <span
+          role="status"
+          class="absolute right-0 bottom-full rounded bg-gray-800 font-sans text-xs whitespace-nowrap text-white px-2 py-1 empty:hidden"
+        ></span>
+      </button>
+    </div>
+  </div>
+  <div class="mx-auto w-full max-w-[29rem] md:max-w-none">
+    <BuildStack />
+  </div>
+</section>
+<script>
+  const copy = document.querySelector<HTMLButtonElement>("#copy-command")!;
+  let timeout: number;
+  copy.addEventListener("click", async () => {
+    const status = copy.querySelector("span")!;
+    try {
+      await navigator.clipboard.writeText(document.querySelector("#install-command")!.textContent!.trim());
+      status.textContent = "已复制";
+    } catch {
+      status.textContent = "请手动复制命令";
+    }
+    clearTimeout(timeout);
+    timeout = window.setTimeout(() => (status.textContent = ""), 1800);
+  });
+</script>
