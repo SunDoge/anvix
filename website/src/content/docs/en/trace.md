@@ -36,6 +36,15 @@ Anvix type-checks the benchmark script and runs it from `benchmarks/`, so use ab
 
 PR checks build both revisions on one runner and report in the Actions summary. Wall includes CLI startup and communication. Engine measures server time from the trace. Peak is the daemon's peak resident memory so far. Queue sums scheduling waits across tasks and may exceed wall time. Unexpected execution or restore counts, incorrect sampled outputs and incomplete traces fail checks. Timing changes are informational because shared runners vary.
 
+## Measure a no-op build
+
+On Linux, keep the working directory, environment and job count stable. Hyperfine 2 injects per-iteration variables that restart the daemon. Remove those two variables when measuring a resident worker. Replace `//:media` with your target. Check for a stable PID in `anvix trace list` and review executions and restores in `anvix trace show`. Cargo projects with custom build scripts may still invoke Cargo to validate inputs even when all actions hit the cache.
+
+```sh
+hyperfine --shell=none --warmup 3 --runs 25 \
+  'env -u HYPERFINE_ITERATION -u HYPERFINE_RANDOMIZED_ENVIRONMENT_OFFSET anvix build //:media'
+```
+
 ## Diagnostic logs
 
 Build timing and diagnostics use Rust `tracing`. Performance reports collect only Anvix build spans and remain available with `RUST_LOG=off`. Select modules with `RUST_LOG`. Diagnostics go to stderr, leaving stdout available for scripts. You can debug cache behavior with tracing disabled.

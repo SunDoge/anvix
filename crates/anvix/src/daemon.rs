@@ -50,7 +50,7 @@ fn address() -> Result<SocketAddr> {
 
 // A worker never mutates process-wide environment variables between builds.
 // Restart when the executable, cwd or client environment changes.
-fn identity() -> Result<String> {
+pub(crate) fn identity() -> Result<String> {
     let mut h = blake3::Hasher::new();
     h.update(&scheduler::jobs().to_le_bytes());
     let exe = env::current_exe()?;
@@ -118,25 +118,27 @@ fn worker() -> Result<UnixStream> {
         }
         stop(stream)?;
     }
+    // Signal readiness after binding instead of making the client sleep
+    // for a fixed polling interval. Keep the startup lock through connect.
+    let (mut ready, signal) = UnixStream::pair()?;
+    ready.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut child = Command::new(env::current_exe()?)
         .arg("__daemon")
         .arg(scheduler::jobs().to_string())
         .process_group(0)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::from(std::os::fd::OwnedFd::from(signal)))
         .stderr(Stdio::null())
         .spawn()?;
-    for _ in 0..500 {
-        if let Some((stream, id)) = connect()? {
-            ensure!(expected == id, "daemon environment changed during startup");
-            return Ok(stream);
-        }
+    if let Err(error) = ready.read_exact(&mut [0]) {
         if let Some(status) = child.try_wait()? {
             bail!("daemon exited during startup: {status}");
         }
-        std::thread::sleep(Duration::from_millis(10));
+        return Err(error).context("waiting for daemon startup");
     }
-    bail!("daemon startup timed out")
+    let (stream, id) = connect()?.context("daemon exited before connection")?;
+    ensure!(expected == id, "daemon environment changed during startup");
+    Ok(stream)
 }
 
 pub fn request(
@@ -318,6 +320,9 @@ pub async fn serve() -> Result<()> {
         tv_nsec: 0,
     };
     let mut resident = Resident::default();
+    io::stdout().write_all(b"R")?;
+    io::stdout().flush()?;
+    dup2_stdout(fs::File::options().write(true).open("/dev/null")?)?;
     let mut idle = Instant::now();
     loop {
         if poll(&mut [PollFd::new(&listener, PollFlags::IN)], Some(&timeout))? == 0 {

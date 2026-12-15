@@ -13,6 +13,8 @@ interface CargoOptions {
 }
 interface CargoBinary extends Target, CargoOptions {
   bin?: string;
+  /** Opt in only when Cargo dep-info, declared deps and env cover all build-script inputs. */
+  freshness?: "cargo" | "depInfo";
 }
 
 function cargoWorkspace(

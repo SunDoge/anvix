@@ -33,7 +33,24 @@ anvix daemon stop
 
 ## Cargo 元数据与产物
 
-daemon 复用工作区元数据。对于本机构建，工作区未发生写入且 Cargo 清单、锁文件、工具配置、产物及其 `.d` 列出的输入均未变化时，可以跳过 Cargo 调用。默认模式仍校验并按需恢复快照。工作区包含自定义 build script、工作区外路径依赖，或使用编译器包装器、规则环境变量、额外依赖、交叉编译时，继续交给 Cargo 检查。修改外部 SDK、系统头文件搜索环境或未声明的隐式依赖后，可用 `--no-daemon` 重新分析并调用工具。
+daemon 复用工作区元数据。对于本机构建，工作区未发生写入且 Cargo 清单、锁文件、工具配置、产物及其 `.d` 列出的输入均未变化时，可以跳过 Cargo 调用。默认模式仍校验并按需恢复快照。默认情况下，工作区包含自定义 build script、工作区外路径依赖，或使用编译器包装器、规则环境变量、额外依赖、交叉编译时，继续交给 Cargo 检查。修改外部 SDK、系统头文件搜索环境或未声明的隐式依赖后，可用 `--no-daemon` 重新分析并调用工具。
+
+对有 `build.rs` 的本机二进制，只有在脚本已完整声明输入时才启用 `freshness: "depInfo"`。例如，假设 `mediaSdk` 是生成的 SDK 标记文件。脚本用 `cargo:rerun-if-changed` 声明读取的文件，用 `cargo:rerun-if-env-changed` 声明环境变量。
+
+```ts
+cargoBinary({
+  name: "player",
+  package: "plico-player",
+  locked: true,
+  freshness: "depInfo",
+  deps: [mediaSdk],
+  env: { PLAYER_LIB_DIR: "{depdir:0}/lib" },
+});
+```
+
+Linux daemon 将展开后的环境和依赖路径纳入指纹，检查 Cargo 的 `.d`、列出的输入文件、编译产物和工具配置。SQLite 记录保存目标、路径和指纹，不保存环境变量原值。重启后还会检查工作区文件和目录的元数据。扫描超过 16,384 项或无法验证时，放弃跨进程复用。用 `anvix trace json` 查看 `SQLite dep-info` 的命中和失效原因。
+
+没有声明的系统头文件、工具或网络输入可能使旧结果被误用。此类脚本请保留默认行为，或用 `freshness: "cargo"` 强制每次调用 Cargo。交叉编译、编译器包装器和工作区外路径依赖仍交给 Cargo。
 
 分析阶段调用 `cargo metadata --format-version 1 --no-deps`。plan 的 `cargoPackages` 按 Cargo package ID 索引，包含 manifest、targets、features 和成员间声明的路径依赖 localDependencies，保留依赖别名、用途、可选标记和平台条件。它不含完整的第三方解析图。check 校验构建声明和元数据，检查 Rust 源码仍用 `cargo check`。Cargo 负责解析依赖和增量编译，Anvix 从 Cargo JSON 消息按包和目标提取产物并保存快照。
 

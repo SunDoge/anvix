@@ -577,6 +577,7 @@ impl Input {
                     self.release,
                     cmd,
                     &links,
+                    &self.fingerprint,
                     self.rule.cross.as_ref().is_some_and(|c| c.zig),
                 )?
             }
@@ -705,9 +706,10 @@ impl Engine {
         // Dynamic actions must validate their own depfiles or invoke the
         // underlying tool, even if every declared input is unchanged.
         cache::begin_verification();
+        // Even a small graph can have several independent SDK trees with
+        // thousands of files. Let the shared pool split their verification.
         let dynamic = nodes
             .into_par_iter()
-            .with_min_len(32)
             .filter(|(name, r)| {
                 matches!(&r.kind, Kind::Genrule {out,..} if cache::dirty(name,out))
                     || matches!(r.kind, Kind::Filegroup)

@@ -36,6 +36,15 @@ Anvix 先检查基准脚本的类型，再进入 `benchmarks/` 执行脚本，�
 
 CI 在 PR 中用同一台 runner 编译基准分支和待合并版本，结果写入 Actions 运行摘要。Wall 包含 CLI 启动与通信，Engine 是 trace 记录的服务端耗时。Peak 是 daemon 截至当前场景的峰值常驻内存，Queue 是全体任务累计的调度等待时间，可能超过实际耗时。运行次数、恢复次数、抽查的产物内容或 trace 完整性不符合预期会导致检查失败。耗时变化只报告，避免共享 runner 上的偶发波动阻止合并。
 
+## 测量空构建
+
+在 Linux 上用同一工作目录、环境和并发度反复构建同一目标。Hyperfine 2 每轮注入的变量会触发 Daemon 重启。以下命令只在测量常驻进程时移除这两个变量。把 `//:media` 换成项目中的目标。用 `anvix trace list` 确认记录中的进程号保持一致，检查 `anvix trace show` 中的执行和恢复次数。带自定义构建脚本的 Cargo 项目即使全部命中缓存，仍可能调用 Cargo 验证输入。
+
+```sh
+hyperfine --shell=none --warmup 3 --runs 25 \
+  'env -u HYPERFINE_ITERATION -u HYPERFINE_RANDOMIZED_ENVIRONMENT_OFFSET anvix build //:media'
+```
+
 ## 诊断日志
 
 构建计时和诊断日志都使用 Rust 的 `tracing`。性能报告只收集 Anvix 的构建 span，`RUST_LOG=off` 也会保留报告。用 `RUST_LOG` 按模块打开诊断日志。日志写入标准错误，标准输出仍可供脚本读取。日志与构建追踪独立，关闭追踪后也可以排查缓存问题。

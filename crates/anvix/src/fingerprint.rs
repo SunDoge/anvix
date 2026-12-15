@@ -81,7 +81,11 @@ impl Index {
             PRAGMA synchronous=NORMAL;
             CREATE TABLE IF NOT EXISTS files (
                 path BLOB PRIMARY KEY, stamp BLOB NOT NULL, digest BLOB NOT NULL
-            ) WITHOUT ROWID;",
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS cargo_artifacts (
+                slot TEXT PRIMARY KEY, checksum BLOB NOT NULL, record BLOB NOT NULL
+            ) WITHOUT ROWID;
+            BEGIN;",
         )?;
         *DB.lock().unwrap() = Some(db);
         Ok(Self)
@@ -151,11 +155,45 @@ pub fn digest(path: &Path, meta: &fs::Metadata) -> Result<blake3::Hash> {
         return Ok(digest);
     }
     let guard = DB.lock().unwrap();
-    guard
-        .as_ref()
-        .unwrap()
-        .prepare_cached("INSERT OR REPLACE INTO files VALUES(?,?,?)")?
+    let db = guard.as_ref().unwrap();
+    end_read(db)?;
+    db.prepare_cached("INSERT OR REPLACE INTO files VALUES(?,?,?)")?
         .execute(params![name, &before[..], digest.as_bytes().as_slice()])?;
     remember(before, digest);
     Ok(digest)
+}
+
+fn end_read(db: &Connection) -> Result<()> {
+    // One read snapshot avoids reopening the WAL for every cache hit.
+    // End it before writing so fresh digests still persist immediately.
+    if !db.is_autocommit() {
+        db.execute_batch("ROLLBACK")?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub fn cargo_record(slot: &str) -> Option<Vec<u8>> {
+    let guard = DB.lock().unwrap();
+    let (checksum, record): (Vec<u8>, Vec<u8>) = guard
+        .as_ref()?
+        .query_row(
+            "SELECT checksum, record FROM cargo_artifacts WHERE slot=?",
+            [slot],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok()?;
+    (blake3::hash(&record).as_bytes().as_slice() == checksum).then_some(record)
+}
+
+#[cfg(target_os = "linux")]
+pub fn save_cargo_record(slot: &str, record: &[u8]) -> Result<()> {
+    let guard = DB.lock().unwrap();
+    let db = guard.as_ref().unwrap();
+    end_read(db)?;
+    db.execute(
+        "INSERT OR REPLACE INTO cargo_artifacts VALUES(?,?,?)",
+        params![slot, blake3::hash(record).as_bytes().as_slice(), record],
+    )?;
+    Ok(())
 }

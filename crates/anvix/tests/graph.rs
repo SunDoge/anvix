@@ -2146,3 +2146,121 @@ fileGroup({ name: "output", srcs: [published, published] });
         "//:source\n//:published\n//:output\n"
     );
 }
+
+#[test]
+fn explicit_non_cargo_build_defers_metadata_but_still_checks_types() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let rules = r#"
+        genRule({name:"media",tool:"touch",out:"media",args:["{out}"]});
+        const player=cargoBinary({name:"player",bin:"player",deps:[":media"]});
+        alias({name:"launcher",actual:player});
+    "#;
+    let script = d.join("BUILD.ts");
+    fs::write(&script, rules).unwrap();
+    // The SDK can be built before the Cargo workspace is available.
+    cli(d, &["build", ":media"], true);
+    cli(d, &["build", "--no-daemon", ":media"], true);
+    for args in [&["build", ":launcher"][..], &["check"], &["build", ":all"]] {
+        assert!(cli(d, args, false).contains("missing Cargo manifest"));
+    }
+    fs::write(&script, format!("{rules}\nconst bad: number = 'bad';")).unwrap();
+    assert!(cli(d, &["build", ":media"], false).contains("TS2322"));
+    fs::write(&script, rules).unwrap();
+    fs::write(
+        d.join("Cargo.toml"),
+        "[package]\nname='player'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    fs::create_dir(d.join("src")).unwrap();
+    fs::write(d.join("src/main.rs"), "fn main() {}").unwrap();
+    cli(d, &["build", "--debug", ":launcher"], true);
+    cli(d, &["daemon", "stop"], true);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cargo_script_dep_info_revalidates_after_restart() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname='runner'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/main.rs"),
+        r#"fn main(){print!("{}",env!("MESSAGE"));}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("build.rs"),
+        r#"
+fn main(){
+    println!("cargo:rerun-if-env-changed=SDK");
+    println!("cargo:rerun-if-changed=message");
+    let sdk=std::fs::read_to_string(std::env::var("SDK").unwrap()).unwrap();
+    let message=std::fs::read_to_string("message").unwrap();
+    println!("cargo:rustc-env=MESSAGE={sdk}-{message}");
+}"#,
+    )
+    .unwrap();
+    fs::write(dir.join("message"), "one").unwrap();
+    fs::write(dir.join("data"), "sdk").unwrap();
+    let rules = r#"
+const sdk=genRule({name:"sdk",tool:"cp",srcs:["data"],args:["data","{out}"],out:"sdk"});
+cargoBinary({name:"runner",freshness:"depInfo",deps:[sdk],env:{SDK:"{dep:0}",CARGO_TARGET_DIR:".anvix/cargo"}});
+"#;
+    fs::write(dir.join("BUILD.ts"), rules).unwrap();
+    let run = |expected: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_anvix"))
+            .current_dir(dir)
+            .env_remove("RUSTC")
+            .env_remove("RUSTC_WRAPPER")
+            .env_remove("RUSTC_WORKSPACE_WRAPPER")
+            .args(["run", "--debug", ":runner"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);
+    };
+    for _ in 0..4 {
+        run("sdk-one");
+    }
+    assert_eq!(events(dir, "cargo", "dep-info"), 1);
+    cli(dir, &["daemon", "stop"], true);
+    run("sdk-one");
+    assert_eq!(events(dir, "cargo", "SQLite dep-info"), 1);
+    assert_eq!(events(dir, "cargo", "compile"), 0);
+    cli(dir, &["daemon", "stop"], true);
+    fs::write(dir.join("message"), "changed").unwrap();
+    run("sdk-changed");
+    assert_eq!(events(dir, "cargo", "compile"), 1);
+    fs::write(dir.join("data"), "new").unwrap();
+    run("new-changed");
+    assert_eq!(events(dir, "cargo", "compile"), 1);
+    for _ in 0..3 {
+        run("new-changed");
+    }
+    assert_eq!(events(dir, "cargo", "dep-info"), 1);
+    cli(dir, &["daemon", "stop"], true);
+    let db = rusqlite::Connection::open(dir.join(".anvix/fingerprints-v2.sqlite")).unwrap();
+    assert_eq!(
+        db.execute("UPDATE cargo_artifacts SET record=x'00'", [])
+            .unwrap(),
+        1
+    );
+    drop(db);
+    run("new-changed");
+    assert_eq!(events(dir, "cargo", "compile"), 1);
+    fs::write(dir.join("BUILD.ts"), rules.replace("depInfo", "cargo")).unwrap();
+    run("new-changed");
+    run("new-changed");
+    assert_eq!(events(dir, "cargo", "compile"), 1);
+    cli(dir, &["daemon", "stop"], true);
+}

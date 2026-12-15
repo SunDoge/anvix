@@ -33,7 +33,24 @@ The two options work independently. Standard builds keep separate snapshots. Eac
 
 ## Cargo metadata and artifacts
 
-The daemon reuses metadata. A native build may skip Cargo when the workspace has no writes and manifests, lockfiles, tool settings, artifacts and inputs listed in `.d` files are unchanged. Default mode still validates and restores snapshots. Cargo checks projects with custom build scripts, external path dependencies, compiler wrappers, rule environments, extra dependencies or cross-compilation. After changing external SDKs, header search paths or implicit inputs, use `--no-daemon` for fresh analysis.
+The daemon reuses metadata. A native build may skip Cargo when the workspace has no writes and manifests, lockfiles, tool settings, artifacts and inputs listed in `.d` files are unchanged. Default mode still validates and restores snapshots. By default, Cargo checks projects with custom build scripts, external path dependencies, compiler wrappers, rule environments, extra dependencies or cross-compilation. After changing external SDKs, header search paths or implicit inputs, use `--no-daemon` for fresh analysis.
+
+For native binaries with a `build.rs`, opt into `freshness: "depInfo"` only when the script declares all its inputs. In this example, `mediaSdk` is a generated SDK marker. Declare files with `cargo:rerun-if-changed` and environment variables with `cargo:rerun-if-env-changed`.
+
+```ts
+cargoBinary({
+  name: "player",
+  package: "plico-player",
+  locked: true,
+  freshness: "depInfo",
+  deps: [mediaSdk],
+  env: { PLAYER_LIB_DIR: "{depdir:0}/lib" },
+});
+```
+
+The Linux daemon fingerprints expanded environment values and dependency paths. It checks the Cargo `.d` file, listed inputs, output and tool configuration. SQLite stores the target, paths and fingerprints without raw environment values. After a restart it also checks workspace file and directory metadata. A scan exceeding 16,384 entries or an unverifiable record disables cross-process reuse. Look for `SQLite dep-info` in `anvix trace json` for hits and miss reasons.
+
+Undeclared system headers, tools or network inputs can cause stale results. Keep the default behavior for such scripts, or set `freshness: "cargo"` to invoke Cargo every time. Cross-compilation, compiler wrappers and out-of-workspace path dependencies still go through Cargo.
 
 Analysis calls `cargo metadata --format-version 1 --no-deps`. The plan indexes `cargoPackages` by package ID, with manifests, targets, features and member path dependencies in `localDependencies`. It preserves aliases, kinds, optional flags and platform conditions, excluding the full third-party graph. `anvix check` validates declarations and metadata. Use `cargo check` for Rust code. Cargo resolves dependencies and handles incremental compilation. Anvix selects artifacts from Cargo JSON by package and target and snapshots them.
 

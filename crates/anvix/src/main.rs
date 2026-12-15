@@ -572,7 +572,7 @@ fn execute_inner(
             return Ok(());
         }
         if op == "watch" {
-            let (lock, _index) = workspace()?;
+            let lock = workspace_lock()?;
             return scheduler::runtime()?.block_on(async {
                 let engine = engine::Engine::new().await;
                 watch(&engine, &targets, &lock, release, cross.as_ref(), &scope).await
@@ -713,13 +713,17 @@ fn execute_inner(
 }
 
 fn workspace() -> Result<(fs::File, fingerprint::Index)> {
+    Ok((workspace_lock()?, fingerprint::Index::open()?))
+}
+
+fn workspace_lock() -> Result<fs::File> {
     let lock = fs::File::create(".anvix/lock")?;
     {
         let _wait = trace::span("phase", "workspace lock");
         lock.lock()?;
     }
     fingerprint::begin(&lock)?;
-    Ok((lock, fingerprint::Index::open()?))
+    Ok(lock)
 }
 
 async fn watch(
@@ -760,6 +764,8 @@ async fn watch(
     watcher.watch(&root, RecursiveMode::Recursive)?;
     loop {
         let attempt = async {
+            // Release the SQLite snapshot before unlocking the workspace.
+            let _index = fingerprint::Index::open()?;
             let session = trace::Session::start("watch", targets, release, false, false);
             let graph = graph::Graph::selected(targets, "watch", cross, scope, release)?;
             let paths = engine.build(&graph, release, false).await?;

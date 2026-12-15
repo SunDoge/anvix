@@ -227,6 +227,7 @@ pub struct Graph {
 struct Loader<'a> {
     scripts: std::rc::Rc<frontend::Scripts>,
     fetch_sources: bool,
+    defer_cargo: bool,
     release: bool,
     cross: Option<&'a Cross>,
     packages: BTreeSet<String>,
@@ -250,12 +251,22 @@ impl Loader<'_> {
                 .load(dir, &self.graph.workspace)
                 .with_context(|| format!("loading //{pkg}:BUILD.ts"))?
         };
-        let rules = cargo::expand(
-            dir,
-            rules,
-            &mut self.graph.cargo_packages,
-            &self.graph.workspace,
-        )?;
+        // Explicit Cargo rules already declare their labels and edges. Only
+        // workspace imports need metadata to discover targets up front.
+        let rules = if self.defer_cargo
+            && !rules
+                .iter()
+                .any(|r| matches!(r.kind, Kind::CargoWorkspace(_)))
+        {
+            rules
+        } else {
+            cargo::expand(
+                dir,
+                rules,
+                &mut self.graph.cargo_packages,
+                &self.graph.workspace,
+            )?
+        };
         let rules = uv::expand(
             dir,
             rules,
@@ -385,6 +396,26 @@ impl Loader<'_> {
         Ok(key)
     }
 
+    // Resolve a package together so several binaries share one metadata call.
+    fn resolve_cargo(&mut self, pkg: &str) -> Result<()> {
+        let rules = self
+            .declarations
+            .iter()
+            .filter(|(name, rule)| package(name) == pkg && rule.kind.cargo().is_some())
+            .map(|(_, rule)| rule.clone())
+            .collect();
+        for rule in cargo::expand(
+            Path::new(pkg),
+            rules,
+            &mut self.graph.cargo_packages,
+            &self.graph.workspace,
+        )? {
+            self.declarations
+                .insert(label(pkg, &format!(":{}", rule.name))?, rule);
+        }
+        Ok(())
+    }
+
     fn load_reachable(&mut self) -> Result<()> {
         let mut pending: Vec<_> = self.graph.roots.iter().rev().cloned().collect();
         while let Some(label) = pending.pop() {
@@ -394,6 +425,15 @@ impl Loader<'_> {
             }
             if !self.declarations.contains_key(name) {
                 self.load(package(name))?;
+            }
+            if self.defer_cargo
+                && self
+                    .declarations
+                    .get(name)
+                    .and_then(|r| r.kind.cargo())
+                    .is_some_and(|o| o.package_id.is_empty())
+            {
+                self.resolve_cargo(package(name))?;
             }
             let mut rule = self
                 .declarations
@@ -499,6 +539,12 @@ impl Graph {
         let mut loader = Loader {
             scripts: frontend::Scripts::new(cross, release, &workspace),
             release,
+            defer_cargo: matches!(op, "build" | "run" | "package" | "inspect")
+                && !scope.active()
+                && !requests.is_empty()
+                && requests
+                    .iter()
+                    .all(|name| !name.ends_with(":all") && !name.ends_with("...")),
             fetch_sources: !matches!(op, "check" | "plan" | "query" | "affected"),
             cross,
             packages: Default::default(),

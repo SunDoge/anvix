@@ -36,6 +36,13 @@ impl Snapshot {
         self.0.insert(path.to_owned(), Some(fingerprint::stamp(&m)));
         Some(())
     }
+    #[cfg(target_os = "linux")]
+    pub fn stamps(&self) -> BTreeMap<PathBuf, Option<String>> {
+        self.0
+            .iter()
+            .map(|(path, stamp)| (path.clone(), stamp.map(|s| blake3::hash(&s).to_string())))
+            .collect()
+    }
     pub fn valid(&self) -> bool {
         self.0
             .iter()

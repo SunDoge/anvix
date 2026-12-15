@@ -1,6 +1,8 @@
 //! Cargo owns dependency resolution and compilation. Anvix imports workspace
 //! targets and declared path edges, without fetching the registry during plan.
 use super::*;
+#[cfg(target_os = "linux")]
+mod records;
 use allocative::Allocative;
 use cargo_metadata::{Message, Metadata, MetadataCommand, Package, Target};
 use graph::{Kind, Rule};
@@ -9,6 +11,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Allocative)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Options {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub freshness: Option<Freshness>,
     pub manifest: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub external_sources: Vec<String>,
@@ -35,6 +39,13 @@ pub struct Options {
     pub direct: bool,
     #[serde(skip)]
     manifests: Vec<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Allocative)]
+#[serde(rename_all = "camelCase")]
+pub enum Freshness {
+    Cargo,
+    DepInfo,
 }
 
 #[derive(Serialize)]
@@ -130,6 +141,7 @@ fn remember_artifact(opts: &Options, dir: &Path, binary: &Path) -> Option<Artifa
         inputs.file(p)?;
     }
     let depfile = binary.with_extension("d");
+    inputs.add(&depfile)?;
     let paths = incremental::dependencies(&depfile, binary.to_str()?)?;
     for p in paths {
         if !p.is_absolute() {
@@ -141,7 +153,6 @@ fn remember_artifact(opts: &Options, dir: &Path, binary: &Path) -> Option<Artifa
         return None;
     }
     inputs.add(binary)?;
-    inputs.add(&depfile)?;
     Some(Artifact {
         epoch: incremental::epoch()?,
         path: binary.to_owned(),
@@ -388,10 +399,11 @@ pub fn expand(
         let mut options = opts.clone();
         incremental::track(|state| {
             let paths = manifests(meta, state)?;
-            // Only local packages with known path edges and no custom build
-            // commands can be validated by Cargo's exported dep-info alone.
+            // Custom scripts may read undeclared inputs. The rule author
+            // must explicitly opt in to relying on their Cargo declarations.
             if meta.packages.iter().all(|p| {
-                !p.targets.iter().any(|t| t.is_custom_build())
+                (opts.freshness == Some(Freshness::DepInfo)
+                    || !p.targets.iter().any(|t| t.is_custom_build()))
                     && p.dependencies.iter().all(|dep| {
                         dep.path.as_ref().is_none_or(|path| {
                             meta.packages
@@ -530,6 +542,7 @@ pub fn build(
     release: bool,
     mut cmd: Command,
     links: &[&PathBuf],
+    fingerprint: &str,
     zig: bool,
 ) -> Result<PathBuf> {
     let waiting = trace::span("cargo", "output lock");
@@ -561,24 +574,69 @@ pub fn build(
     }
     static ARTIFACTS: LazyLock<quick_cache::sync::Cache<String, Arc<Artifact>>> =
         LazyLock::new(|| quick_cache::sync::Cache::new(128));
-    let eligible = opts.external_sources.is_empty()
+    let explicit = opts.freshness == Some(Freshness::DepInfo);
+    let eligible = opts.freshness != Some(Freshness::Cargo)
+        && incremental::epoch().is_some()
+        && opts.external_sources.is_empty()
         && !opts.manifests.is_empty()
         && !native
         && !zig
         && opts.target.is_none()
-        && opts.env.is_empty()
-        && cmd
-            .get_envs()
-            .all(|(k, _)| k == "PATH" || k == "RUSTUP_TOOLCHAIN")
+        && (explicit
+            || (opts.env.is_empty()
+                && cmd
+                    .get_envs()
+                    .all(|(k, _)| k == "PATH" || k == "RUSTUP_TOOLCHAIN")))
         && ["RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"]
             .iter()
-            .all(|k| env::var_os(k).is_none());
-    let id = key((name, opts, release, cmd.get_program().as_encoded_bytes()))?;
-    let binary = if eligible
-        && let Some(hit) = ARTIFACTS.get(&id)
-        && Some(hit.epoch) == incremental::epoch()
-        && hit.inputs.valid()
-    {
+            .all(|k| env::var_os(k).is_none() && !opts.env.contains_key(*k))
+        && [
+            "CARGO_HOME",
+            "RUSTUP_HOME",
+            "HOME",
+            "PATH",
+            "RUSTUP_TOOLCHAIN",
+        ]
+        .iter()
+        .all(|k| !opts.env.contains_key(*k));
+    // Use expanded environment values, including ANVIX_DEP_n SDK paths.
+    // Never persist the environment itself.
+    let environment = cmd
+        .get_envs()
+        .map(|(k, v)| (k.as_encoded_bytes(), v.map(|v| v.as_encoded_bytes())))
+        .collect::<Vec<_>>();
+    let id = key((
+        name,
+        opts,
+        release,
+        fingerprint,
+        cmd.get_program().as_encoded_bytes(),
+        environment,
+    ))?;
+    let dir = cmd.get_current_dir().and_then(|d| d.canonicalize().ok());
+    let memory = eligible.then(|| ARTIFACTS.get(&id)).flatten();
+    let hit = memory
+        .as_ref()
+        .filter(|entry| Some(entry.epoch) == incremental::epoch() && entry.inputs.valid())
+        .cloned();
+    #[cfg(target_os = "linux")]
+    let probe = if eligible && explicit && hit.is_none() {
+        records::Probe::new(name, release, &id)
+    } else {
+        None
+    };
+    #[cfg(target_os = "linux")]
+    let hit = hit.or_else(|| {
+        // A failed live validation must go back to Cargo, even if a
+        // previous process has left a record in the database.
+        if memory.is_some() {
+            return None;
+        }
+        let entry = Arc::new(probe.as_ref()?.restore(opts, dir.as_ref()?)?);
+        ARTIFACTS.insert(id.clone(), entry.clone());
+        Some(entry)
+    });
+    let binary = if let Some(hit) = hit {
         trace::span("cargo-target", name).record("outcome", "dep-info");
         trace::span("cargo", "dep-info").record("outcome", "hit");
         progress!("HIT", "{}", hit.path.display());
@@ -586,9 +644,13 @@ pub fn build(
     } else {
         let binary = artifact(&mut cmd, name, Some(&opts.package_id), opts.bin.as_deref())?;
         if eligible
-            && let Some(dir) = cmd.get_current_dir().and_then(|d| d.canonicalize().ok())
+            && let Some(dir) = dir
             && let Some(entry) = remember_artifact(opts, &dir, &binary)
         {
+            #[cfg(target_os = "linux")]
+            if let Some(probe) = probe {
+                probe.store(&entry);
+            }
             ARTIFACTS.insert(id, Arc::new(entry));
         }
         binary
