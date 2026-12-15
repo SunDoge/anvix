@@ -29,12 +29,18 @@ title: 从源码构建 Anvix
 | Crate              | 职责                                                   |
 | ------------------ | ------------------------------------------------------ |
 | `anvix`            | CLI、基于 petgraph 的依赖图、DICE 增量求值和任务调度   |
+| `anvix-package` | 压缩包与安装包、动态库分析和重定位 |
+| `anvix-cache` | 本地 CAS、SQLite 文件指纹、产物校验与恢复 |
+| `anvix-remote` | OpenDAL、HTTP、S3、REAPI 和 Zstandard 传输 |
+| `anvix-trace` | 构建追踪、缓存统计、报告和终端进度 |
 | `anvix-typescript` | tsrs 类型检查和增量编译                                |
-| `anvix-runtime`    | 内置 SDK、文件匹配和 QuickJS 执行环境                  |
-| `anvix-platform`   | 文件指纹、复制、目录发布、Linux 文件事件和服务进程管理 |
+| `anvix-runtime`    | 内置 SDK 和 QuickJS 执行环境                  |
+| `anvix-platform`   | 路径检查、文件匹配、复制、目录发布、Linux 文件事件和服务进程管理 |
 | `anvix-sources`    | Git 引用解析、共享对象缓存、补丁生成和源码导出         |
 
-用 `cargo test --workspace --locked` 测试全部成员，或用 `cargo test -p anvix-runtime` 单独测试一个库。
+CLI 选择构建目标并调度宿主工具。`anvix-package` 通过 CLI 传入的函数执行命令。`anvix-cache` 校验清单，调用 `anvix-remote` 传输对象。缓存和传输层都用 `anvix-trace` 记录耗时。单独测试这些库时不需要构建 CLI 或加载 QuickJS。
+
+用 `cargo test --workspace --locked` 测试全部成员，或用 `cargo test --locked -p anvix-package` 单独测试一个库。
 
 ## 仓库构建目标
 

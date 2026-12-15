@@ -1,6 +1,15 @@
 //! Read target imports as data. Only declared SDKs can supply runtime libraries.
-use super::*;
-use std::collections::{BTreeSet, VecDeque};
+use crate::Run;
+use anvix_platform as platform;
+use anvix_platform::files::safe;
+use anyhow::{Context as _, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 pub const TOOL: &str = "anvix:app";
 
@@ -39,9 +48,14 @@ fn filename(name: &str) -> Result<()> {
     Ok(())
 }
 pub fn validate(args: &[String], out: &str, count: usize) -> Result<()> {
+    ensure!(out == "app/.ready", "invalid app output");
+    validated(args, count).map(|_| ())
+}
+
+fn validated(args: &[String], count: usize) -> Result<Policy> {
     let p = parse(args)?;
     ensure!(
-        out == "app/.ready" && count == 1 + p.groups.len() + usize::from(p.pinned),
+        count == 1 + p.groups.len() + usize::from(p.pinned),
         "invalid app output or dependencies"
     );
     ensure!(
@@ -70,22 +84,18 @@ pub fn validate(args: &[String], out: &str, count: usize) -> Result<()> {
         filename(pattern)?;
         glob::Pattern::new(pattern)?;
     }
-    Ok(())
+    Ok(p)
 }
 
-pub fn backend(args: &[String]) -> Result<(PathBuf, String)> {
+pub fn required_tool(args: &[String]) -> Result<Option<&'static str>> {
     let p = parse(args)?;
-    let digest = toolchain::compiler_fingerprint()?;
-    if p.pinned || p.groups.is_empty() || p.os == "windows" {
-        return Ok((PathBuf::new(), digest));
-    }
-    let exe = find(if p.os == "linux" {
-        "patchelf"
+    Ok(if p.pinned || p.groups.is_empty() || p.os == "windows" {
+        None
+    } else if p.os == "linux" {
+        Some("patchelf")
     } else {
-        "install_name_tool"
-    })?;
-    let fingerprint = key((digest, hash(&exe)?))?;
-    Ok((exe, fingerprint))
+        Some("install_name_tool")
+    })
 }
 
 #[derive(Debug, PartialEq)]
@@ -134,19 +144,19 @@ fn read(path: &Path) -> Result<Binary> {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Library {
-    name: String,
-    kind: String,
+pub struct Library {
+    pub name: String,
+    pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    sdk: Option<String>,
+    pub sdk: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    source: Option<String>,
-    required_by: BTreeSet<String>,
+    pub source: Option<String>,
+    pub required_by: BTreeSet<String>,
 }
 #[derive(Serialize, Deserialize)]
-struct Report {
-    binary: String,
-    libraries: Vec<Library>,
+pub struct Report {
+    pub binary: String,
+    pub libraries: Vec<Library>,
 }
 
 impl Policy {
@@ -232,9 +242,9 @@ fn sdk_file(marker: &Path, dir: &str, name: &str, windows: bool) -> Result<PathB
     );
     Ok(file)
 }
-pub fn build(args: &[String], deps: &[PathBuf], tool: &Path, dest: &Path) -> Result<()> {
-    let p = parse(args)?;
-    let root = dest.parent().unwrap();
+pub fn build(run: Run, args: &[String], deps: &[PathBuf], tool: &Path, dest: &Path) -> Result<()> {
+    let p = validated(args, deps.len())?;
+    let root = dest.parent().context("missing app output directory")?;
     let windows = p.os == "windows";
     let mac = p.os == "macos";
     let (binary, lib) = match p.os.as_str() {
@@ -357,53 +367,9 @@ pub fn build(args: &[String], deps: &[PathBuf], tool: &Path, dest: &Path) -> Res
     Ok(())
 }
 
-pub fn inspect(analysis: cli::Analysis, json: bool) -> Result<()> {
-    let cli::Analysis {
-        mut selection,
-        cross,
-    } = analysis;
-    if let Some(dir) = selection.targets.first()
-        && !dir.starts_with(':')
-        && !dir.starts_with("//")
-        && Path::new(dir).is_dir()
-    {
-        env::set_current_dir(selection.targets.remove(0))?;
-    }
-    scheduler::select(selection.jobs)?;
-    ensure!(selection.targets.len() == 1, "inspect expects one target");
-    if graph::valid(&selection.targets[0]) {
-        selection.targets[0].insert(0, ':');
-    }
-    let release = selection.release || !selection.debug;
-    let scope = affected::Scope {
-        filter: selection.filter,
-        since: selection
-            .since
-            .or_else(|| selection.affected.then(|| "HEAD".into())),
-    };
-    let cross = cross.target.map(|target| Cross {
-        target,
-        zig: cross.zig,
-    });
-    fs::create_dir_all(".anvix")?;
-    let (_lock, _index) = workspace()?;
-    let session = trace::Session::start("inspect", &selection.targets, release, false, false);
-    let graph = graph::Graph::selected(
-        &selection.targets,
-        "inspect",
-        cross.as_ref(),
-        &scope,
-        release,
-    )?;
-    let node = &graph.nodes[graph.actual(&graph.roots[0])];
-    let products = scheduler::runtime()?.block_on(async {
-        engine::Engine::new()
-            .await
-            .build(&graph, release, false)
-            .await
-    })?;
-    let path = &products[0].path;
-    let report = if node.kind.is_app() {
+/// Read the staged report or inspect direct imports in a standalone binary.
+pub fn inspect(path: &Path, staged: bool) -> Result<Report> {
+    let report = if staged {
         serde_json::from_slice(&fs::read(path.with_file_name("libraries.json"))?)?
     } else {
         let binary = path.file_name().unwrap().to_string_lossy().into_owned();
@@ -420,20 +386,30 @@ pub fn inspect(analysis: cli::Analysis, json: bool) -> Result<()> {
             .collect();
         Report { binary, libraries }
     };
-    if json {
-        println!("{}", serde_json::to_string(&report)?);
-    } else {
-        println!("{}", report.binary);
-        for item in report.libraries {
-            println!(
-                "{:13} {} {} <- {}",
-                item.kind,
-                item.name,
-                item.sdk.unwrap_or_default(),
-                item.required_by.into_iter().collect::<Vec<_>>().join(", ")
-            );
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_relocation_tools_without_executing_target_code() {
+        for (os, pinned, expected) in [
+            ("linux", false, Some("patchelf")),
+            ("linux", true, None),
+            ("macos", false, Some("install_name_tool")),
+            ("windows", false, None),
+        ] {
+            let args = [serde_json::json!({
+                "os":os, "executable":"demo","pinned":pinned,
+                "groups":[{"id":"media","directory":"lib","patterns":["codec.*"],"required":true}],
+                "system":[],"exclude":[],"strict":true
+            })
+            .to_string()];
+            validate(&args, "app/.ready", 2 + usize::from(pinned)).unwrap();
+            assert_eq!(required_tool(&args).unwrap(), expected);
+            assert!(validate(&args, "app/.ready", 1).is_err());
         }
     }
-    session.finish();
-    Ok(())
 }

@@ -1,0 +1,22 @@
+[package]
+name = "anvix-package"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anvix-platform = { path = "../anvix-platform" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+blake3.workspace = true
+glob.workspace = true
+goblin = "0.10.7"
+sha2.workspace = true
+hex.workspace = true
+tempfile.workspace = true
+uuid.workspace = true
+tar.workspace = true
+flate2.workspace = true
+zip.workspace = true

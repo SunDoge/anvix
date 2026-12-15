@@ -1,6 +1,17 @@
 //! Cache-only subset of build.bazel.remote.execution.v2 and google.bytestream.
 //! Keep wire field numbers here so the CLI needs no protoc during bootstrap.
-use super::*;
+use crate::compression;
+use anvix_platform::files::safe;
+use anvix_trace as trace;
+use anyhow::{Context as _, Result, ensure};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
 use prost::Message;
 use sha2::{Digest as _, Sha256};
 use tonic::{
@@ -11,8 +22,15 @@ use tonic::{
 };
 use tonic_prost::ProstCodec;
 
+/// A logical output and its immutable local CAS file.
+pub struct Upload<'a> {
+    pub path: &'a Path,
+    pub source: PathBuf,
+    pub executable: bool,
+}
+
 #[derive(Clone, PartialEq, Message)]
-pub(super) struct Digest {
+pub struct Digest {
     #[prost(string, tag = "1")]
     hash: String,
     #[prost(int64, tag = "2")]
@@ -147,7 +165,7 @@ struct CacheCapabilities {
     supported_compressors: Vec<i32>,
 }
 
-pub(super) struct Client {
+pub struct Client {
     zstd: tokio::sync::OnceCell<bool>,
     channel: Channel,
     instance: String,
@@ -158,7 +176,7 @@ const READ: &str = "/google.bytestream.ByteStream/Read";
 const WRITE: &str = "/google.bytestream.ByteStream/Write";
 
 impl Client {
-    pub(super) fn open(url: &str) -> Result<Self> {
+    pub fn open(url: &str) -> Result<Self> {
         let address = reqwest::Url::parse(url)?;
         let host = address.host().context("missing REAPI host")?;
         let tls = address.scheme() == "grpcs";
@@ -224,7 +242,7 @@ impl Client {
             })
             .await
     }
-    pub(super) async fn fetch(&self, id: &str) -> Result<(Vec<u8>, BTreeMap<PathBuf, Digest>)> {
+    pub async fn fetch(&self, id: &str) -> Result<(Vec<u8>, BTreeMap<PathBuf, Digest>)> {
         let get = Get {
             instance: self.instance.clone(),
             action: Digest::action(id),
@@ -254,7 +272,7 @@ impl Client {
         Ok((result.stdout, files))
     }
 
-    pub(super) async fn read(&self, digest: &Digest, path: &Path, enabled: bool) -> Result<()> {
+    pub async fn read(&self, digest: &Digest, path: &Path, enabled: bool) -> Result<()> {
         ensure!(
             digest.size >= 0
                 && digest.hash.len() == 64
@@ -389,39 +407,39 @@ impl Client {
         Ok(())
     }
 
-    pub(super) async fn upload(
+    pub async fn upload(
         &self,
         id: &str,
-        entries: &Manifest,
-        dir: &Path,
+        entries: &[Upload<'_>],
+        manifest: &Path,
         level: u8,
     ) -> Result<()> {
         let mut files = vec![];
         let mut sent = BTreeMap::new();
         let mut encoder = compression::Encoder::new(level);
-        for (path, entry) in entries {
-            let digest = if let Some(d) = sent.get(&entry.digest) {
+        for entry in entries {
+            let digest = if let Some(d) = sent.get(&entry.source) {
                 Digest::clone(d)
             } else {
-                let src = blob(entry)?;
-                let digest = Digest::file(&src)?;
-                self.write(&digest, &src, &mut encoder).await?;
-                sent.insert(&entry.digest, digest.clone());
+                let digest = Digest::file(&entry.source)?;
+                self.write(&digest, &entry.source, &mut encoder).await?;
+                sent.insert(&entry.source, digest.clone());
                 digest
             };
             files.push(OutputFile {
-                path: path
+                path: entry
+                    .path
                     .to_str()
                     .context("non-UTF8 remote output")?
                     .replace(std::path::MAIN_SEPARATOR, "/"),
                 digest,
-                executable: entry.mode & 0o111 != 0,
+                executable: entry.executable,
             });
         }
         let result = ActionResult {
             files,
             exit_code: 0,
-            stdout: fs::read(dir.with_extension("json"))?,
+            stdout: fs::read(manifest)?,
         };
         let req = Update {
             instance: self.instance.clone(),

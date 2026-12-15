@@ -7,5 +7,5 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
-glob.workspace = true
+anvix-platform = { path = "../anvix-platform" }
 rquickjs = { version = "=0.11.0", features = ["loader"] }

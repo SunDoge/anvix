@@ -1,11 +1,24 @@
 //! Action manifests are committed last. CAS blobs never share a writable inode
 //! with action outputs, even when two different actions generate identical bytes.
-use super::*;
+use anvix_platform as platform;
+use anvix_platform::{files, files::safe};
+use anvix_trace::{self as trace, progress};
+use anyhow::{Context as _, Result, ensure};
+use fingerprint::hash;
 use progress::Action;
-use std::{io::Write, sync::Mutex};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 use tempfile::NamedTempFile;
+
+pub mod fingerprint;
 mod remote;
-pub use remote::Settings;
+pub use anvix_remote::Settings;
 use remote::{Outputs, shared};
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -152,7 +165,7 @@ pub fn reuse(label: &str, id: &str, name: &str) -> Option<PathBuf> {
 }
 
 fn log_reuse(label: &str, restored: bool) {
-    tracing::debug!(target_label = label, restored, "reusing cached action");
+    tracing::debug!(target: "anvix::cache", target_label = label, restored, "reusing cached action");
     progress::action(
         if restored {
             Action::Restore
@@ -183,7 +196,7 @@ fn cached_with_fetch(
     let cache = trace::span("cache", label);
     cache.record("key", id);
     cache.record("outcome", "failed");
-    tracing::trace!(target_label = label, key = id, "checking action cache");
+    tracing::trace!(target: "anvix::cache", target_label = label, key = id, "checking action cache");
     let stamp = dir.with_extension("json");
     let output = dir.join(name);
     if stamp.is_file() {
@@ -219,7 +232,7 @@ fn cached_with_fetch(
     };
     ensure!(output.is_file(), "missing output {}", output.display());
     store(&dir, &stamp, id, &entries)?;
-    tracing::debug!(target_label = label, outcome, "action completed");
+    tracing::debug!(target: "anvix::cache", target_label = label, outcome, "action completed");
     cache.record("outcome", outcome);
     Ok((output.canonicalize()?, entries))
 }
@@ -442,4 +455,43 @@ pub fn script(
         progress!("RESTORE", "{label} {}", file.display());
     }
     Ok(marker)
+}
+
+/// Stable action and manifest IDs share one canonical JSON encoding.
+pub fn key(x: impl Serialize) -> Result<String> {
+    Ok(blake3::hash(&serde_json::to_vec(&x)?).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn action_manifest_wire_format_stays_compatible() {
+        let entries = Manifest::from([(
+            PathBuf::from("out"),
+            Entry {
+                digest: "abc".into(),
+                mode: 0o755,
+            },
+        )]);
+        let legacy = br#"["action",{"out":{"digest":"abc","mode":493}}]"#;
+        assert_eq!(
+            key(("action", &entries)).unwrap(),
+            blake3::hash(legacy).to_string()
+        );
+    }
+
+    #[test]
+    fn invalid_blob_identifiers_cannot_escape_the_cas() {
+        for digest in ["../escape", "ab", "not a digest"] {
+            assert!(
+                blob(&Entry {
+                    digest: digest.into(),
+                    mode: 0o644
+                })
+                .is_err()
+            );
+        }
+    }
 }

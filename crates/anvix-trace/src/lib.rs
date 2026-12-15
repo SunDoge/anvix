@@ -1,13 +1,19 @@
 //! One Chrome trace per build. Only one build runs at a time in a process,
 //! including daemon requests. DICE and Rayon workers append completed slices.
-use super::*;
+pub mod fingerprints;
+pub mod progress;
+use anyhow::{Context as _, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
+    env, fs,
     io::{self, Write},
+    path::{Path, PathBuf},
     sync::{
         Mutex,
         atomic::{AtomicU64, Ordering::Relaxed},
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use tracing::{
@@ -22,6 +28,12 @@ use tracing_subscriber::{
     prelude::*,
     registry::LookupSpan,
 };
+
+#[derive(Serialize, Deserialize)]
+struct Cross {
+    target: String,
+    zig: bool,
+}
 
 const DIR: &str = ".anvix/traces";
 const KEEP: usize = 100;
@@ -57,7 +69,7 @@ struct Summary {
     hashed: u64,
     reused: u64,
     #[serde(default)]
-    fingerprint_hits: Option<fingerprint::Hits>,
+    fingerprint_hits: Option<fingerprints::Hits>,
     hashed_bytes: u64,
     dropped: usize,
 }
@@ -215,6 +227,7 @@ impl Session {
         release: bool,
         native: bool,
         daemon: bool,
+        jobs: usize,
     ) -> Self {
         let enabled = enabled();
         if enabled {
@@ -225,10 +238,10 @@ impl Session {
                 release,
                 native,
                 daemon,
-                jobs: scheduler::jobs(),
+                jobs,
                 ..Default::default()
             };
-            fingerprint::reset_stats();
+            fingerprints::reset_stats();
             *RECORD.lock().unwrap() = Some((
                 Instant::now(),
                 Report {
@@ -261,7 +274,7 @@ impl Drop for Session {
         s.success = self.success;
         s.duration_us = start.elapsed().as_micros() as u64;
         let hits;
-        (s.hashed, s.hashed_bytes, hits) = fingerprint::stats();
+        (s.hashed, s.hashed_bytes, hits) = fingerprints::stats();
         s.reused = hits.total();
         s.fingerprint_hits = Some(hits);
         if let Err(e) = save(report) {
@@ -270,9 +283,12 @@ impl Drop for Session {
     }
 }
 
-pub fn platform(c: &Cross) {
+pub fn platform(target: &str, zig: bool) {
     if let Some((_, report)) = RECORD.lock().unwrap().as_mut() {
-        report.anvix.cross = Some(c.clone());
+        report.anvix.cross = Some(Cross {
+            target: target.to_owned(),
+            zig,
+        });
     }
 }
 
@@ -289,7 +305,7 @@ fn now_us() -> u64 {
         .as_micros() as u64
 }
 
-pub(crate) fn history() -> Result<Vec<String>> {
+pub fn history() -> Result<Vec<String>> {
     let mut ids = vec![];
     ensure!(
         !Path::new(DIR).is_symlink(),
@@ -487,12 +503,7 @@ fn diff(before: Report, after: Report, out: &mut impl Write) -> io::Result<()> {
 }
 
 /// Inspect completed builds only. A query or check must not hide the last decision.
-pub fn explain(target: &str, json: bool) -> Result<()> {
-    let label = if graph::valid(target) {
-        format!("//:{target}")
-    } else {
-        graph::label("", target)?
-    };
+pub fn explain(label: String, json: bool) -> Result<()> {
     let mut latest = None;
     let mut previous = None;
     for id in history()? {
@@ -611,7 +622,17 @@ pub fn explain(target: &str, json: bool) -> Result<()> {
     }
     Ok(())
 }
-pub fn cli(args: Option<cli::Trace>) -> Result<()> {
+pub enum View {
+    List,
+    Show(Option<String>),
+    Json(Option<String>),
+    Diff {
+        before: Option<String>,
+        after: Option<String>,
+    },
+}
+
+pub fn display(args: View) -> Result<()> {
     match render(args, &mut io::stdout().lock()) {
         Err(e)
             if e.downcast_ref::<io::Error>()
@@ -622,10 +643,10 @@ pub fn cli(args: Option<cli::Trace>) -> Result<()> {
         result => result,
     }
 }
-fn render(args: Option<cli::Trace>, out: &mut impl Write) -> Result<()> {
+fn render(args: View, out: &mut impl Write) -> Result<()> {
     let ids = history()?;
     let read = |id: &str| -> Result<Report> { Ok(serde_json::from_slice(&fs::read(path(id))?)?) };
-    use cli::Trace::*;
+    use View::*;
     let get = |id: Option<String>| -> Result<&str> {
         match id {
             Some(id) => ids
@@ -640,7 +661,7 @@ fn render(args: Option<cli::Trace>, out: &mut impl Write) -> Result<()> {
         }
     };
     match args {
-        Some(List) => {
+        List => {
             for id in &ids {
                 match read(id) {
                     Ok(r) => r.summary(out)?,
@@ -648,7 +669,7 @@ fn render(args: Option<cli::Trace>, out: &mut impl Write) -> Result<()> {
                 }
             }
         }
-        Some(Diff { before, after }) => {
+        Diff { before, after } => {
             let (a, b) = match (before, after) {
                 (None, None) => (
                     ids.get(1).context("need two recorded builds")?.as_str(),
@@ -659,11 +680,34 @@ fn render(args: Option<cli::Trace>, out: &mut impl Write) -> Result<()> {
             };
             diff(read(a)?, read(b)?, out)?;
         }
-        Some(Json(r)) => {
-            io::copy(&mut fs::File::open(path(get(r.id)?))?, out)?;
+        Json(id) => {
+            io::copy(&mut fs::File::open(path(get(id)?))?, out)?;
         }
-        Some(Show(r)) => read(get(r.id)?)?.show(out)?,
-        None => read(get(None)?)?.show(out)?,
+        Show(id) => read(get(id)?)?.show(out)?,
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_previous_reports_and_render_cross_builds() {
+        let report: Report = serde_json::from_str(
+            r#"{
+            "traceEvents":[],
+            "anvix":{"id":"old","command":"build","targets":["//:player"],
+              "cross":{"target":"aarch64-unknown-linux-gnu","zig":true},
+              "release":true,"native":false,"daemon":true,"success":true,
+              "duration_us":1000,"hashed":0,"reused":0,"hashed_bytes":0,"dropped":0}
+        }"#,
+        )
+        .unwrap();
+        let mut output = Vec::new();
+        report.show(&mut output).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.contains("aarch64-unknown-linux-gnu zig //:player"));
+        assert!(text.contains("1.00 ms"));
+    }
 }

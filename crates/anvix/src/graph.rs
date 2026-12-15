@@ -107,7 +107,7 @@ impl Kind {
         matches!(self, Self::Genrule {tool, ..} if tool == runtime_libs::TOOL)
     }
     pub fn is_package(&self) -> bool {
-        matches!(self, Self::Genrule {tool, ..} if tool == packaging::TOOL)
+        matches!(self, Self::Genrule {tool, ..} if tool == archive::TOOL)
     }
 
     pub fn tag(&self) -> &'static str {
@@ -311,9 +311,9 @@ impl Loader<'_> {
                     .with_context(|| format!("app {name}"))?;
             }
             if let Kind::Genrule { tool, args, .. } = &rule.kind
-                && tool == packaging::TOOL
+                && tool == archive::TOOL
             {
-                packaging::validate(args, &rule.srcs).with_context(|| format!("package {name}"))?;
+                archive::validate(args, &rule.srcs).with_context(|| format!("package {name}"))?;
             }
             if let Some(cc) = rule.kind.cc() {
                 ensure!(
@@ -531,7 +531,7 @@ impl Graph {
     ) -> Result<Self> {
         if let Some(c) = cross {
             c.validate(op)?;
-            trace::platform(c);
+            trace::platform(&c.target, c.zig);
         }
         let _analysis = trace::span("phase", "graph analysis");
         let tests = op == "test";

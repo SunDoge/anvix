@@ -101,9 +101,12 @@ name = "anvix"
 version = "0.2.1"
 dependencies = [
  "allocative",
+ "anvix-cache",
+ "anvix-package",
  "anvix-platform",
  "anvix-runtime",
  "anvix-sources",
+ "anvix-trace",
  "anvix-typescript",
  "anyhow",
  "async-trait",
@@ -113,19 +116,13 @@ dependencies = [
  "derive_more",
  "dice",
  "flate2",
- "futures-util",
  "glob",
- "goblin",
  "hex",
  "indexmap",
  "jobserver",
- "mzstd",
  "notify",
- "opendal",
- "opendal-http-transport-reqwest",
  "pagable",
  "petgraph",
- "prost",
  "quick_cache",
  "rayon",
  "reqwest",
@@ -138,13 +135,48 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
- "tonic",
- "tonic-prost",
  "tracing",
- "tracing-subscriber",
  "usage-rs",
- "uuid",
  "yaml-rust2",
+ "zip",
+]
+
+[[package]]
+name = "anvix-cache"
+version = "0.2.1"
+dependencies = [
+ "anvix-platform",
+ "anvix-remote",
+ "anvix-trace",
+ "anyhow",
+ "blake3",
+ "glob",
+ "quick_cache",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "anvix-package"
+version = "0.2.1"
+dependencies = [
+ "anvix-platform",
+ "anyhow",
+ "blake3",
+ "flate2",
+ "glob",
+ "goblin",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "uuid",
  "zip",
 ]
 
@@ -153,6 +185,7 @@ name = "anvix-platform"
 version = "0.2.1"
 dependencies = [
  "anyhow",
+ "glob",
  "inotify",
  "rustix",
  "signal-hook",
@@ -161,11 +194,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "anvix-remote"
+version = "0.2.1"
+dependencies = [
+ "allocative",
+ "anvix-platform",
+ "anvix-trace",
+ "anyhow",
+ "futures-util",
+ "hex",
+ "mzstd",
+ "opendal",
+ "opendal-http-transport-reqwest",
+ "prost",
+ "reqwest",
+ "serde",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tonic",
+ "tonic-prost",
+ "uuid",
+]
+
+[[package]]
 name = "anvix-runtime"
 version = "0.2.1"
 dependencies = [
+ "anvix-platform",
  "anyhow",
- "glob",
  "rquickjs",
 ]
 
@@ -180,6 +237,18 @@ dependencies = [
  "serde_json",
  "tempfile",
  "url",
+]
+
+[[package]]
+name = "anvix-trace"
+version = "0.2.1"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

@@ -1,6 +1,8 @@
 //! Build output is scoped to the current client. The daemon serves one request at a time.
-use super::*;
+use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::{env, path::Path, time::Instant};
 use std::{
     fmt,
     io::{self, IsTerminal, Write},
@@ -14,12 +16,12 @@ use tracing_subscriber::{Layer, layer::Context};
 
 pub const TARGET: &str = "anvix::progress";
 
+#[macro_export]
 macro_rules! progress {
     ($label:literal, $($arg:tt)+) => {
         tracing::info!(name: $label, target: $crate::progress::TARGET, $($arg)+)
     };
 }
-pub(crate) use progress;
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
 pub struct Mode {
@@ -43,9 +45,9 @@ pub struct Counts {
 
 static STATE: Mutex<Option<(Mode, Counts)>> = Mutex::new(None);
 
-pub fn configure(s: &cli::Selection, json: bool) -> Result<()> {
+pub fn configure(verbose: bool, quiet: bool, color: Option<&str>, json: bool) -> Result<()> {
     let tty = io::stderr().is_terminal();
-    let color = match s.color.as_deref().unwrap_or("auto") {
+    let use_color = match color.unwrap_or("auto") {
         "always" => true,
         "never" => false,
         "auto" => {
@@ -55,15 +57,15 @@ pub fn configure(s: &cli::Selection, json: bool) -> Result<()> {
         _ => bail!("--color expects auto, always or never"),
     };
     let mode = Mode {
-        verbose: s.verbose,
-        quiet: s.quiet,
+        verbose,
+        quiet,
         json,
-        color,
-        cargo_color: match s.color.as_deref() {
-            Some("always" | "never") => Some(color),
+        color: use_color,
+        cargo_color: match color {
+            Some("always" | "never") => Some(use_color),
             _ => None,
         },
-        compact: tty && !s.verbose,
+        compact: tty && !verbose,
     };
     reset(mode, Counts::default());
     Ok(())

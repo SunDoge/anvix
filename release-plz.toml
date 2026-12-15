@@ -10,7 +10,16 @@ git_tag_name = "{{ package }}-v{{ version }}"
 [[package]]
 name = "anvix"
 changelog_path = "CHANGELOG.md"
-changelog_include = ["anvix-runtime", "anvix-sources", "anvix-platform", "anvix-typescript"]
+changelog_include = [
+    "anvix-cache",
+    "anvix-package",
+    "anvix-platform",
+    "anvix-remote",
+    "anvix-runtime",
+    "anvix-sources",
+    "anvix-trace",
+    "anvix-typescript",
+]
 changelog_update = true
 git_release_enable = true
 git_tag_name = "v{{ version }}"

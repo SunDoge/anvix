@@ -1,11 +1,18 @@
 //! Persistent fingerprints for one workspace. The project lock
 //! serializes writers across processes. Only the SQLite connection needs a global lock.
-use super::*;
+use anvix_platform as platform;
+use anvix_trace::{
+    self as trace,
+    fingerprints::{self, reset_stats, stats},
+    progress,
+};
+use anyhow::{Context as _, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::sync::{
     Mutex, OnceLock,
     atomic::{AtomicU64, Ordering::Relaxed},
 };
+use std::{env, fs, path::Path};
 
 // The worker handles exactly one workspace. Keep a bounded set of stable
 // fingerprints between requests, without keeping a SQLite connection open.
@@ -31,39 +38,7 @@ static DB: Mutex<Option<Connection>> = Mutex::new(None);
 static CUTOFF: AtomicU64 = AtomicU64::new(0);
 
 use platform::ctime;
-pub(super) use platform::stamp;
-static BYTES: AtomicU64 = AtomicU64::new(0);
-static HASHED: AtomicU64 = AtomicU64::new(0);
-static MEMORY_HITS: AtomicU64 = AtomicU64::new(0);
-static SQLITE_HITS: AtomicU64 = AtomicU64::new(0);
-
-#[derive(Serialize, Deserialize)]
-pub struct Hits {
-    pub memory: u64,
-    pub sqlite: u64,
-}
-
-impl Hits {
-    pub fn total(&self) -> u64 {
-        self.memory + self.sqlite
-    }
-}
-
-pub fn stats() -> (u64, u64, Hits) {
-    let hits = Hits {
-        memory: MEMORY_HITS.load(Relaxed),
-        sqlite: SQLITE_HITS.load(Relaxed),
-    };
-    (HASHED.load(Relaxed), BYTES.load(Relaxed), hits)
-}
-
-pub fn reset_stats() {
-    BYTES.store(0, Relaxed);
-    HASHED.store(0, Relaxed);
-    MEMORY_HITS.store(0, Relaxed);
-    SQLITE_HITS.store(0, Relaxed);
-}
-
+pub use platform::stamp;
 pub fn begin(lock: &fs::File) -> Result<()> {
     reset_stats();
     lock.set_len(0)?;
@@ -107,7 +82,7 @@ impl Drop for Index {
     }
 }
 
-pub(super) fn recent(meta: &fs::Metadata) -> bool {
+pub fn recent(meta: &fs::Metadata) -> bool {
     ctime(meta) >= CUTOFF.load(Relaxed)
 }
 
@@ -123,7 +98,7 @@ pub fn digest(path: &Path, meta: &fs::Metadata) -> Result<blake3::Hash> {
     let stable = !recent(meta);
     if stable && env::var_os("ANVIX_REHASH").is_none() {
         if let Some(digest) = HOT.get().and_then(|index| index.get(&before)) {
-            MEMORY_HITS.fetch_add(1, Relaxed);
+            fingerprints::memory_hit();
             return Ok(digest);
         }
         let guard = DB.lock().unwrap();
@@ -135,7 +110,7 @@ pub fn digest(path: &Path, meta: &fs::Metadata) -> Result<blake3::Hash> {
             && let Ok(digest) = blake3::Hash::from_slice(&bytes)
         {
             remember(before, digest);
-            SQLITE_HITS.fetch_add(1, Relaxed);
+            fingerprints::sqlite_hit();
             return Ok(digest);
         }
     }
@@ -149,8 +124,7 @@ pub fn digest(path: &Path, meta: &fs::Metadata) -> Result<blake3::Hash> {
         "file changed while hashing: {}",
         path.display()
     );
-    HASHED.fetch_add(1, Relaxed);
-    BYTES.fetch_add(meta.len(), Relaxed);
+    fingerprints::hashed(meta.len());
     if !stable {
         return Ok(digest);
     }

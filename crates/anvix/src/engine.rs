@@ -202,9 +202,9 @@ impl Input {
             ensure!(idx < rule.deps.len(), "invalid tool reference for {name}");
             (PathBuf::new(), String::new())
         } else if let Kind::Genrule { tool, args, .. } = &rule.kind
-            && tool == packaging::TOOL
+            && tool == archive::TOOL
         {
-            let (exe, digest) = packaging::backend(args)?;
+            let (exe, digest) = packaging::backend(archive::required_tool(args)?)?;
             // A chmod alone changes the executable permissions in the package.
             let modes = rule
                 .srcs
@@ -216,7 +216,7 @@ impl Input {
         } else if let Kind::Genrule { tool, args, .. } = &rule.kind
             && tool == runtime_libs::TOOL
         {
-            runtime_libs::backend(args)?
+            packaging::backend(runtime_libs::required_tool(args)?)?
         } else if tool == "tsrs" {
             (env::current_exe()?, toolchain::compiler_fingerprint()?)
         } else {
@@ -502,10 +502,10 @@ impl Input {
                     let dir = dir.canonicalize()?;
                     let dest = dir.join(out);
                     if tool == runtime_libs::TOOL {
-                        return runtime_libs::build(args, deps, &self.exe, &dest);
+                        return runtime_libs::build(run, args, deps, &self.exe, &dest);
                     }
-                    if tool == packaging::TOOL {
-                        return packaging::build(args, &sources, &pkg, &self.exe, &dest);
+                    if tool == archive::TOOL {
+                        return archive::build(run, args, &sources, &pkg, &self.exe, &dest);
                     }
                     if args.iter().any(|s| s.contains("{out}")) {
                         fs::create_dir_all(dest.parent().unwrap())?;

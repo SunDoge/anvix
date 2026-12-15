@@ -5,33 +5,31 @@ mod cli;
 mod cross;
 #[cfg(target_os = "linux")]
 mod daemon;
-use anvix_platform as platform;
-mod incremental;
-use anvix_typescript as typescript;
-use cross::Cross;
 mod editor;
 mod engine;
 mod frontend;
 mod graph;
+mod incremental;
 mod js;
 mod packaging;
-mod progress;
 mod projects;
 mod query;
-mod runtime_libs;
-use progress::progress;
 mod scheduler;
-use anvix_runtime::{files, files::safe, sdk};
 mod toolchain;
-mod trace;
 mod uv;
 mod workspace;
+
+use anvix_cache::{self as cache, action, fingerprint, key};
+use anvix_package::{archive, runtime as runtime_libs};
+use anvix_platform as platform;
+use anvix_platform::{files, files::safe};
+use anvix_runtime::sdk;
+use anvix_trace::{self as trace, progress};
+use anvix_typescript as typescript;
 use anyhow::{Context as _, Result, bail, ensure};
-use serde::{Deserialize, Serialize};
-mod cache;
-mod fingerprint;
-use cache::action;
+use cross::Cross;
 use fingerprint::hash;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     env, fs,
@@ -89,9 +87,6 @@ enum Asset {
     },
 }
 
-fn key(x: impl Serialize) -> Result<String> {
-    Ok(blake3::hash(&serde_json::to_vec(&x)?).to_string())
-}
 fn tree(p: &Path) -> Result<BTreeMap<PathBuf, String>> {
     let mut map = BTreeMap::new();
     for ent in fs::read_dir(p)? {
@@ -322,7 +317,15 @@ fn main() -> Result<()> {
             println!("anvix {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        Trace { command } => return trace::cli(command),
+        Trace { command } => {
+            return trace::display(match command {
+                None => trace::View::Show(None),
+                Some(cli::Trace::List) => trace::View::List,
+                Some(cli::Trace::Json(r)) => trace::View::Json(r.id),
+                Some(cli::Trace::Show(r)) => trace::View::Show(r.id),
+                Some(cli::Trace::Diff { before, after }) => trace::View::Diff { before, after },
+            });
+        }
         Tsconfig(dir) => return editor::run(dir.directory),
         #[cfg(not(target_os = "linux"))]
         Daemon { command } => {
@@ -402,7 +405,14 @@ fn main() -> Result<()> {
             }
             ("query", options)
         }
-        Explain { target, json } => return trace::explain(&target, json),
+        Explain { target, json } => {
+            let label = if graph::valid(&target) {
+                format!("//:{target}")
+            } else {
+                graph::label("", &target)?
+            };
+            return trace::explain(label, json);
+        }
         Plan(a) => ("plan", a.into()),
         Compdb(a) => ("compdb", a.into()),
         Watch(a) => ("watch", a.into()),
@@ -421,11 +431,11 @@ fn main() -> Result<()> {
         } => {
             ensure!(libs, "specify --libs");
             analysis.selection.quiet |= json;
-            progress::configure(&analysis.selection, false)?;
-            return runtime_libs::inspect(analysis, json);
+            analysis.selection.configure_progress(false)?;
+            return packaging::inspect(analysis, json);
         }
         Package { analysis, out_dir } => {
-            progress::configure(&analysis.selection, false)?;
+            analysis.selection.configure_progress(false)?;
             let start = Instant::now();
             let result = packaging::export(analysis, &out_dir.unwrap_or_else(|| "dist".into()));
             progress::finish(start, &result);
@@ -467,7 +477,10 @@ fn execute(
     query_options: cli::QueryOptions,
 ) -> Result<()> {
     let start = Instant::now();
-    progress::configure(&options.local.selection, op == "build" && options.json)?;
+    options
+        .local
+        .selection
+        .configure_progress(op == "build" && options.json)?;
     let result = execute_inner(op, options, program, query_options);
     if op == "build" {
         progress::finish(start, &result);
@@ -578,7 +591,8 @@ fn execute_inner(
                 watch(&engine, &targets, &lock, release, cross.as_ref(), &scope).await
             });
         }
-        let session = trace::Session::start(op, &targets, release, native, false);
+        let session =
+            trace::Session::start(op, &targets, release, native, false, scheduler::jobs());
         let (lock, index) = workspace()?;
         let mut graph = graph::Graph::selected(&targets, op, cross.as_ref(), &scope, release)?;
         if native {
@@ -660,7 +674,7 @@ fn execute_inner(
         "expected an existing project directory"
     );
     let args = args.chain(program);
-    let session = trace::Session::start(op, &[], false, false, false);
+    let session = trace::Session::start(op, &[], false, false, false, scheduler::jobs());
     let (lock, index) = workspace()?;
     let project = frontend::plan()?;
     if op == "check" {
@@ -766,7 +780,8 @@ async fn watch(
         let attempt = async {
             // Release the SQLite snapshot before unlocking the workspace.
             let _index = fingerprint::Index::open()?;
-            let session = trace::Session::start("watch", targets, release, false, false);
+            let session =
+                trace::Session::start("watch", targets, release, false, false, scheduler::jobs());
             let graph = graph::Graph::selected(targets, "watch", cross, scope, release)?;
             let paths = engine.build(&graph, release, false).await?;
             for (name, path) in graph.roots.iter().zip(paths) {

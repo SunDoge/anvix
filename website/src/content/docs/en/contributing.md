@@ -29,12 +29,18 @@ All crates share the workspace version and ship with the CLI.
 | Crate              | Responsibility                                                                              |
 | ------------------ | ------------------------------------------------------------------------------------------- |
 | `anvix`            | CLI, petgraph dependency graph, DICE incremental evaluation and scheduling                  |
+| `anvix-package` | Archives, installers, runtime library inspection and relocation |
+| `anvix-cache` | Local CAS, SQLite fingerprints, output verification and restoration |
+| `anvix-remote` | OpenDAL, HTTP, S3, REAPI and Zstandard transfers |
+| `anvix-trace` | Build traces, cache metrics, reports and terminal progress |
 | `anvix-typescript` | tsrs type checking and incremental compilation                                              |
-| `anvix-runtime`    | Embedded SDK, file matching and QuickJS runtime                                             |
-| `anvix-platform`   | File fingerprints, copying, directory publication, Linux file events and service management |
+| `anvix-runtime`    | Embedded SDK and QuickJS runtime                                             |
+| `anvix-platform`   | Path checks, file matching, copying, directory publication, Linux file events and service management |
 | `anvix-sources`    | Git ref resolution, shared object cache, patch generation and source export                 |
 
-Test all members with `cargo test --workspace --locked` or one library with `cargo test -p anvix-runtime`.
+The CLI selects targets and schedules host tools. `anvix-package` receives a command runner from the CLI. `anvix-cache` validates manifests and asks `anvix-remote` to transfer objects. Both use `anvix-trace` to report measurements. These libraries can be tested without building the CLI or loading QuickJS.
+
+Test all members with `cargo test --workspace --locked` or one library with `cargo test --locked -p anvix-package`.
 
 ## Repository targets
 

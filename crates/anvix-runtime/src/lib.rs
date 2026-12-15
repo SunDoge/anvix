@@ -1,5 +1,5 @@
 //! Execute compiled Anvix rules in a fresh QuickJS context.
-pub mod files;
+pub use anvix_platform::files;
 pub mod sdk;
 use anyhow::{Context as _, Result};
 use rquickjs::{

@@ -202,6 +202,7 @@ async fn build(engine: &engine::Engine, resident: &mut Resident, req: Request) -
         req.release,
         req.native,
         true,
+        scheduler::jobs(),
     );
     let (_lock, _index) = workspace()?;
     if !resident.changes.same_layout(files::ignored) {
@@ -219,7 +220,7 @@ async fn build(engine: &engine::Engine, resident: &mut Resident, req: Request) -
         let graph = &resident.graphs[0].1;
         trace::roots(&graph.roots);
         if let Some(c) = &req.cross {
-            trace::platform(c);
+            trace::platform(&c.target, c.zig);
         }
         graph
     } else {

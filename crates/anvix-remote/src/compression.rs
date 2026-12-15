@@ -1,8 +1,11 @@
 //! Compression is a transport detail. Never hash the encoded representation
 //! or replace the local CAS file, which can be reflinked into an action.
-use super::*;
+use anvix_trace as trace;
+use anyhow::Result;
 use mzstd::{Compressor, DecodeLimits, DecoderConfig, Decompressor, EncoderConfig, Level};
 use std::io::{self, Seek};
+use std::{fs, io::Read, path::Path};
+use tempfile::NamedTempFile;
 
 pub(super) const MIN_BYTES: u64 = 4096;
 
@@ -24,7 +27,7 @@ fn already_compressed(header: &[u8]) -> bool {
         || (header.starts_with(b"RIFF") && header.get(8..12) == Some(b"WEBP"))
 }
 
-pub(super) struct Encoder {
+pub struct Encoder {
     pub level: u8,
     codec: Option<Box<Compressor>>,
 }

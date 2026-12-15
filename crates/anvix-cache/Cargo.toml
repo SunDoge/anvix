@@ -1,0 +1,21 @@
+[package]
+name = "anvix-cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anvix-platform = { path = "../anvix-platform" }
+anvix-remote = { path = "../anvix-remote" }
+anvix-trace = { path = "../anvix-trace" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+blake3.workspace = true
+rusqlite = "0.40"
+quick_cache.workspace = true
+tracing.workspace = true
+tempfile.workspace = true
+glob.workspace = true
+tokio.workspace = true

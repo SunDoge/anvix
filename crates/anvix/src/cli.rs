@@ -519,3 +519,9 @@ pub fn query(
     }
     Ok(())
 }
+
+impl Selection {
+    pub fn configure_progress(&self, json: bool) -> anyhow::Result<()> {
+        anvix_trace::progress::configure(self.verbose, self.quiet, self.color.as_deref(), json)
+    }
+}
