@@ -26,14 +26,21 @@ jobs:
         with:
           cache: false
           build-warnings: warn
+      # The composite action installs cargo-semver-checks even with semver_check disabled.
+      - &install-release-plz
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: release-plz@0.3.172
+      - &git-config
+        uses: release-plz/git-config@59144859caf016f8b817a2ac9b051578729173c4
       - name: Release merged version changes
         id: release-plz
-        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
-        with:
-          command: release
-          version: 0.3.172
+        shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          result=$(release-plz release --git-token "$GITHUB_TOKEN" -o json)
+          jq -r '"releases_created=\(.releases | length > 0)"' <<< "$result" >> "$GITHUB_OUTPUT"
       - name: Resolve the CLI draft for this push or retry
         id: cli
         shell: bash
@@ -72,13 +79,15 @@ jobs:
     steps:
       - *checkout
       - *rust
+      - *install-release-plz
+      - *git-config
       - name: Create or update the release PR
-        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
-        with:
-          command: release-pr
-          version: 0.3.172
+        shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          release-plz release-pr --git-token "$GITHUB_TOKEN" \
+            --repo-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
 
   archive:
     needs: release
