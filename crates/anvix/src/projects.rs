@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::fmt::Write;
 
 const MARKERS: &[&str] = &[
+    "lisette.toml",
     "go.mod",
     "build.zig",
     "main.zig",
@@ -165,6 +166,16 @@ fn javascript(dir: &Path) -> Result<String> {
 pub fn script(dir: &Path, cross: Option<&Cross>, config: &workspace::Config) -> Result<String> {
     let dir = &Path::new(".").join(dir);
     let has = |file: &str| dir.join(file).is_file();
+    if has("lisette.toml") {
+        let build = if has("src/main.lis") {
+            "lisetteBinary({name:'app'});"
+        } else {
+            "lisetteLibrary({name:'build'});"
+        };
+        return Ok(format!(
+            "{build}\nlisetteCheck({{name:'check'}});\nlisetteTest({{name:'test'}});\n"
+        ));
+    }
     if has("go.mod") {
         return go(dir, cross, config);
     }

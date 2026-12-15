@@ -16,6 +16,7 @@ rules!(
     "cargo.ts",
     "uv.ts",
     "tools.ts",
+    "lisette.ts",
     "scripts.ts",
     "workspace.ts",
 );
@@ -41,6 +42,7 @@ modules!(
     "proto.ts",
     "rust.ts",
     "go.ts",
+    "lisette.ts",
     "git.ts",
     "http.ts",
     "external.ts",

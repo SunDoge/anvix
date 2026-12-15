@@ -424,3 +424,98 @@ alias({name:"self", actual:":self"});
     );
     run(d, &["check", ":leaf"], true);
 }
+
+#[test]
+fn lisette_discovers_projects_and_translates_cross_targets() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "lisette.toml",
+        "[project]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+    );
+    write(d, "src/lib.lis", "");
+    assert_eq!(run(d, &["query"], true), "//:build\n//:check\n//:test\n");
+    write(d, "src/main.lis", "");
+    let plan = run(
+        d,
+        &["plan", "--target", "aarch64-unknown-linux-gnu", ":app"],
+        true,
+    );
+    let plan: serde_json::Value = serde_json::from_str(&plan).unwrap();
+    let app = &plan["nodes"]["//:app"];
+    assert_eq!(app["tool"], "lis");
+    assert_eq!(app["env"]["CGO_ENABLED"], "0");
+    assert!(
+        app["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a == "linux/arm64")
+    );
+    run(d, &["init"], true);
+    assert!(
+        fs::read_to_string(d.join("BUILD.ts"))
+            .unwrap()
+            .contains("lisetteBinary")
+    );
+    run(d, &["check"], true);
+}
+
+#[test]
+fn lisette_sdk_checks_options_and_reserves_linker_output() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(d, "lisette.toml", "");
+    write(
+        d,
+        "WORKSPACE.ts",
+        r#"import {lisette} from "anvix/lisette";
+workspace({name:"demo",members:[]});
+lisette.toolchain({version:"0.13.2"});"#,
+    );
+    write(
+        d,
+        "BUILD.ts",
+        r#"import {binary, check, test} from "anvix/lisette";
+binary({name:"app", target:"windows/amd64", goFlags:["-ldflags=-s -w"]});
+check({name:"check", denyWarnings:true});
+test({name:"test",filter:"codec"});"#,
+    );
+    let plan = run(d, &["plan"], true);
+    let plan: serde_json::Value = serde_json::from_str(&plan).unwrap();
+    assert_eq!(
+        plan["workspace"]["toolchains"]["lis"]["provider"]["package"],
+        "lisette"
+    );
+    let nodes = &plan["nodes"];
+    assert_eq!(nodes["//:app"]["out"], "app.exe");
+    assert_eq!(
+        nodes["//:test"]["args"],
+        serde_json::json!(["test", ".", "--filter", "codec"])
+    );
+    assert_eq!(
+        nodes["//:check"]["args"],
+        serde_json::json!(["check", ".", "--deny", "warnings"])
+    );
+    assert!(
+        run(
+            d,
+            &["plan", "--target", "x86_64-unknown-linux-gnu", ":app"],
+            false
+        )
+        .contains("conflicts")
+    );
+    write(
+        d,
+        "BUILD.ts",
+        r#"lisetteBinary({name:"bad",target:"x86_64"});"#,
+    );
+    assert!(run(d, &["check"], false).contains("TS2322"));
+    write(
+        d,
+        "BUILD.ts",
+        r#"lisetteBinary({name:"bad",goFlags:["-o=other"]});"#,
+    );
+    assert!(run(d, &["check"], false).contains("output is managed"));
+}

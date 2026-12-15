@@ -101,12 +101,38 @@ HTTPS, HTTP and local file URLs are supported. Anvix infers ZIP, tar, tar.gz or 
 
 On first resolution Anvix generates `anvix.lock` in the root, recording versions, declaration digests and executable BLAKE3 hashes per host. Commit this file. An executable change under an unchanged declaration raises an error. Verify the source before removing that entry and resolving again. Declaration changes update corresponding entries. `ANVIX_LOCKED=1` blocks additions and updates. Locks do not cover every SDK file or system dynamic library. Download digests verify archives.
 
+## Lisette
+
+Run `anvix build` and `anvix test` next to `lisette.toml` without a build script. Use `anvix init` to customize the generated rules. To pin both tools in `WORKSPACE.ts`, declare the Lisette compiler and its Go backend.
+
+```ts
+import { go } from "anvix/go";
+import { lisette } from "anvix/lisette";
+
+workspace({ name: "demo" });
+lisette.toolchain({ version: "0.13.2" });
+go.toolchain({ version: "1.27.4" });
+```
+
+The default mise package is `lisette` and the executable is `lis`. You can also supply a system or archive provider. In `BUILD.ts`, declare separate targets for compilation, static checks and tests.
+
+```ts
+import { lisette } from "anvix/lisette";
+
+lisette.binary({ name: "app", target: "linux/amd64", goFlags: ["-trimpath"] });
+lisette.check({ name: "check", denyWarnings: true });
+lisette.test({ name: "test" });
+```
+
+Run `anvix test` for both checks and tests. The default inputs are `lisette.toml` and `src/**/*.lis`. When overriding `srcs`, include these and any local Go dependencies. Each `goFlags` item is one argument. Anvix owns the binary output path. Use `lisette.library` for projects without a main function. It verifies the library without producing an executable. Omit `target` for native builds or use the [CLI target triple](/en/cross/).
+
 ## Project discovery
 
 Existing BUILD.ts or build.ts declarations take precedence. Otherwise Anvix checks Cargo.toml, pyproject.toml and then these layouts in order. Both automatic rules and `anvix init` scripts undergo strict tsrs checks. Inspect targets with `anvix query` and commands with `anvix plan`. Combine rules in BUILD.ts for mixed projects.
 
 | Toolchain       | Discovery and defaults                                                                                                                      | BUILD.ts rules                        |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| Lisette | lisette.toml with src/main.lis builds :app. Libraries use :build. Both provide :check and :test | lisetteBinary, lisetteLibrary, lisetteCheck, lisetteTest |
 | Go              | go.mod uses go list to find main packages. Root maps to :app and cmd/server to :cmd.server. Tests run go test ./...                         | goBinary, goTest                      |
 | Zig             | build.zig uses zig build, zig build run and zig build test. Define run and test steps in the project. Also accepts main.zig or src/main.zig | zigBinary, zigTest                    |
 | Dart            | pubspec.yaml or main.dart compiles bin/*.dart and main.dart. A test/ directory enables tests                                                | dartBinary, dartTest                  |

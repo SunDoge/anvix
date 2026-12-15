@@ -238,7 +238,20 @@ impl Input {
             if tool == "go" && !managed.is_empty() {
                 managed.insert("GOTOOLCHAIN".into(), "local".into());
             }
-            let digest = graph.workspace.identity(tool, hash(&path)?)?;
+            let mut digest = graph.workspace.identity(tool, hash(&path)?)?;
+            // Lisette invokes Go by name, including during check and test.
+            if tool == "lis"
+                && let Some(go) = graph.workspace.resolve("go")?
+            {
+                managed.insert(
+                    "PATH".into(),
+                    workspace::tool_path(&go)?
+                        .into_string()
+                        .map_err(|_| anyhow::anyhow!("non-UTF-8 tool PATH"))?,
+                );
+                managed.insert("GOTOOLCHAIN".into(), "local".into());
+                digest = key((digest, graph.workspace.identity("go", hash(&go)?)?))?;
+            }
             (path, digest)
         };
         let tool_hash = if let Kind::JsTask(s) = &rule.kind {
@@ -312,6 +325,11 @@ impl Input {
                     value = value.replace("{target}", &cross.target);
                 }
                 if let Some((dir, dest)) = dir {
+                    if value.contains("{out:posix}") {
+                        // Nested word lists (lis --go-flags) need one quoted output argument.
+                        let quoted = dest.to_string_lossy().replace('\'', "'\\''");
+                        value = value.replace("{out:posix}", &format!("'{quoted}'"));
+                    }
                     value = value
                         .replace("{out}", &dest.to_string_lossy())
                         .replace("{dir}", &dir.to_string_lossy());

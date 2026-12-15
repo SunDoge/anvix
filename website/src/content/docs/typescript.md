@@ -20,6 +20,7 @@ rustBinary({ name: "cli", package: "cli" });
 | `anvix/cc`                                            | `binary`、`library`、`shared`、`test`       |
 | `anvix/cargo`                                         | `workspace`、`binary`、`library`、`test`    |
 | `anvix/uv`                                            | `workspace`、`sync`、`wheel`、`run`、`test` |
+| `anvix/lisette` | `binary`, `library`, `check`, `test` |
 | `anvix/go`、`anvix/zig`、`anvix/dart`、`anvix/dotnet` | `binary`、`test`                            |
 | `anvix/java`                                          | `binary`                                    |
 | `anvix/proto`                                         | `descriptor`                                |

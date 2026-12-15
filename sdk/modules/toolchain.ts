@@ -14,7 +14,7 @@ export type Exact<Shape, Input extends Shape> = Input &
 
 // Custom executables can be registered directly by their provider. Built-in
 // tools use their language module so release constraints cannot be bypassed.
-type Builtin = "rust" | "rustc" | "cargo" | "python" | "python3" | "bun" | "go" | "yq";
+type Builtin = "rust" | "rustc" | "cargo" | "python" | "python3" | "bun" | "go" | "lis" | "yq";
 export function namedProvider<const P extends Mise | System | ArchiveProvider>(provider: P) {
   return {
     ...provider,

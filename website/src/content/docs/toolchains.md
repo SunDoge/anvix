@@ -101,12 +101,38 @@ protoc.toolchain({ name: "protoc", version: "30.2" });
 
 首次解析工具时，Anvix 在根目录自动生成 `anvix.lock`，按宿主平台记录版本、声明摘要和可执行文件的 BLAKE3。建议将它纳入版本控制。同一声明下可执行文件发生变化时会报错，先核实来源，再删除对应条目并重新解析。修改声明会更新对应记录。设置 `ANVIX_LOCKED=1` 可禁止新增或更新条目。锁定范围不含系统动态库和 SDK 中的每个文件。归档本身由下载摘要校验。
 
+## Lisette
+
+在 `lisette.toml` 所在目录可以直接运行 `anvix build` 和 `anvix test`。需要自定义规则时运行 `anvix init`。在 `WORKSPACE.ts` 中可以同时固定 Lisette 编译器和它调用的 Go 工具链。
+
+```ts
+import { go } from "anvix/go";
+import { lisette } from "anvix/lisette";
+
+workspace({ name: "demo" });
+lisette.toolchain({ version: "0.13.2" });
+go.toolchain({ version: "1.27.4" });
+```
+
+默认通过 mise 安装 `lisette` 包，执行命令为 `lis`。也可指定 system 或 archive 提供程序。在 `BUILD.ts` 中分别声明编译、静态检查和测试目标。
+
+```ts
+import { lisette } from "anvix/lisette";
+
+lisette.binary({ name: "app", target: "linux/amd64", goFlags: ["-trimpath"] });
+lisette.check({ name: "check", denyWarnings: true });
+lisette.test({ name: "test" });
+```
+
+运行 `anvix test` 会执行静态检查和测试。默认输入为 `lisette.toml` 和 `src/**/*.lis`。覆盖 `srcs` 时请一并列出这些文件及本地 Go 依赖。`goFlags` 的每个元素是一个独立参数，二进制输出路径由 Anvix 管理。没有主函数的项目使用 `lisette.library` 验证库，不生成可执行文件。省略 `target` 时按本机平台构建，也可以传入[命令行目标三元组](/cross/)。
+
 ## 自动识别项目
 
 已有 BUILD.ts 或 build.ts 时优先使用项目声明。没有构建脚本时，先检查 Cargo.toml、pyproject.toml，再按下表顺序识别常用布局。下表的自动规则和 `anvix init` 生成的构建脚本都经过 tsrs 严格类型检查。使用 `anvix query` 查看目标，`anvix plan` 查看具体命令。混合项目可以直接在 BUILD.ts 中组合规则。
 
 | 工具链          | 自动识别和默认行为                                                                                                           | BUILD.ts 规则                          |
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| Lisette | 有 lisette.toml 和 src/main.lis 时构建 :app，库项目构建 :build，均提供 :check 和 :test | lisetteBinary、lisetteLibrary、lisetteCheck、lisetteTest |
 | Go              | go.mod，使用 go list 查找 main 包，根程序为 :app，cmd/server 为 :cmd.server，测试运行 go test ./...                          | goBinary、goTest                       |
 | Zig             | build.zig 使用 zig build、zig build run 和 zig build test，后两者需要项目定义对应步骤。也可直接使用 main.zig 或 src/main.zig | zigBinary、zigTest                     |
 | Dart            | pubspec.yaml 或 main.dart，编译 bin/*.dart 和 main.dart，有 test/ 时启用测试                                                 | dartBinary、dartTest                   |

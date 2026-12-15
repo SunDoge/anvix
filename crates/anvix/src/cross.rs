@@ -87,7 +87,23 @@ impl Cross {
                 out,
                 executable,
                 ..
-            } if tool == "go" && args.first().is_some_and(|a| a == "build") => {
+            } if matches!(tool.as_str(), "go" | "lis")
+                && args.first().is_some_and(|a| a == "build") =>
+            {
+                let go_env = self.go_env()?;
+                if tool == "lis" {
+                    let [(_, os), (_, arch), _] = go_env;
+                    let target = format!("{os}/{arch}");
+                    if let Some(index) = args.iter().position(|arg| arg == "--target") {
+                        ensure!(
+                            args.get(index + 1) == Some(&target),
+                            "{name}: Lisette target conflicts with --target {}",
+                            self.target
+                        );
+                    } else {
+                        args.extend(["--target".into(), target]);
+                    }
+                }
                 if *executable
                     && self.target.contains("-windows-")
                     && let Some(file) = out
@@ -95,7 +111,7 @@ impl Cross {
                 {
                     file.push_str(".exe");
                 }
-                for (k, v) in self.go_env()? {
+                for (k, v) in go_env {
                     ensure!(
                         env.get(k).is_none_or(|old| old == v),
                         "{name}: {k} conflicts with --target"

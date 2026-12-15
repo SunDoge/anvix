@@ -58,6 +58,7 @@ pub fn list(json: bool) -> Result<()> {
         "python3",
         "uv",
         "go",
+        "lis",
         "zig",
         "java",
         "javac",
