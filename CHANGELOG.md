@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/SunDoge/anvix/compare/v0.1.4...v0.2.0) - 2026-12-15
+
+### Added
+
+- *(lisette)* support Lisette toolchains, project discovery and cross-compilation
+- *(sources)* lock Git revisions and support local overrides and external targets
+- *(graph)* [**breaking**] add configurable targets and petgraph dependency queries
+- *(cargo)* support pinned external sources as stable path dependencies
+
 ## [0.1.4](https://github.com/SunDoge/anvix/compare/v0.1.3...v0.1.4) - 2026-12-14
 
 ### Added
