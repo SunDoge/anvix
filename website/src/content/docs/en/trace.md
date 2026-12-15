@@ -1,0 +1,46 @@
+---
+title: Build performance traces
+---
+
+Remote cache Zstd events appear under `compression`. Encoding reports original `bytes` and trial `compressed_bytes`, even when Anvix ultimately uploads raw data. Decoding time includes network waits.
+
+Each build saves Chrome Trace Event JSON in `.anvix/traces/` by default. Run these commands from the project root.
+
+```sh
+anvix trace                       # Latest duration, slow tasks and cache statistics
+anvix trace list                  # IDs by completion time, newest first
+anvix trace show <id>             # Inspect one trace
+anvix trace diff                  # Compare the latest two traces
+anvix trace diff <old> <new>      # Compare two IDs
+anvix trace json > build.json     # Export the latest trace or pass an ID after json
+```
+
+Use Open trace file in [Perfetto](https://ui.perfetto.dev/). Each track represents one Anvix worker. Durations include child tasks and workers can overlap. `diff` groups time by category and name, so adding rows overcounts elapsed time. In `traceEvents`, `ts` and `dur` use microseconds. `anvix` records the command, targets, mode, success, total duration and file digest statistics.
+
+- `phase` breaks down workspace lock waits, graph analysis, input checks and execution. `target` timing starts when dependencies are ready. `cargo` distinguishes metadata, output locks and compiler invocations. `fresh` indicates Cargo reused an artifact.
+- `graph reuse` indicates reuse of a checked graph. `cargo / metadata reuse`, `cargo / dep-info` and `cc / depfile` show skipped metadata queries, Cargo builds and C/C++ preprocessing respectively. `inputs / batch` distinguishes full hits, partial updates and first scans. External commands report total time without rustc internals.
+- `cache` records hits, restores, executions and failures. `verify` indicates daemon revalidation of the previous manifest. Use `snapshot`, `hash` and `io` to isolate snapshot, BLAKE3 and copying costs. Logical file sizes may exceed physical writes with copy-on-write.
+- Each build, check, plan, query, compdb, test and watch iteration gets a trace, including errors. Tests include execution. Runs stop timing before program launch. Daemon timing excludes client startup and queuing. Timing excludes trace writes. Killed processes may leave no trace.
+- Anvix keeps 100 traces locally through `clean`. Each holds up to 100,000 events, with omissions counted in `anvix.dropped`. Write failures produce warnings. Traces omit full command lines, environment variables and tool output. Review target and file names before sharing. Set `ANVIX_TRACE=0` to disable recording.
+
+## Compare builds
+
+Run both CLIs on the same Linux machine with equal concurrency. Omit the second path to measure only the current version.
+
+```sh
+./anvix build :anvix
+./anvix run //benchmarks:bench -- "$PWD/target/release/anvix" /path/to/baseline/anvix
+```
+
+Anvix type-checks the benchmark script and runs it from `benchmarks/`, so use absolute CLI paths. Temporary projects with 100, 1,000 and 10,000 targets measure cold builds, first warm builds, median time across five unchanged builds, a single leaf edit, restoration of a deleted output and full rebuilds after a shared input changes. File copies sharing upstream dependencies mainly measure scheduling and caching costs.
+
+PR checks build both revisions on one runner and report in the Actions summary. Wall includes CLI startup and communication. Engine measures server time from the trace. Peak is the daemon's peak resident memory so far. Queue sums scheduling waits across tasks and may exceed wall time. Unexpected execution or restore counts, incorrect sampled outputs and incomplete traces fail checks. Timing changes are informational because shared runners vary.
+
+## Diagnostic logs
+
+Build timing and diagnostics use Rust `tracing`. Performance reports collect only Anvix build spans and remain available with `RUST_LOG=off`. Select modules with `RUST_LOG`. Diagnostics go to stderr, leaving stdout available for scripts. You can debug cache behavior with tracing disabled.
+
+```sh
+ANVIX_TRACE=0 RUST_LOG=anvix::cache=trace anvix build
+RUST_LOG=anvix::scheduler=debug,anvix::daemon=debug anvix build
+```

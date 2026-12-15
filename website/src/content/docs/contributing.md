@@ -96,7 +96,7 @@ mise exec -- hk fix --from-ref origin/main
 
 ## 开发文档站
 
-文档使用 Astro Starlight，内容在 `website/src/content/docs/`。安装 mise 后，在仓库根目录运行以下命令。
+文档使用 Astro Starlight，中文页面放在 `website/src/content/docs/`，英文页面放在其 `en/` 子目录中。两种语言使用相同文件名，请同步更新。自定义首页和导航文案在 `website/src/ui.ts` 中维护。安装 mise 后，在仓库根目录运行以下命令。
 
 ```sh
 ./anvix run //website:dev

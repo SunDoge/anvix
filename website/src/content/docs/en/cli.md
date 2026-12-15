@@ -1,0 +1,148 @@
+---
+title: CLI and shell completion
+---
+
+## Common commands
+
+| Command                                    | Purpose                                                            |
+| ------------------------------------------ | ------------------------------------------------------------------ |
+| `anvix init`                               | Create build scripts in the current directory                      |
+| `anvix tsconfig`                           | Generate TypeScript editor configuration                           |
+| `anvix check`                              | Validate scripts and dependencies                                  |
+| `anvix fetch [name]`                       | Fetch [external sources](/en/external/) and apply patches          |
+| `anvix update [name]`                      | Update one or all Git branch and tag pins                          |
+| `anvix override [name directory]`          | List or set local overrides. Remove one with `--remove name`       |
+| `anvix patch name directory --output file` | Export staged changes. Use `--refresh` to replace a declared patch |
+| `anvix query`                              | List targets                                                       |
+| `anvix affected`                           | List targets affected by Git changes and their consumers           |
+| `anvix plan :app`                          | Inspect the build graph                                            |
+| `anvix build :app`                         | Build a target                                                     |
+| `anvix run :app -- --help`                 | Run a target and forward arguments                                 |
+| `anvix test`                               | Run default tests                                                  |
+| `anvix watch :app`                         | Rebuild when sources change                                        |
+| `anvix trace show`                         | Inspect the latest build timings                                   |
+
+## Find targets
+
+```sh
+anvix query --kind build           # Buildable targets
+anvix query --kind run             # Runnable targets
+anvix query --kind test            # Includes manual tests
+anvix query --kind cargo_binary    # Filter by rule type
+anvix query --json //...           # List the entire workspace as a JSON array
+```
+
+By default each line contains one label. `--json` returns `label`, rule `kind`, direct `deps` and supported `actions`. A target can support both build and run. Queries and shell completion use the same capability checks.
+
+## Query dependencies
+
+Try these commands from the Anvix repository root. Quote the expression so `query` receives one argument.
+
+```sh
+# List direct dependencies, excluding hello itself.
+anvix query examples/graph 'deps(:hello, 1) except :hello'
+
+# Which tests might a change to the source generator affect?
+anvix query examples/graph --kind test 'rdeps(//..., //lib:source)'
+
+# Why does hello depend on that generator?
+anvix query examples/graph 'somepath(:hello, //lib:source)'
+```
+
+The last command prints the labels in path order.
+
+```text
+//:hello
+//lib:greeting
+//lib:source
+```
+
+Anvix implements a subset of [Bazel query](https://bazel.build/query/language) over targets. Individual files and compile actions do not appear as separate nodes.
+
+| Expression                                 | Result                                                                        |
+| ------------------------------------------ | ----------------------------------------------------------------------------- |
+| `deps(x, n)`                               | Targets within n dependency edges of x, including x                           |
+| `rdeps(u, x, n)`                           | Reverse dependencies up to n steps from x within u and its dependency closure |
+| `somepath(x, y)`                           | A shortest path from x to y, or an empty result if unreachable                |
+| `allpaths(x, y)`                           | Distinct targets on any path from x to y                                      |
+| `x union y`, `x intersect y`, `x except y` | Union, intersection and difference. Short forms are `+`, `^` and `-`          |
+
+Omit n for unlimited depth or use zero for the starting set. Surround operators with spaces. They have equal precedence and evaluate left to right unless grouped with parentheses. Inside expressions, labels match only the specified targets. Plain `query :hello` includes transitive dependencies. `--kind` filters the final result.
+
+The default is `--output label`. `--output json` is equivalent to `--json` and preserves the original direct dependencies. `--output graph` emits Graphviz DOT with only the selected nodes and edges. Install Graphviz to render an SVG.
+
+```sh
+anvix query examples/graph --output graph 'allpaths(:all, //lib:source)' | dot -Tsvg > deps.svg
+```
+
+## Build output
+
+`anvix build` writes artifact paths to stdout and progress and summaries to stderr. Interactive terminals show the first five cache decisions, then update every 250 decisions. Redirect stderr for a full log. The summary counts entry targets separately from cache actions, which include script compilation and artifact snapshots. Reuse includes local hits, restores and remote hits.
+
+```sh
+anvix build :app                 # Compact terminal output
+anvix build -v :app              # Show every cache decision and Cargo argument
+anvix build -q :app              # Hide progress and successful paths, keep diagnostics
+anvix build --color never :app   # Disable color
+anvix build :app 2> build.log    # Save progress and diagnostics
+```
+
+`--color` accepts `auto`, `always` and `never`. The default `auto` colors terminal stderr unless `NO_COLOR=1` or `TERM=dumb` is set. Anvix forwards explicit color options to Cargo builds. Other tools control their own colors. `RUST_LOG` controls diagnostics and `ANVIX_TRACE` controls performance reports. Progress remains visible even with both off.
+
+## CI and AI agents
+
+```sh
+anvix build --json :app > build.ndjson
+jq -r 'select(.type == "artifact") | .path' build.ndjson
+anvix build -q --json :app       # Only artifact, error and summary events
+```
+
+`build --json` emits one JSON object per line and sends tool output to stderr. Dispatch on `type` and check the process exit code for success.
+
+| Type       | Fields                                                                                                                  |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `action`   | Cache action `name` and `status` such as HIT, RUN, RESTORE or REMOTE                                                    |
+| `progress` | Other progress `status` and `message`                                                                                   |
+| `artifact` | Target `label` and artifact `path`                                                                                      |
+| `error`    | Failure `message`                                                                                                       |
+| `summary`  | `success`, `duration_ms`, artifact-producing `targets`, `cache` counts and `reuse_percent` (null without cache actions) |
+
+## Explain cache decisions
+
+```sh
+anvix explain :app
+anvix explain --json //lib:core
+```
+
+Anvix finds the latest local trace for the target and compares action keys and input fingerprints with the previous build as needed. It neither rebuilds nor predicts the effect of pending edits. Cargo results and Anvix snapshots appear separately. A fingerprint combines files, tools and cache salts, so it cannot identify a specific file. Older traces without keys have limited comparisons. If tracing is disabled, run `ANVIX_TRACE=1 anvix build :app` first.
+
+## Select targets by Git changes
+
+```sh
+anvix affected
+anvix affected --since origin/main
+anvix plan --affected //...
+anvix build --affected //...
+anvix test --since HEAD~1 //...
+```
+
+`affected` scans the entire project by default and prints only affected root labels. Other commands keep their default scope unless given `//...`. `--affected` compares HEAD with the workspace, including staged, unstaged and non-ignored untracked files. Set a base with `--since`. To compare from the branch point, use `anvix affected --since "$(git merge-base HEAD origin/main)"`.
+
+Changes propagate through declared sources, headers, tool paths, local Cargo dependencies and JS package dependencies. Selected roots retain their unchanged prerequisites. No matching changes means no roots.
+
+Build scripts, lockfiles or unassigned changes may select all candidates. Changes in a uv member conservatively select uv targets. Declare every input and dependency for custom commands. Anvix cannot reliably infer undeclared reads. Keep a full test run in CI.
+
+## Shell completion
+
+Anvix uses usage-rs to generate parsing, help and completion from one declaration. Put `anvix` on `PATH` and choose the install command for your shell. Completion calls Anvix directly and needs no separate usage installation.
+
+```sh
+anvix help build
+anvix completion fish --install
+anvix completion bash --install
+anvix completion zsh --install
+```
+
+The installer prints the file location and activation instructions. Enable bash-completion for Bash. Omit `--install` to print the script to stdout. List supported shells with `anvix completion --help` or export KDL with `anvix __usage_spec__`.
+
+Run `anvix check` in a new project. Successful graph analysis refreshes `.anvix/completions-v1` for loaded packages. Completion filters labels by command and suggests `:app`, `//pkg:target`, common target triples and trace IDs. Tab reads local data without running scripts. Rerun check after rule changes. Use `anvix run :app -- --help` to forward help to the program.

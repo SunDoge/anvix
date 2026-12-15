@@ -1,0 +1,179 @@
+---
+title: External sources and patches
+---
+
+Declare sources in the root `WORKSPACE.ts` and reference them by name in any package's `BUILD.ts`. You can switch between Git and HTTP archives if the name and extracted layout stay the same.
+
+## Pin a Git commit
+
+```ts
+import { git } from "anvix/git";
+
+workspace({ name: "demo" });
+git.repository({
+  name: "hello",
+  url: "https://github.com/octocat/Hello-World.git",
+  commit: "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d",
+});
+```
+
+Anvix uses system Git to shallow-fetch a full 40-character SHA-1 commit ID. The server must support fetching by commit. For private repositories, use an address such as `ssh://git@host/team/repo.git` and configure SSH or a Git credential helper first. Keep credentials out of URLs.
+
+## Migrate from Git submodules
+
+Suppose your project keeps a codec library in `third_party/codec`. Check the recorded commit and remote first.
+
+```sh
+git ls-tree HEAD -- third_party/codec
+git config -f .gitmodules --get-regexp '^submodule\..*\.url$'
+```
+
+1. Copy the full ID from the first command's `160000 commit` line into `commit` in `git.repository`. Name the source `codec`. Convert relative paths or `git@host:team/repo.git` to an absolute URL such as `ssh://git@host/team/repo.git`.
+2. Run `anvix fetch codec`. Replace paths to `third_party/codec` with [source references](#reference-sources-in-buildts). If you trust the upstream build rules, you can also [reference their targets](#use-upstream-targets).
+3. Build and test in a fresh checkout with submodules uninitialized. Check CI, packaging scripts and editor settings for old paths. Save uncommitted work in the submodule before removing it.
+
+Use a [local override](#local-overrides) to develop in a separate checkout and [export patches](#maintain-patches) when ready.
+
+## Track a branch or tag
+
+Choose one of `commit`, `branch` or `tag`. Your team can track an internal branch in `WORKSPACE.ts` while building the same commit.
+
+```ts
+import { git } from "anvix/git";
+
+workspace({ name: "player" });
+git.repository({
+  name: "codec",
+  url: "ssh://git@example.com/team/codec.git",
+  branch: "main",
+  buildFile: true,
+});
+```
+
+On first use, Anvix resolves the branch or tag (including annotated tags), exports the source, verifies patches and records the URL, full Git ref and commit ID under `sources` in `anvix.lock`. Commit both files. Subsequent builds use the locked commit. Explicit `commit` pins need no lock entry.
+
+```sh
+anvix fetch codec
+anvix update codec
+anvix update
+ANVIX_LOCKED=1 anvix build
+```
+
+`update codec` updates one source. `update` refreshes all branches and tags and removes unused source locks. Anvix writes the lockfile once all selected sources pass fetching and patch verification. Remove their local overrides first. In CI, `ANVIX_LOCKED=1` prevents lockfile changes and local overrides. Set `ANVIX_OFFLINE=1` separately for offline builds.
+
+### Checkout options and caching
+
+- Regular Git fetches share bare repository objects by URL. Each workspace exports its own tree. Set `ANVIX_GIT_CACHE` to override `$XDG_CACHE_HOME/anvix/git` or `~/.cache/anvix/git`. Restrict private caches to trusted users.
+- `sparse: ["src", "include"]` uses Git cone mode, including immediate files in ancestor directories. Anvix requests blobs on demand. Transfer size depends on server filtering. Sparse checkouts use the workspace cache and exclude recursive submodules.
+- Enable `submodules: "recursive"` explicitly for trusted repositories only. LFS files in the main repository stay as pointers unless `lfs: true` enables system `git-lfs`. Prepare submodules and LFS online in each workspace first.
+- Symlinks are rejected by default. `symlinks: "copy"` expands relative internal links to ordinary files or directories and rejects absolute paths, escapes and cycles. Exports omit Git metadata.
+
+## Local overrides
+
+```sh
+anvix override codec ../codec
+anvix override
+anvix build
+anvix override --remove codec
+```
+
+Mappings live in `.anvix/overrides.json` and leave `WORKSPACE.ts` and locks intact. The next build snapshots the local directory, skipping upstream fetches and patches. Git checkouts include tracked and unignored new files. Plain directories skip `.git`, `.anvix`, `target`, `node_modules` and `.venv`. Overrides exclude symlinks and nested submodules. Rebuild manually after external edits because `watch` only monitors the workspace. Removing an override restores the locked version on the next build or `fetch`.
+
+## Use HTTP archives
+
+Replace the Git declaration with an archive of the same version. Checksums cover raw downloads and may change after repacking. Pin release assets and keep mirrors for production builds.
+
+```ts
+import { http } from "anvix/http";
+
+workspace({ name: "demo" });
+const commit = "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d";
+http.archive({
+  name: "hello",
+  urls: [`https://codeload.github.com/octocat/Hello-World/tar.gz/${commit}`],
+  format: "tar.gz",
+  sha256: "39a4b97b9d108782fa7466b07160a2c9227a7da07725ad4110c41be6014e4160",
+  stripPrefix: `Hello-World-${commit}`,
+});
+```
+
+- Anvix tries `urls` in order, moving on after download or checksum failures.
+- Supply one of `sha256`, `blake3` (hexadecimal) or `integrity` (`sha384-` followed by Base64).
+- ZIP, tar and tar.gz are supported. Set `format` if the first URL lacks a usable extension. `stripPrefix` keeps only the specified directory's contents.
+- Unpatched HTTP sources work without Git.
+
+## Reference sources in BUILD.ts
+
+```ts
+import { external } from "anvix/external";
+
+const hello = external("hello");
+genRule({
+  name: "readme",
+  srcs: [hello.path("README")],
+  tool: "cp",
+  args: ["{src:0}", "{out}"],
+  out: "README",
+});
+```
+
+`anvix build :readme` prepares the selected target's sources automatically. Paths are relative to the source root. Use `{src:0}` for the first input in command arguments. C/C++ rules also accept references in headers and include directories.
+
+```ts
+import { external } from "anvix/external";
+
+const codec = external("codec");
+ccLibrary({
+  name: "codec",
+  srcs: codec.glob(["src/**/*.c"], ["src/**/*_test.c"]),
+  hdrs: codec.glob(["include/**/*.h"]),
+  publicIncludes: [codec.path("include"), codec.root],
+});
+```
+
+`path()` and `root` just create references. `glob()` reads the patched file list and prepares sources immediately, even during `check`, `query` or `plan`. External `BUILD.ts` files are disabled by default.
+
+[Cargo path dependencies](/en/cargo/) can reference sources via `externalSources`. `anvix fetch` prepares a stable copy at `.anvix/external/by-name/<name>` and prints the original snapshot path.
+
+## Use upstream targets
+
+Set `buildFile: true` only for trusted build scripts. This enables root and nested packages in Git or HTTP sources. Suppose `lib/BUILD.ts` exports a public static library named `codec`.
+
+```ts
+import { external } from "anvix/external";
+
+const codec = external("codec");
+ccBinary({
+  name: "player",
+  srcs: ["main.cpp"],
+  deps: [codec.target("//lib:codec")],
+});
+```
+
+Use `codec.target(":codec")` for a root target. Anvix prepares packages on demand and checks TypeScript types and visibility. Upstream `//lib:codec` resolves from the external source root. Declare toolchains and other sources in the main project because upstream `WORKSPACE.ts` files are not merged automatically. Even `check` and `query` may fetch sources when loading targets.
+
+## Maintain patches
+
+Check out the locked commit separately, edit files and stage them with `git add`. Run the following in the main workspace.
+
+```sh
+anvix patch codec ../codec --output patches/codec.patch
+```
+
+Add `patches: ["patches/codec.patch"]` to the declaration and commit the patch. Use `--refresh` to rewrite a declared patch after further edits.
+
+```sh
+anvix patch codec ../codec --output patches/codec.patch --refresh
+```
+
+For stacked patches, stage all changes from the locked commit through the current layer. Anvix applies earlier layers in a temporary Git index, exports only the current difference and verifies the entire stack. New patches go last by default. Write to a `.patch` or `.diff` inside the workspace. HTTP sources also accept manually generated patches.
+
+Anvix runs system `git apply --no-index -p1` in array order in a temporary directory. On failure it reports the filename and discards the incomplete snapshot.
+
+```sh
+anvix fetch codec                 # Verify one source and print its local path
+anvix fetch                       # Prefetch all external sources
+ANVIX_OFFLINE=1 anvix build :player
+```
+
+Changing patch content or order creates a new snapshot. Downloaded upstream sources can be reused offline. Avoid editing `.anvix/external` directly. `anvix clean` removes exported snapshots but keeps upstream Git caches and verified archives.
