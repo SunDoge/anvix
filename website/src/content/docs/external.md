@@ -19,7 +19,50 @@ git.repository({
 
 Anvix 调用系统 Git 按完整的 40 位 SHA-1 提交 ID 浅拉取。服务端需要支持按提交拉取。使用私有仓库时可指定 `ssh://git@host/team/repo.git`，预先配置 SSH 或 Git 凭据助手。不要在 URL 中写入凭据。
 
-含子模块的项目需要显式设置 `submodules: "recursive"`。只对信任的仓库启用此选项。Git 源码导出时跳过 Git 元数据、拒绝符号链接，不自动下载 Git LFS 对象。
+## 跟踪分支或标签
+
+在 `commit`、`branch`、`tag` 中选择一个。可以在 `WORKSPACE.ts` 中跟踪内部仓库的分支，同时让团队使用同一个提交。
+
+```ts
+import { git } from "anvix/git";
+
+workspace({ name: "player" });
+git.repository({
+  name: "codec",
+  url: "ssh://git@example.com/team/codec.git",
+  branch: "main",
+  buildFile: true,
+});
+```
+
+首次需要源码时，Anvix 解析分支或标签（包括附注标签），导出并验证补丁，把 URL、完整 Git 引用和提交 ID 写入 `anvix.lock` 的 `sources`。把锁文件和声明一起提交。后续构建使用锁定的提交。直接指定 `commit` 的仓库无需另写版本锁。
+
+```sh
+anvix fetch codec
+anvix update codec
+anvix update
+ANVIX_LOCKED=1 anvix build
+```
+
+`update codec` 只更新指定来源。`update` 刷新所有分支和标签并清理不再使用的源码锁。所有选中来源都拉取成功且补丁验证通过后，才一次性写入锁文件。更新前先移除对应的本地覆盖。`ANVIX_LOCKED=1` 禁止更改锁文件和使用本地覆盖，适合 CI。离线构建另设 `ANVIX_OFFLINE=1`。
+
+### 检出选项与缓存
+
+- 常规 Git 拉取按 URL 共享裸仓库中的对象，工作区各自导出源码。默认缓存位置为 `$XDG_CACHE_HOME/anvix/git` 或 `~/.cache/anvix/git`，可设置 `ANVIX_GIT_CACHE`。私有仓库请使用仅可信用户可访问的目录。
+- `sparse: ["src", "include"]` 使用 Git 的 cone 模式，包含指定目录和祖先目录的直属文件。Anvix 请求按需下载文件内容，实际传输量取决于服务端的过滤支持。稀疏检出使用工作区缓存，不能同时开启递归子模块。
+- 含子模块的仓库需要显式设置 `submodules: "recursive"`。只对可信来源启用。主仓库中的 LFS 对象默认保留指针，设置 `lfs: true` 后使用系统 `git-lfs` 拉取。子模块和 LFS 需要先在当前工作区在线准备。
+- 默认拒绝符号链接。`symlinks: "copy"` 会将仓库内部的相对链接展开为普通文件或目录，拒绝绝对链接、越界和循环。导出的源码不包含 Git 元数据。
+
+## 本地联调
+
+```sh
+anvix override codec ../codec
+anvix override
+anvix build
+anvix override --remove codec
+```
+
+本地映射保存在 `.anvix/overrides.json`，不会修改 `WORKSPACE.ts` 或版本锁。下次构建使用本地目录的内容快照，跳过上游拉取和补丁。Git 工作副本包含已跟踪文件和未被忽略的新文件。普通目录会跳过 `.git`、`.anvix`、`target`、`node_modules` 和 `.venv`。本地覆盖不支持符号链接或嵌套子模块。修改工作区外的源码后重新执行构建，`watch` 不会自动监听外部目录。移除覆盖后，下一次构建或 `fetch` 恢复锁定版本。
 
 ## 使用 HTTP 压缩包
 
@@ -73,25 +116,49 @@ ccLibrary({
 });
 ```
 
-`path()` 和 `root` 只生成引用。`glob()` 需要读取打完补丁的文件列表，因此执行到该表达式时就会准备源码，包括 `check`、`query` 和 `plan`。外部目录中的 `BUILD.ts` 不会被执行。
+`path()` 和 `root` 只生成引用。`glob()` 需要读取打完补丁的文件列表，因此执行到该表达式时就会准备源码，包括 `check`、`query` 和 `plan`。默认不执行外部目录中的 `BUILD.ts`。
 
 [Cargo 路径依赖](/cargo/) 可以通过 `externalSources` 引用源码。`anvix fetch` 会在 `.anvix/external/by-name/<name>` 准备固定路径的副本，并继续输出原始快照路径。
 
-## 维护补丁
+## 引用上游构建目标
 
-在独立的上游工作副本中检出指定提交，修改文件并用 `git add` 暂存。回到 Anvix 工作区根目录导出补丁。
+只有信任上游构建脚本时才设置 `buildFile: true`。在 Git 或 HTTP 源码声明上启用后，可以引用该源码的根包或子包。比如上游在 `lib/BUILD.ts` 中定义了公开的 `codec` 静态库。
 
-```sh
-mkdir -p patches
-git -C ../hello diff --cached --binary HEAD > patches/hello.patch
+```ts
+import { external } from "anvix/external";
+
+const codec = external("codec");
+ccBinary({
+  name: "player",
+  srcs: ["main.cpp"],
+  deps: [codec.target("//lib:codec")],
+});
 ```
 
-在 `git.repository` 或 `http.archive` 的选项中加入 `patches: ["patches/hello.patch"]`，将补丁和 `WORKSPACE.ts` 一起提交。每个补丁应基于上一个补丁的结果生成。Anvix 在临时目录中按数组顺序调用系统 `git apply --no-index -p1`。应用失败时会报告文件名并丢弃未完成的快照。
+根包目标可写成 `codec.target(":codec")`。Anvix 按需准备外部包，检查其 TypeScript 类型和可见性。上游构建脚本中的 `//lib:codec` 从该源码的根目录解析。上游的 `WORKSPACE.ts` 不会自动合并，工具链和其他外部来源仍由主项目声明。加载目标时即使是 `check` 和 `query` 也可能拉取源码。
+
+## 维护补丁
+
+在独立工作副本中检出锁定的提交，修改文件并用 `git add` 暂存。在主工作区执行以下命令。
 
 ```sh
-anvix fetch hello                 # 验证一个来源并打印本地路径
+anvix patch codec ../codec --output patches/codec.patch
+```
+
+把 `patches: ["patches/codec.patch"]` 加入源码声明并提交补丁。再次修改后可以用 `--refresh` 重写已声明的补丁。
+
+```sh
+anvix patch codec ../codec --output patches/codec.patch --refresh
+```
+
+生成多层补丁时，暂存区应包含从锁定提交到当前补丁为止的全部更改。Anvix 使用临时 Git 索引计算前面几层的结果，只导出当前层的差异，并验证完整补丁栈。新补丁默认追加到已有补丁之后。输出路径应在工作区内，以 `.patch` 或 `.diff` 结尾。HTTP 来源也可以使用手工生成的补丁。
+
+Anvix 在临时目录中按数组顺序调用系统 `git apply --no-index -p1`。应用失败时会报告文件名并丢弃未完成的快照。
+
+```sh
+anvix fetch codec                 # 验证一个来源并打印本地路径
 anvix fetch                       # 预取全部外部源码
-ANVIX_OFFLINE=1 anvix build :readme
+ANVIX_OFFLINE=1 anvix build :player
 ```
 
 修改补丁内容或顺序会生成新的快照，可离线复用已下载的上游源码。请勿直接编辑 `.anvix/external`。运行 `anvix clean` 会清理导出的快照并保留上游 Git 缓存和已校验的压缩包。

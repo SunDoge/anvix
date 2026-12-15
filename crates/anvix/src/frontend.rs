@@ -267,6 +267,13 @@ impl Scripts {
     fn setting(self: &Rc<Self>, caller: &str, key: &str) -> Result<String> {
         let name = graph::label(caller, key)?;
         let dir = Path::new(graph::package(&name));
+        ensure!(
+            !dir.starts_with(".anvix")
+                || (caller.starts_with(".anvix/external/by-name/")
+                    && dir
+                        .starts_with(Path::new(caller).components().take(4).collect::<PathBuf>())),
+            "external settings must be declared in their own package"
+        );
         if !self.conditions.borrow().contains_key(dir) {
             let rules = self
                 .read(dir, None)

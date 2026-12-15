@@ -45,7 +45,17 @@ function glob(include: readonly string[], exclude: readonly string[] = []): stri
 }
 
 function __reference(source: Source): string {
-  return typeof source === "string" ? source : source.label;
+  const label = typeof source === "string" ? source : source.label;
+  // An absolute label inside an imported BUILD.ts belongs to that source.
+  if (
+    !label.startsWith("//") ||
+    !__package.startsWith(".anvix/external/by-name/") ||
+    label.startsWith("//.anvix/") ||
+    label.startsWith("//visibility:")
+  )
+    return label;
+  const root = __package.split("/").slice(0, 4).join("/");
+  return "//" + root + (label.startsWith("//:") ? "" : "/") + label.slice(2);
 }
 
 let __visibility: readonly Visibility[] | undefined;
@@ -71,7 +81,7 @@ function emitTarget(kind: string, target: Target & { hdrs?: readonly Source[] })
     ...target,
     kind,
     deps,
-    visibility: target.visibility ?? __visibility,
+    visibility: (target.visibility ?? __visibility)?.map(__reference),
     srcs: target.srcs?.map(__reference),
     hdrs: target.hdrs?.map(__reference),
   });

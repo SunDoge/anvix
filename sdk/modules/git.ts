@@ -1,15 +1,23 @@
 import type { SourceOptions } from "./external.ts";
 import type { Exact } from "./toolchain.ts";
 
-export interface GitRepository extends SourceOptions {
-  readonly url: `${"https" | "http" | "ssh" | "file"}://${string}`;
-  readonly commit: string;
-  readonly submodules?: "recursive";
-}
+type Revision =
+  | { readonly commit: string; readonly branch?: never; readonly tag?: never }
+  | { readonly branch: string; readonly tag?: never; readonly commit?: never }
+  | { readonly tag: string; readonly branch?: never; readonly commit?: never };
+
+export type GitRepository = SourceOptions &
+  Revision & {
+    readonly url: `${"https" | "http" | "ssh" | "file"}://${string}`;
+    readonly submodules?: "recursive";
+    readonly sparse?: readonly [string, ...string[]];
+    readonly lfs?: boolean;
+    readonly symlinks?: "copy";
+  };
 
 export const git = {
   repository<const T extends GitRepository>(options: Exact<GitRepository, T>) {
-    const { name, patches, ...source } = options;
-    __emit({ kind: "external", name, patches, source: { ...source, kind: "git" } });
+    const { name, patches, buildFile, ...source } = options;
+    __emit({ kind: "external", name, patches, buildFile, source: { ...source, kind: "git" } });
   },
 };

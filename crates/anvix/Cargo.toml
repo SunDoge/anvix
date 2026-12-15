@@ -5,6 +5,7 @@ license.workspace = true
 version.workspace = true
 [dependencies]
 anvix-platform = { path = "../anvix-platform" }
+anvix-sources = { path = "../anvix-sources" }
 anvix-runtime = { path = "../anvix-runtime" }
 anvix-typescript = { path = "../anvix-typescript" }
 serde = { version = "1", features = ["derive"] }

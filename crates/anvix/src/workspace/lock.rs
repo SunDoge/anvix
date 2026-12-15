@@ -1,4 +1,4 @@
-//! Record tools actually used, per host. The workspace lock covers processes,
+//! Git revisions are shared across platforms. Tool resolutions are per host. The workspace lock covers processes,
 //! the mutex serializes independent tools being resolved on Rayon.
 use super::*;
 use std::io::Write;
@@ -14,12 +14,13 @@ struct Resolution {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Lock {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sources: BTreeMap<String, git::Pin>,
     format: u32,
     hosts: BTreeMap<String, BTreeMap<String, Resolution>>,
 }
 
 pub(super) fn verify(name: &str, pin: &Pin, path: &Path) -> Result<()> {
-    static WRITER: Mutex<()> = Mutex::new(());
     let mut executables = BTreeMap::new();
     if name == "rust" {
         executables.insert("cargo".into(), hash(path)?);
@@ -36,17 +37,7 @@ pub(super) fn verify(name: &str, pin: &Pin, path: &Path) -> Result<()> {
         executables,
     };
     let _guard = WRITER.lock().unwrap();
-    let file = Path::new("anvix.lock");
-    ensure!(!file.is_symlink(), "refusing symlinked anvix.lock");
-    let mut lock = if file.try_exists()? {
-        serde_json::from_slice::<Lock>(&fs::read(file)?).context("invalid anvix.lock")?
-    } else {
-        Lock {
-            format: 1,
-            hosts: BTreeMap::new(),
-        }
-    };
-    ensure!(lock.format == 1, "unsupported anvix.lock format");
+    let mut lock = read()?;
     let host = format!(
         "{}-{}{}",
         env::consts::ARCH,
@@ -72,9 +63,59 @@ pub(super) fn verify(name: &str, pin: &Pin, path: &Path) -> Result<()> {
         "anvix.lock needs an update for {name}"
     );
     tools.insert(name.into(), resolution);
+    write(&lock)
+}
+
+static WRITER: Mutex<()> = Mutex::new(());
+fn read() -> Result<Lock> {
+    let file = Path::new("anvix.lock");
+    ensure!(!file.is_symlink(), "refusing symlinked anvix.lock");
+    let lock = if file.try_exists()? {
+        serde_json::from_slice::<Lock>(&fs::read(file)?).context("invalid anvix.lock")?
+    } else {
+        Lock {
+            format: 1,
+            sources: BTreeMap::new(),
+            hosts: BTreeMap::new(),
+        }
+    };
+    ensure!(lock.format == 1, "unsupported anvix.lock format");
+    Ok(lock)
+}
+
+fn write(lock: &Lock) -> Result<()> {
+    let file = Path::new("anvix.lock");
     let mut temp = tempfile::NamedTempFile::new_in(".")?;
-    serde_json::to_writer_pretty(&mut temp, &lock)?;
+    serde_json::to_writer_pretty(&mut temp, lock)?;
     writeln!(temp)?;
     temp.persist(file)?;
     Ok(())
+}
+
+pub(super) fn source(name: &str, repo: &git::Repository) -> Result<Option<git::Pin>> {
+    let _guard = WRITER.lock().unwrap();
+    let pin = read()?.sources.remove(name).filter(|p| repo.matches(p));
+    ensure!(
+        pin.is_some() || env::var("ANVIX_LOCKED").as_deref() != Ok("1"),
+        "anvix.lock needs an update for {name}"
+    );
+    Ok(pin)
+}
+
+pub(super) fn save_sources(pins: BTreeMap<String, git::Pin>, replace: bool) -> Result<()> {
+    let _guard = WRITER.lock().unwrap();
+    let mut lock = read()?;
+    if replace && lock.sources == pins {
+        return Ok(());
+    }
+    ensure!(
+        env::var("ANVIX_LOCKED").as_deref() != Ok("1"),
+        "cannot update anvix.lock in locked mode"
+    );
+    if replace {
+        lock.sources = pins;
+    } else {
+        lock.sources.extend(pins);
+    }
+    write(&lock)
 }

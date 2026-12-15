@@ -54,7 +54,13 @@ function configSetting<const N extends string>({
   const matches = keys.every((key) => current[key] === values[key]);
   __settings.set(label, { values: { ...values }, matches });
   __settings.set(`//${__package}${label}`, __settings.get(label)!);
-  __emit({ kind: "config_setting", name, values, matches, visibility: visibility ?? __visibility });
+  __emit({
+    kind: "config_setting",
+    name,
+    values,
+    matches,
+    visibility: (visibility ?? __visibility)?.map(__reference),
+  });
   return label;
 }
 
@@ -65,8 +71,15 @@ function select<const T extends Record<string, unknown>>(
   const matches: string[] = [];
   for (const key of Object.keys(cases)) {
     if (key === fallback) continue;
-    if (!__settings.has(key) && key.startsWith("//") && !key.startsWith(`//${__package}:`)) {
-      __settings.set(key, JSON.parse(__readSetting(key)) as Condition);
+    const resolved = __reference(key);
+    if (resolved !== key && __settings.has(resolved))
+      __settings.set(key, __settings.get(resolved)!);
+    if (
+      !__settings.has(key) &&
+      resolved.startsWith("//") &&
+      !resolved.startsWith(`//${__package}:`)
+    ) {
+      __settings.set(key, JSON.parse(__readSetting(resolved)) as Condition);
     }
     const condition = __settings.get(key);
     if (!condition) throw Error("unknown configSetting " + key);

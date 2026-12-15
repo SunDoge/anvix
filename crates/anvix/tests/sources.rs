@@ -1,0 +1,248 @@
+#![cfg(unix)]
+use std::{fs, path::Path, process::Command};
+use tempfile::tempdir;
+
+fn git(d: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(d)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "tag.gpgSign=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+fn cli(d: &Path, args: &[&str], success: bool) -> String {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_anvix"));
+    cmd.current_dir(d)
+        .env("ANVIX_GIT_CACHE", d.parent().unwrap().join("mirror"))
+        .env_remove("ANVIX_CACHE_URL");
+    for arg in args {
+        match *arg {
+            "offline" => cmd.env("ANVIX_OFFLINE", "1"),
+            "locked" => cmd.env("ANVIX_LOCKED", "1"),
+            _ => cmd.arg(arg),
+        };
+    }
+    let out = cmd.output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.success(), success, "{args:?}: {err}");
+    if success {
+        String::from_utf8(out.stdout).unwrap()
+    } else {
+        err.into_owned()
+    }
+}
+fn fixture(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let repo = root.join("upstream");
+    let d = root.join("app");
+    fs::create_dir_all(repo.join("src")).unwrap();
+    fs::create_dir_all(repo.join("other")).unwrap();
+    fs::create_dir(&d).unwrap();
+    fs::write(repo.join("src/value"), "first\n").unwrap();
+    fs::write(repo.join("other/value"), "unused").unwrap();
+    fs::write(
+        repo.join("BUILD.ts"),
+        r#"fileGroup({name:"data",srcs:["src/value"]});"#,
+    )
+    .unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "one"]);
+    git(&repo, &["tag", "-a", "v1", "-m", "tag"]);
+    fs::write(d.join("BUILD.ts"),r#"
+import {external} from "anvix/external";
+const dep=external("dep");
+genRule({name:"copy",srcs:[dep.path("src/value")],tool:"cp",args:["{src:0}","{out}"],out:"copy"});
+genRule({name:"external",srcs:[dep.target(":data")],tool:"cp",args:["{src:0}","{out}"],out:"external"});
+"#).unwrap();
+    (repo, d)
+}
+fn declare(d: &Path, repo: &Path, options: &str) {
+    fs::write(
+        d.join("WORKSPACE.ts"),
+        format!(
+            r#"
+import {{git}} from "anvix/git";
+workspace({{name:"demo"}});
+git.repository({{name:"dep",url:"file://{}",{options}}});
+git.repository({{name:"stable",url:"file://{}",tag:"v1"}});
+"#,
+            repo.display(),
+            repo.display()
+        ),
+    )
+    .unwrap();
+}
+fn build(d: &Path, target: &str) -> String {
+    let output = cli(d, &["build", target], true);
+    fs::read_to_string(output.trim().split_once(' ').unwrap().1).unwrap()
+}
+#[test]
+fn pins_update_atomically_and_shared_objects_work_offline() {
+    let tmp = tempdir().unwrap();
+    let (repo, d) = fixture(tmp.path());
+    declare(&d, &repo, r#"branch:"main""#);
+    let old = git(&repo, &["rev-parse", "HEAD"]);
+    assert!(cli(&d, &["locked", "fetch"], false).contains("anvix.lock"));
+    cli(&d, &["fetch"], true);
+    let lock = d.join("anvix.lock");
+    let pins = || {
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&lock).unwrap()).unwrap()["sources"]
+            .clone()
+    };
+    assert_eq!(pins()["stable"]["commit"], old);
+    assert_eq!(pins()["dep"]["commit"], old);
+    fs::write(repo.join("src/value"), "second\n").unwrap();
+    git(&repo, &["commit", "-qam", "two"]);
+    let new = git(&repo, &["rev-parse", "HEAD"]);
+    git(&repo, &["tag", "-f", "v1"]);
+    assert_eq!(build(&d, ":copy"), "first\n");
+    cli(&d, &["locked", "update", "dep"], false);
+    cli(&d, &["offline", "update", "dep"], false);
+    declare(&d, &repo, r#"branch:"main",patches:["bad.patch"]"#);
+    fs::write(d.join("bad.patch"), "bad").unwrap();
+    cli(&d, &["update"], false);
+    assert_eq!(pins()["dep"]["commit"], old);
+    declare(&d, &repo, r#"branch:"main""#);
+    cli(&d, &["update", "dep"], true);
+    assert_eq!(pins()["dep"]["commit"], new);
+    assert_eq!(pins()["stable"]["commit"], old);
+    assert_eq!(build(&d, ":copy"), "second\n");
+    let other = tmp.path().join("second");
+    fs::create_dir(&other).unwrap();
+    fs::copy(&lock, other.join("anvix.lock")).unwrap();
+    fs::copy(d.join("WORKSPACE.ts"), other.join("WORKSPACE.ts")).unwrap();
+    fs::remove_dir_all(repo).unwrap();
+    cli(&other, &["locked", "offline", "fetch"], true);
+    assert_eq!(
+        fs::read_to_string(other.join(".anvix/external/by-name/dep/src/value")).unwrap(),
+        "second\n"
+    );
+}
+
+#[test]
+fn overrides_follow_edits_and_external_targets_require_consent() {
+    let tmp = tempdir().unwrap();
+    let (repo, d) = fixture(tmp.path());
+    declare(&d, &repo, r#"branch:"main""#);
+    assert!(cli(&d, &["check", ":external"], false).contains("buildFile"));
+    declare(&d, &repo, r#"branch:"main",buildFile:true"#);
+    assert_eq!(build(&d, ":external"), "first\n");
+    let before = fs::read(d.join("anvix.lock")).unwrap();
+    cli(&d, &["override", "dep", "../upstream"], true);
+    assert!(cli(&d, &["override"], true).contains("upstream"));
+    cli(&d, &["locked", "fetch", "dep"], false);
+    fs::write(repo.join("src/value"), "dev").unwrap();
+    assert_eq!(build(&d, ":external"), "dev");
+    fs::write(repo.join("src/value"), "changed").unwrap();
+    assert_eq!(build(&d, ":external"), "changed");
+    assert_eq!(build(&d, ":copy"), "changed");
+    cli(&d, &["override", "--remove", "dep"], true);
+    assert_eq!(build(&d, ":external"), "first\n");
+    assert_eq!(fs::read(d.join("anvix.lock")).unwrap(), before);
+}
+
+#[test]
+fn staged_patch_roundtrip_and_refresh() {
+    let tmp = tempdir().unwrap();
+    let (repo, d) = fixture(tmp.path());
+    declare(&d, &repo, r#"tag:"v1""#);
+    cli(&d, &["fetch", "dep"], true);
+    let stage = |value: &str| {
+        fs::write(repo.join("src/value"), value).unwrap();
+        git(&repo, &["add", "src/value"]);
+    };
+    stage("patched");
+    let args = [
+        "patch",
+        "dep",
+        "../upstream",
+        "--output",
+        "patches/new.patch",
+    ];
+    cli(&d, &args, true);
+    cli(&d, &args, false);
+    declare(&d, &repo, r#"tag:"v1",patches:["patches/new.patch"]"#);
+    assert_eq!(build(&d, ":copy"), "patched");
+    stage("again");
+    cli(&d, &[args.as_slice(), &["--refresh"]].concat(), true);
+    assert_eq!(build(&d, ":copy"), "again");
+    stage("combined");
+    let second = [
+        "patch",
+        "dep",
+        "../upstream",
+        "--output",
+        "patches/second.patch",
+    ];
+    cli(&d, &second, true);
+    declare(
+        &d,
+        &repo,
+        r#"tag:"v1",patches:["patches/new.patch","patches/second.patch"]"#,
+    );
+    assert_eq!(build(&d, ":copy"), "combined");
+    stage("refreshed");
+    let before = git(&repo, &["write-tree"]);
+    cli(&d, &[second.as_slice(), &["--refresh"]].concat(), true);
+    assert_eq!(git(&repo, &["write-tree"]), before);
+    assert_eq!(build(&d, ":copy"), "refreshed");
+}
+
+#[test]
+fn sparse_export_and_confined_symlink_copy() {
+    let tmp = tempdir().unwrap();
+    let (repo, d) = fixture(tmp.path());
+    git(&repo, &["config", "uploadpack.allowFilter", "true"]);
+    std::os::unix::fs::symlink("value", repo.join("src/link")).unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "link"]);
+    declare(&d, &repo, r#"branch:"main",sparse:["src"],symlinks:"copy""#);
+    cli(&d, &["fetch", "dep"], true);
+    let tree = d.join(".anvix/external/by-name/dep");
+    assert!(!tree.join("other/value").exists());
+    assert_eq!(
+        fs::read_to_string(tree.join("src/link")).unwrap(),
+        "first\n"
+    );
+    assert!(!tree.join("src/link").is_symlink());
+    std::os::unix::fs::symlink("../../outside", repo.join("src/escape")).unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "escape"]);
+    cli(&d, &["update", "dep"], false);
+    declare(&d, &repo, r#"branch:"main",tag:"v1""#);
+    assert!(cli(&d, &["fetch"], false).contains("TS"));
+}
+
+#[test]
+fn imported_build_labels_use_their_own_repository_root() {
+    let tmp = tempdir().unwrap();
+    let (repo, d) = fixture(tmp.path());
+    fs::write(
+        repo.join("BUILD.ts"),
+        r#"alias({name:"data",actual:"//src:data"});"#,
+    )
+    .unwrap();
+    fs::write(repo.join("src/BUILD.ts"),r#"fileGroup({ name:"data", visibility:["//:__pkg__"], srcs:select({"//other:release":["value"],"//conditions:default":[]}) });"#).unwrap();
+    fs::write(
+        repo.join("other/BUILD.ts"),
+        r#"configSetting({name:"release",values:{profile:"release"}});"#,
+    )
+    .unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "nested packages"]);
+    declare(&d, &repo, r#"branch:"main",buildFile:true"#);
+    assert_eq!(build(&d, ":external"), "first\n");
+    fs::write(d.join("BUILD.ts"),r#"import {external} from "anvix/external";alias({name:"private",actual:external("dep").target("//src:data")});"#).unwrap();
+    assert!(cli(&d, &["check", ":private"], false).contains("not visible"));
+}

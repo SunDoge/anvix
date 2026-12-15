@@ -8,6 +8,12 @@ use graph::{Kind, Rule};
 pub struct Source {
     pub name: String,
     source: Origin,
+    #[serde(default, rename = "buildFile")]
+    build_file: bool,
+    #[serde(skip)]
+    local: Option<PathBuf>,
+    #[serde(skip)]
+    snapshot: std::sync::Arc<std::sync::OnceLock<String>>,
     #[serde(default)]
     patches: Vec<String>,
 }
@@ -44,6 +50,37 @@ impl Source {
     }
 
     fn prepare(&self, fetch: bool) -> Result<String> {
+        if let Some(dir) = &self.local {
+            ensure!(
+                env::var("ANVIX_LOCKED").as_deref() != Ok("1"),
+                "local override for {} forbidden in locked mode",
+                self.name
+            );
+            incremental::track(|_| None);
+            if let Some(snapshot) = self.snapshot.get() {
+                return Ok(snapshot.clone());
+            }
+            progress!("LOCAL", "{} {}", self.name, dir.display());
+            let snapshot = git::local_snapshot(dir, Path::new(".anvix/external/trees"), hash)?;
+            return Ok(self.snapshot.get_or_init(|| snapshot).clone());
+        }
+        if let Origin::Git(repo) = &self.source
+            && repo.commit.is_none()
+        {
+            if let Some(pin) = lock::source(&self.name, repo)? {
+                return self.prepare_origin(&Origin::Git(repo.pinned(&pin)?), fetch);
+            }
+            if fetch {
+                let pin = repo.resolve()?;
+                let tree = self.prepare_origin(&Origin::Git(repo.pinned(&pin)?), true)?;
+                lock::save_sources(BTreeMap::from([(self.name.clone(), pin)]), false)?;
+                return Ok(tree);
+            }
+        }
+        self.prepare_origin(&self.source, fetch)
+    }
+
+    fn prepare_origin(&self, origin: &Origin, fetch: bool) -> Result<String> {
         let mut patches = vec![];
         for patch in &self.patches {
             let file = Path::new(patch);
@@ -53,7 +90,7 @@ impl Source {
                 hash(file).with_context(|| format!("reading patch {patch}"))?,
             ));
         }
-        let id = key(("external-v1", &self.source, &patches))?;
+        let id = key(("external-v1", origin, &patches))?;
         let dest = format!(".anvix/external/trees/{id}");
         if !fetch {
             return Ok(dest);
@@ -67,8 +104,14 @@ impl Source {
         let tmp = tempfile::tempdir_in(".anvix/external")?;
         let stage = tmp.path().join("tree");
         fs::create_dir(&stage)?;
-        let root = match &self.source {
+        let root = match origin {
             Origin::Git(repo) => {
+                progress!(
+                    "FETCH",
+                    "{} {}",
+                    self.name,
+                    repo.commit.as_deref().unwrap_or_default()
+                );
                 repo.export(&self.name, tmp.path(), &stage)?;
                 stage
             }
@@ -255,6 +298,36 @@ impl Config {
                     .chain(&mut cc.public_includes)
                     .try_for_each(resolve)?;
             }
+        }
+        Ok(())
+    }
+}
+
+mod commands;
+
+impl Config {
+    pub fn prepare_package(&self, dir: &Path) -> Result<()> {
+        if let Ok(relative) = dir.strip_prefix(".anvix") {
+            let path = relative
+                .strip_prefix("external/by-name")
+                .context("invalid external package")?;
+            let name = path
+                .iter()
+                .next()
+                .and_then(|s| s.to_str())
+                .context("missing external source")?;
+            let source = self.source(name)?;
+            ensure!(
+                source.build_file,
+                "external BUILD.ts requires buildFile: true for {name}"
+            );
+            let tree = source.prepare(true)?;
+            expose(name, &tree)?;
+            ensure!(
+                files::has_graph(dir),
+                "missing external {}/BUILD.ts",
+                dir.display()
+            );
         }
         Ok(())
     }

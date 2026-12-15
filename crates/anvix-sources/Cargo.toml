@@ -1,0 +1,15 @@
+[package]
+name = "anvix-sources"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anvix-platform = { path = "../anvix-platform" }
+anyhow.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+blake3 = "1.8"
+url = "2"
+tempfile = "3"

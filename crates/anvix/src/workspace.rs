@@ -4,7 +4,7 @@ use super::*;
 mod archive;
 mod bazel;
 mod external;
-mod git;
+use anvix_sources as git;
 mod lock;
 use std::{collections::BTreeSet, sync::Mutex};
 
@@ -180,6 +180,7 @@ pub fn load() -> Result<Config> {
                 .any(|n| config.toolchains.contains_key(*n)),
         "conflicting Rust toolchain declarations"
     );
+    config.load_overrides()?;
     Ok(config)
 }
 

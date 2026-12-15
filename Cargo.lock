@@ -103,6 +103,7 @@ dependencies = [
  "allocative",
  "anvix-platform",
  "anvix-runtime",
+ "anvix-sources",
  "anvix-typescript",
  "anyhow",
  "async-trait",
@@ -165,6 +166,19 @@ dependencies = [
  "anyhow",
  "glob",
  "rquickjs",
+]
+
+[[package]]
+name = "anvix-sources"
+version = "0.1.4"
+dependencies = [
+ "anvix-platform",
+ "anyhow",
+ "blake3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "url",
 ]
 
 [[package]]

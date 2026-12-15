@@ -358,10 +358,26 @@ fn main() -> Result<()> {
             }
             return clean();
         }
-        Fetch { name } => {
+        action @ (Fetch { .. } | Update { .. } | Override { .. } | Patch { .. }) => {
             fs::create_dir_all(".anvix")?;
             let (_lock, _index) = workspace()?;
-            return workspace::load()?.fetch(name.as_deref());
+            let config = workspace::load()?;
+            return match action {
+                Fetch { name } => config.fetch(name.as_deref()),
+                Update { name } => config.update(name.as_deref()),
+                Override {
+                    name,
+                    directory,
+                    remove,
+                } => config.set_override(name.as_deref(), directory.as_deref(), remove),
+                Patch {
+                    name,
+                    directory,
+                    output,
+                    refresh,
+                } => config.patch(&name, &directory, &output, refresh),
+                _ => unreachable!(),
+            };
         }
         Check(a) => ("check", a.into()),
         Affected(mut a) => {

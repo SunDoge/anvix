@@ -4,20 +4,23 @@ title: 命令行与自动补全
 
 ## 常用命令
 
-| 命令                       | 用途                                   |
-| -------------------------- | -------------------------------------- |
-| `anvix init`               | 为当前目录创建构建脚本                 |
-| `anvix tsconfig`           | 为编辑器生成 TypeScript 配置           |
-| `anvix check`              | 检查脚本和目标依赖                     |
-| `anvix fetch [name]`       | 拉取 [外部源码](/external/) 并应用补丁 |
-| `anvix query`              | 列出目标                               |
-| `anvix affected`           | 列出 Git 变更影响的目标和下游目标      |
-| `anvix plan :app`          | 查看目标的构建图                       |
-| `anvix build :app`         | 构建目标                               |
-| `anvix run :app -- --help` | 运行目标并转发参数                     |
-| `anvix test`               | 执行默认测试                           |
-| `anvix watch :app`         | 监听源码变化并重建                     |
-| `anvix trace show`         | 查看最近一次构建耗时                   |
+| 命令                                       | 用途                                            |
+| ------------------------------------------ | ----------------------------------------------- |
+| `anvix init`                               | 为当前目录创建构建脚本                          |
+| `anvix tsconfig`                           | 为编辑器生成 TypeScript 配置                    |
+| `anvix check`                              | 检查脚本和目标依赖                              |
+| `anvix fetch [name]`                       | 拉取 [外部源码](/external/) 并应用补丁          |
+| `anvix update [name]`                      | 更新全部或指定的 Git 分支及标签锁               |
+| `anvix override [name directory]`          | 列出或设置本地源码覆盖，用 `--remove name` 移除 |
+| `anvix patch name directory --output file` | 从暂存区生成补丁，用 `--refresh` 更新已有补丁   |
+| `anvix query`                              | 列出目标                                        |
+| `anvix affected`                           | 列出 Git 变更影响的目标和下游目标               |
+| `anvix plan :app`                          | 查看目标的构建图                                |
+| `anvix build :app`                         | 构建目标                                        |
+| `anvix run :app -- --help`                 | 运行目标并转发参数                              |
+| `anvix test`                               | 执行默认测试                                    |
+| `anvix watch :app`                         | 监听源码变化并重建                              |
+| `anvix trace show`                         | 查看最近一次构建耗时                            |
 
 ## 查找目标
 

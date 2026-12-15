@@ -26,6 +26,25 @@ pub enum Commands {
     Clean(Directory),
     /// Fetch pinned external sources and apply workspace patches
     Fetch { name: Option<String> },
+    /// Refresh one or all Git branches and tags in anvix.lock
+    Update { name: Option<String> },
+    /// List local source overrides, set NAME DIRECTORY or remove with --remove NAME
+    Override {
+        #[usage(long)]
+        remove: bool,
+        name: Option<String>,
+        directory: Option<PathBuf>,
+    },
+    /// Export staged changes from a checkout of the pinned Git revision
+    Patch {
+        name: String,
+        directory: PathBuf,
+        #[usage(long)]
+        output: PathBuf,
+        /// Replace an existing patch declared for this source
+        #[usage(long)]
+        refresh: bool,
+    },
     /// Export the standalone CLI and third-party notices
     Bundle {
         /// Package an already-built CLI, including a foreign executable

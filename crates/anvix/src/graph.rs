@@ -233,6 +233,7 @@ impl Loader<'_> {
             return Ok(());
         }
         let dir = Path::new(pkg);
+        self.graph.workspace.prepare_package(dir)?;
         let rules = if cargo::implicit(dir) {
             vec![cargo::discover()]
         } else if uv::implicit(dir) {

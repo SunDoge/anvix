@@ -11,7 +11,13 @@ export type HttpArchive = SourceOptions &
 
 export const http = {
   archive<const T extends HttpArchive>(options: Exact<HttpArchive, T>) {
-    const { name, patches, stripPrefix, ...archive } = options;
-    __emit({ kind: "external", name, patches, source: { kind: "http", archive, stripPrefix } });
+    const { name, patches, buildFile, stripPrefix, ...archive } = options;
+    __emit({
+      kind: "external",
+      name,
+      patches,
+      buildFile,
+      source: { kind: "http", archive, stripPrefix },
+    });
   },
 };
