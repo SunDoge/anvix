@@ -14,9 +14,21 @@ updates:
       prefix: "chore(deps)"
 
   - package-ecosystem: bun
-    directories:
-      - /website
-      - /benchmarks
+    directory: /website
+    # Remove once astro check supports TypeScript 7.
+    ignore:
+      - dependency-name: typescript
+        versions: ["7.x"]
+    schedule:
+      interval: weekly
+    groups:
+      bun-dependencies:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: "chore(deps)"
+
+  - package-ecosystem: bun
+    directory: /benchmarks
     schedule:
       interval: weekly
     groups:
