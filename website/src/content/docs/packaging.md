@@ -1,0 +1,76 @@
+---
+title: 应用打包
+---
+
+`anvix package` 构建选中的打包目标，将每个文件和同名的 `.sha256` 校验文件导出到 `dist/`。用 `--out-dir` 更改目录。重复执行会替换同名产物，保留其他文件。只需缓存路径时用 `anvix build :portable`。普通的无参数 `anvix build` 跳过打包目标。
+
+## 一个应用，多个平台
+
+假设项目已有 `main.go`、`go.mod` 和 `README.md`。在 `BUILD.ts` 中声明文件在包内的位置。其他语言的二进制 Artifact 也能直接传入。跨平台编译仍需对应的[目标工具链](/cross/)。
+
+```ts
+import { go } from "anvix/go";
+import { archive, deb, dmg, macApp, msi, platform } from "anvix/package";
+
+const binary = go.binary({ name: "demo", srcs: ["main.go", "go.mod"] });
+const version = "1.2.3";
+const windows = platform.os === "windows";
+const files = { [windows ? "demo.exe" : "demo"]: binary, "README.md": "README.md" };
+
+archive({ name: "portable", files, prefix: "demo" });
+
+if (platform.os === "linux") {
+  deb({
+    name: "installer",
+    package: "demo",
+    version,
+    maintainer: "Example <dev@example.org>",
+    description: "Demo application",
+    files: { "usr/bin/demo": binary, "usr/share/doc/demo/README.md": "README.md" },
+  });
+} else if (windows) {
+  msi({
+    name: "installer",
+    product: "Demo",
+    manufacturer: "Example",
+    upgradeCode: "ba17be3c-b118-4041-8c7f-64001ac9e12d",
+    version,
+    files,
+  });
+} else if (platform.os === "macos") {
+  const app = {
+    product: "Demo",
+    identifier: "org.example.demo",
+    version,
+    executable: "demo",
+    files: { "MacOS/demo": binary, "Resources/README.md": "README.md" },
+  };
+  macApp({ ...app, name: "bundle" });
+  if (__host.os === "macos") dmg({ ...app, name: "installer" });
+}
+```
+
+```sh
+anvix package :portable --target x86_64-unknown-linux-gnu,aarch64-apple-darwin,x86_64-pc-windows-gnu
+anvix package :bundle --target aarch64-apple-darwin
+anvix package :installer --target x86_64-pc-windows-gnu
+anvix package --out-dir .anvix/dist
+```
+
+省略标签时导出当前配置的全部打包目标。多个三元组按顺序构建，全部成功后再导出。默认文件名为目标名加平台和扩展名。自定义 `out` 时使用 `platform.triple` 区分平台，同批同名文件会报错。
+
+## 格式和宿主工具
+
+- `archive` 默认在 Windows 目标上生成 ZIP，其他平台生成 tar.gz。两种格式都由 CLI 直接写入。指定 `format: "tar.xz"` 时需要宿主机上的 `xz`。可用 `prefix` 添加顶层目录。
+- `deb` 调用 `dpkg-deb`。文件路径相对安装根目录，`depends` 接受 Debian 运行时依赖列表。不要自行写入 `DEBIAN/`。
+- `msi` 调用 `wixl`，支持 x86 和 x64，按机器安装到 Program Files。每个产品使用自己的 UUID 作为 `upgradeCode`，同一产品升级时保持不变。使用三段数字版本号。
+- `macApp` 将 `.app` 放进 ZIP。`dmg` 在 Mac 上调用 `hdiutil`，生成带有 Applications 快捷方式的压缩磁盘映像。两者按 `Contents/` 下的相对路径放置文件，生成 `Info.plist`，要求 `MacOS/` 下的入口文件可执行。应用签名和公证、Windows 签名需另行处理。
+
+## 共享准备好的目录
+
+将本地文件或生成的产物映射到 `files`。同一文件可映射到多个位置。安装路径必须相对，拒绝符号链接和越界路径。需要收集动态库、修复 RPATH 或核对许可证时，先用 `genRule` 准备目录，主输出设为目录中的标记文件，例如 `stage/.ready`。以下两个包共用准备结果，自动排除标记文件。
+
+```ts
+archive({ name: "portable", tree: stage, prefix: "player", format: "tar.xz" });
+deb({ ...metadata, name: "installer", tree: stage, treePrefix: "opt/player" });
+```

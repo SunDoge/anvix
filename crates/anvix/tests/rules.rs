@@ -519,3 +519,234 @@ test({name:"test",filter:"codec"});"#,
     );
     assert!(run(d, &["check"], false).contains("output is managed"));
 }
+
+#[test]
+fn package_matrix_exports_archives_and_checksums() {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(d, "README", "hello");
+    write(
+        d,
+        "BUILD.ts",
+        r#"import {archive} from "anvix/package";
+archive({name:"portable",prefix:"Demo",files:{"docs/read me":"README","copy":"README"}});
+"#,
+    );
+    let args = [
+        "package",
+        "--target",
+        "x86_64-unknown-linux-gnu,aarch64-apple-darwin,x86_64-pc-windows-gnu",
+    ];
+    run(d, &args, true);
+    let dist = d.join("dist");
+    let windows = "portable-x86_64-pc-windows-gnu.zip";
+    let bytes = fs::read(dist.join(windows)).unwrap();
+    let digest = hex::encode(Sha256::digest(&bytes));
+    assert_eq!(
+        fs::read_to_string(dist.join(format!("{windows}.sha256"))).unwrap(),
+        format!("{digest}  {windows}\n")
+    );
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    assert_eq!(zip.len(), 2);
+    assert_eq!(zip.by_name("Demo/copy").unwrap().size(), 5);
+    for platform in ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"] {
+        let file = fs::File::open(dist.join(format!("portable-{platform}.tar.gz"))).unwrap();
+        let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
+        let mut entries = tar.entries().unwrap();
+        let mut entry = entries.nth(1).unwrap().unwrap();
+        assert_eq!(
+            entry.path().unwrap().as_ref(),
+            Path::new("Demo/docs/read me")
+        );
+        let mut body = String::new();
+        entry.read_to_string(&mut body).unwrap();
+        assert_eq!(body, "hello");
+    }
+    write(d, "README", "changed");
+    run(d, &args, true);
+    assert_ne!(
+        hex::encode(Sha256::digest(fs::read(dist.join(windows)).unwrap())),
+        digest
+    );
+}
+
+#[test]
+fn package_rejects_unsafe_paths_and_colliding_exports() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(d, "data", "hello");
+    write(
+        d,
+        "BUILD.ts",
+        r#"import {archive} from "anvix/package";
+archive({name:"bad",files:{"../escape":"data"}});"#,
+    );
+    assert!(run(d, &["package"], false).contains("relative path"));
+    write(
+        d,
+        "BUILD.ts",
+        r#"import {archive} from "anvix/package";
+archive({name:"a",out:"same.zip",format:"zip",files:{"file":"data"}});"#,
+    );
+    assert!(
+        run(
+            d,
+            &[
+                "package",
+                "--target",
+                "aarch64-apple-darwin,x86_64-pc-windows-gnu"
+            ],
+            false
+        )
+        .contains("duplicate package filename")
+    );
+    assert!(!d.join("dist/same.zip").exists());
+    write(
+        d,
+        "BUILD.ts",
+        r#"import {archive} from "anvix/package";
+const group=fileGroup({name:"group",srcs:["data","other"]});
+archive({name:"bad",files:{"file":group}});"#,
+    );
+    assert!(run(d, &["check"], false).contains("must produce a single file"));
+    write(
+        d,
+        "BUILD.ts",
+        r#"import {msi} from "anvix/package";
+msi({name:"bad",files:{"file":"data"}});"#,
+    );
+    assert!(run(d, &["check"], false).contains("TS2345"));
+}
+
+#[cfg(unix)]
+#[test]
+fn package_preserves_generated_files_and_app_permissions() {
+    use std::io::Read;
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "BUILD.ts",
+        r#"import {macApp,archive} from "anvix/package";
+const tree=genRule({name:"stage",tool:"sh",args:["-c","mkdir -p '{dir}/Resources' && echo data > '{dir}/Resources/file' && cp /bin/true '{out}'"],out:"demo"});
+archive({name:"copy",format:"zip",out:"copy.zip",tree,files:{"demo":tree,"other":tree}});
+macApp({name:"app",out:"app.zip",tree,files:{"MacOS/demo":tree},product:"A & B",identifier:"org.example.demo",version:"1.2.3",executable:"demo"});
+"#,
+    );
+    run(d, &["package", "--out-dir", "build"], true);
+    let mut zip = zip::ZipArchive::new(fs::File::open(d.join("build/app.zip")).unwrap()).unwrap();
+    assert_eq!(zip.len(), 3);
+    let mut plist = String::new();
+    zip.by_name("A & B.app/Contents/Info.plist")
+        .unwrap()
+        .read_to_string(&mut plist)
+        .unwrap();
+    assert!(plist.contains("A &amp; B"));
+    assert_ne!(
+        zip.by_name("A & B.app/Contents/MacOS/demo")
+            .unwrap()
+            .unix_mode()
+            .unwrap()
+            & 0o111,
+        0
+    );
+    assert!(zip.by_name("A & B.app/Contents/Resources/file").is_ok());
+    let zip = zip::ZipArchive::new(fs::File::open(d.join("build/copy.zip")).unwrap()).unwrap();
+    assert_eq!(zip.len(), 3);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn package_debian_payload_and_metadata() {
+    if Command::new("dpkg-deb").arg("--version").output().is_err() {
+        return;
+    }
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(d, "data", "hello");
+    write(
+        d,
+        "BUILD.ts",
+        r#"import {deb} from "anvix/package";
+deb({name:"deb",package:"demo",out:"demo.deb",version:"1.0.0",description:"Demo app",
+maintainer:"Test <test@example.org>",files:{"usr/share/demo/data":"data"}});"#,
+    );
+    run(d, &["package", ":deb"], true);
+    let output = Command::new("dpkg-deb")
+        .current_dir(d)
+        .args(["-f", "dist/demo.deb", "Package"])
+        .output()
+        .unwrap();
+    assert_eq!(output.stdout, b"demo\n");
+    assert!(
+        Command::new("dpkg-deb")
+            .current_dir(d)
+            .args(["-x", "dist/demo.deb", "extracted"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(
+        fs::read_to_string(d.join("extracted/usr/share/demo/data")).unwrap(),
+        "hello"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn package_compressed_disk_image() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::copy("/usr/bin/true", d.join("demo")).unwrap();
+    write(
+        d,
+        "BUILD.ts",
+        r#"import {dmg} from "anvix/package";
+dmg({name:"disk",out:"Demo.dmg",product:"Demo",identifier:"org.example.demo",
+version:"1.0.0",executable:"demo",files:{"MacOS/demo":"demo"}});"#,
+    );
+    run(d, &["package", ":disk"], true);
+    assert!(
+        Command::new("hdiutil")
+            .current_dir(d)
+            .args(["verify", "dist/Demo.dmg"])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[test]
+#[ignore = "requires wixl and msiextract"]
+fn package_msi_roundtrip() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(d, "notice", "demo license");
+    write(
+        d,
+        "BUILD.ts",
+        r#"import {msi} from "anvix/package";
+msi({name:"setup",out:"demo.msi",product:"Demo App",manufacturer:"A & B",
+version:"1.2.3",upgradeCode:"ba17be3c-b118-4041-8c7f-64001ac9e12d",
+files:{"docs/Read me.txt":"notice"}});"#,
+    );
+    run(
+        d,
+        &["package", "--target", "x86_64-pc-windows-gnu", ":setup"],
+        true,
+    );
+    assert!(
+        Command::new("msiextract")
+            .current_dir(d)
+            .args(["-C", "extracted", "dist/demo.msi"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(
+        fs::read_to_string(d.join("extracted/Demo App/docs/Read me.txt")).unwrap(),
+        "demo license"
+    );
+}

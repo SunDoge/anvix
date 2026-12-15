@@ -44,7 +44,7 @@ Cargo handles Rust crates, macros, `build.rs` and incremental compilation. Anvix
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | `:anvix`                | Run cargo build --locked, read Cargo JSON artifact messages and snapshot the binary                                                         |
 | `:dist`                 | Generate the standalone CLI, Anvix license and tsrs license and notices. Find the path on the `//:dist` line                                |
-| `//release:archive`     | Package `:dist` with GNU tar on Linux, including [cross-built CLIs](/en/cross/)                                                             |
+| `//release:archive`     | Package `:dist` with the built-in archive rule on Linux, including [cross-built CLIs](/en/cross/)                                                             |
 | `:tests`                | Run unit, integration and documentation tests across the Cargo workspace                                                                    |
 | `:selfhost`             | Rebuild Anvix using the newly built CLI                                                                                                     |
 | `:dist_check`           | Check an example with the packaged CLI in an empty environment without a usable PATH                                                        |

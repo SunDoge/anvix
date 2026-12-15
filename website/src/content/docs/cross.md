@@ -47,7 +47,7 @@ anvix compdb --target aarch64-unknown-linux-gnu --zig :core
 
 ## 从 Linux 交叉构建 Anvix CLI
 
-在 Anvix 仓库根目录，给项目固定的 nightly 安装目标标准库。以下流程使用 Zig 0.17.1、cargo-zigbuild 0.24.1 和 GNU tar。
+在 Anvix 仓库根目录，给项目固定的 nightly 安装目标标准库。以下流程使用 Zig 0.17.1 和 cargo-zigbuild 0.24.1。
 
 ```sh
 rustup target add x86_64-pc-windows-gnu aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-gnu

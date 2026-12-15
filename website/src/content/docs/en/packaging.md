@@ -1,0 +1,76 @@
+---
+title: Application packaging
+---
+
+`anvix package` builds selected packages and exports each file with a matching `.sha256` checksum to `dist/`. Set `--out-dir` to change the directory. Repeated exports replace matching names and leave unrelated files intact. Use `anvix build :portable` for just the cache path. A bare `anvix build` skips package targets.
+
+## One application, multiple platforms
+
+Start with a project containing `main.go`, `go.mod` and `README.md`. Declare package destinations in `BUILD.ts`. You can also pass binary artifacts from other languages. Cross-compilation requires the corresponding [target toolchain](/en/cross/).
+
+```ts
+import { go } from "anvix/go";
+import { archive, deb, dmg, macApp, msi, platform } from "anvix/package";
+
+const binary = go.binary({ name: "demo", srcs: ["main.go", "go.mod"] });
+const version = "1.2.3";
+const windows = platform.os === "windows";
+const files = { [windows ? "demo.exe" : "demo"]: binary, "README.md": "README.md" };
+
+archive({ name: "portable", files, prefix: "demo" });
+
+if (platform.os === "linux") {
+  deb({
+    name: "installer",
+    package: "demo",
+    version,
+    maintainer: "Example <dev@example.org>",
+    description: "Demo application",
+    files: { "usr/bin/demo": binary, "usr/share/doc/demo/README.md": "README.md" },
+  });
+} else if (windows) {
+  msi({
+    name: "installer",
+    product: "Demo",
+    manufacturer: "Example",
+    upgradeCode: "ba17be3c-b118-4041-8c7f-64001ac9e12d",
+    version,
+    files,
+  });
+} else if (platform.os === "macos") {
+  const app = {
+    product: "Demo",
+    identifier: "org.example.demo",
+    version,
+    executable: "demo",
+    files: { "MacOS/demo": binary, "Resources/README.md": "README.md" },
+  };
+  macApp({ ...app, name: "bundle" });
+  if (__host.os === "macos") dmg({ ...app, name: "installer" });
+}
+```
+
+```sh
+anvix package :portable --target x86_64-unknown-linux-gnu,aarch64-apple-darwin,x86_64-pc-windows-gnu
+anvix package :bundle --target aarch64-apple-darwin
+anvix package :installer --target x86_64-pc-windows-gnu
+anvix package --out-dir .anvix/dist
+```
+
+Omit labels to export every package in the current configuration. Anvix builds triples sequentially and exports after all succeed. Default filenames include the label name, platform and extension. Include `platform.triple` in custom `out` names to avoid collisions. Duplicate filenames fail the batch.
+
+## Formats and host tools
+
+- `archive` defaults to ZIP for Windows targets and tar.gz elsewhere. Both writers are built in. Set `format: "tar.xz"` to use the host's `xz`. Add a top-level directory with `prefix`.
+- `deb` calls `dpkg-deb`. Paths are relative to the installation root. List Debian runtime dependencies in `depends`. The `DEBIAN/` directory is reserved.
+- `msi` calls `wixl` for x86 or x64 and installs under Program Files for all users. Choose a unique UUID for your product's `upgradeCode` and keep it across releases. Use a three-part numeric version.
+- `macApp` packages a macOS application in a ZIP. On a Mac, `dmg` uses `hdiutil` to create a compressed disk image with an Applications shortcut. Both take paths relative to `Contents/`, generate `Info.plist` and require an executable under `MacOS/`. Handle code signing and notarization separately.
+
+## Share a staged tree
+
+Map local files or generated artifacts to destinations in `files`. One file may appear at multiple destinations. Use relative paths. Symlinks and escaping paths are rejected. To collect dynamic libraries, repair RPATH or verify licenses, prepare a directory with a `genRule` whose main output is a marker such as `stage/.ready`. Both packages below reuse the same directory and exclude the marker.
+
+```ts
+archive({ name: "portable", tree: stage, prefix: "player", format: "tar.xz" });
+deb({ ...metadata, name: "installer", tree: stage, treePrefix: "opt/player" });
+```

@@ -111,13 +111,15 @@ impl Graph {
             }
             return rule;
         }
+        // Package destinations are positional. One source can be installed twice.
+        let positional = rule.kind.is_package();
         let cc = rule.kind.cc().is_some();
         let mut expand = |inputs: &mut Vec<String>| {
             let mut files = vec![];
             self.collect_inputs(name, inputs, name, &mut BTreeSet::new(), &mut files);
             let mut seen = BTreeSet::new();
             files.retain(|file| {
-                if !seen.insert(file.clone()) {
+                if !positional && !seen.insert(file.clone()) {
                     return false;
                 }
                 if file.starts_with("//") {

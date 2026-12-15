@@ -17,6 +17,7 @@ title: CLI and shell completion
 | `anvix affected`                           | List targets affected by Git changes and their consumers           |
 | `anvix plan :app`                          | Inspect the build graph                                            |
 | `anvix build :app`                         | Build a target                                                     |
+| `anvix package :portable` | [Export packages and SHA-256 checksums](/en/packaging/) |
 | `anvix run :app -- --help`                 | Run a target and forward arguments                                 |
 | `anvix test`                               | Run default tests                                                  |
 | `anvix watch :app`                         | Rebuild when sources change                                        |

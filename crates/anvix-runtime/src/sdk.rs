@@ -40,6 +40,7 @@ modules!(
     "dotnet.ts",
     "java.ts",
     "proto.ts",
+    "package.ts",
     "rust.ts",
     "go.ts",
     "lisette.ts",

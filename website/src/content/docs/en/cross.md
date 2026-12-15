@@ -47,7 +47,7 @@ Anvix reanalyzes a `tool` Artifact and its dependencies for the host, marking th
 
 ## Cross-compile the Anvix CLI from Linux
 
-In the Anvix repository root, install target standard libraries for the pinned nightly. This example uses Zig 0.17.1, cargo-zigbuild 0.24.1 and GNU tar.
+In the Anvix repository root, install target standard libraries for the pinned nightly. This example uses Zig 0.17.1 and cargo-zigbuild 0.24.1.
 
 ```sh
 rustup target add x86_64-pc-windows-gnu aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-gnu

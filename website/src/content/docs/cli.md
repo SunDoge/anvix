@@ -17,6 +17,7 @@ title: 命令行与自动补全
 | `anvix affected`                           | 列出 Git 变更影响的目标和下游目标               |
 | `anvix plan :app`                          | 查看目标的构建图                                |
 | `anvix build :app`                         | 构建目标                                        |
+| `anvix package :portable` | [导出应用包和 SHA-256 校验文件](/packaging/) |
 | `anvix run :app -- --help`                 | 运行目标并转发参数                              |
 | `anvix test`                               | 执行默认测试                                    |
 | `anvix watch :app`                         | 监听源码变化并重建                              |

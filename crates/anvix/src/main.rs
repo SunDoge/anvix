@@ -14,6 +14,7 @@ mod engine;
 mod frontend;
 mod graph;
 mod js;
+mod packaging;
 mod progress;
 mod projects;
 mod query;
@@ -412,6 +413,13 @@ fn main() -> Result<()> {
             }
             .into(),
         ),
+        Package { analysis, out_dir } => {
+            progress::configure(&analysis.selection, false)?;
+            let start = Instant::now();
+            let result = packaging::export(analysis, &out_dir.unwrap_or_else(|| "dist".into()));
+            progress::finish(start, &result);
+            return result;
+        }
         Build(b) => ("build", b),
         Run { local, args } => {
             return execute(

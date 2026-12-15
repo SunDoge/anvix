@@ -44,7 +44,7 @@ Cargo 负责 Rust crate、宏、`build.rs` 和增量编译。构建本仓库时�
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `:anvix`                | 调用 cargo build --locked，读取 Cargo 的 JSON 产物消息，保存当前二进制的独立快照                                  |
 | `:dist`                 | 生成单文件 CLI、Anvix 许可证及 tsrs 许可和声明文件，输出路径见 `//:dist` 行                                       |
-| `//release:archive`     | 在 Linux 上用 GNU tar 打包 `:dist`，可[交叉构建不同平台的 CLI](/cross/)                                           |
+| `//release:archive`     | 在 Linux 上用内置归档规则打包 `:dist`，可[交叉构建不同平台的 CLI](/cross/)                                           |
 | `:tests`                | 执行整个 Cargo 工作区的单元、集成和文档测试                                                                       |
 | `:selfhost`             | 让刚生成的 CLI 再次构建自身                                                                                       |
 | `:dist_check`           | 用打包的 CLI 在清空环境变量、PATH 不可用时检查示例                                                                |

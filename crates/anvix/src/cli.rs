@@ -94,6 +94,14 @@ pub enum Commands {
     },
     /// Build targets and print their artifact paths
     Build(Build),
+    /// Export packages and SHA-256 files. --target accepts comma-separated triples.
+    Package {
+        #[usage(flatten)]
+        analysis: Analysis,
+        /// Output directory (default dist)
+        #[usage(long)]
+        out_dir: Option<PathBuf>,
+    },
     /// Build and run one target. Forward program arguments after --
     Run {
         #[usage(flatten)]
@@ -281,6 +289,8 @@ struct Actions {
     run: bool,
     test: bool,
     cc: bool,
+    #[serde(default)]
+    package: bool,
 }
 type Index = BTreeMap<String, Actions>;
 fn labels(dir: &Path) -> Index {
@@ -341,6 +351,7 @@ fn targets<T>(_: &T, ctx: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {
                 if matches!(
                     s.as_str(),
                     "--target"
+                        | "--out-dir"
                         | "--color"
                         | "--output"
                         | "--kind"
@@ -374,6 +385,7 @@ fn targets<T>(_: &T, ctx: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {
         let include = match op {
             "build" | "watch" => actions.build,
             "test" => actions.test,
+            "package" => actions.package,
             "run" => actions.run,
             "compdb" => actions.cc,
             _ => true,
@@ -431,6 +443,7 @@ fn actions(rule: &crate::graph::Rule) -> Actions {
         run: kind.runnable(),
         test,
         cc: kind.cc().is_some(),
+        package: kind.is_package(),
     }
 }
 

@@ -103,6 +103,10 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub fn is_package(&self) -> bool {
+        matches!(self, Self::Genrule {tool, ..} if tool == packaging::TOOL)
+    }
+
     pub fn tag(&self) -> &'static str {
         match self {
             Self::Filegroup => "filegroup",
@@ -284,6 +288,11 @@ impl Loader<'_> {
             ensure!(rule.name != "all", "target name 'all' is reserved");
             let name = label(pkg, &format!(":{}", rule.name))?;
             rule.prepare_edges(&name)?;
+            if let Kind::Genrule { tool, args, .. } = &rule.kind
+                && tool == packaging::TOOL
+            {
+                packaging::validate(args, &rule.srcs).with_context(|| format!("package {name}"))?;
+            }
             if let Some(cc) = rule.kind.cc() {
                 ensure!(
                     rule.srcs.iter().collect::<BTreeSet<_>>().len() == rule.srcs.len(),
@@ -589,7 +598,7 @@ impl Graph {
                                                 .declarations
                                                 .contains_key(&format!("//{}:build", s.dir))))
                             }
-                            "compdb" => false,
+                            "compdb" | "package" => false,
                             _ => true,
                         };
                         if enabled && ((pkg.is_empty() && !s.project) || pkg == s.dir) {
@@ -598,6 +607,8 @@ impl Graph {
                         continue;
                     }
                     let selected = match op {
+                        "package" => rule.kind.is_package(),
+                        "build" | "watch" if defaults && rule.kind.is_package() => false,
                         "run" if defaults => {
                             matches!(&rule.kind,Kind::CargoBinary(o) if !o.skip_run)
                                 || matches!(
@@ -668,6 +679,9 @@ impl Graph {
                     !matches!(target.kind, Kind::ConfigSetting { .. }),
                     "{name} is a configuration condition, not a build target"
                 );
+            }
+            if op == "package" {
+                ensure!(target.kind.is_package(), "{name} is not a package target");
             }
             if matches!(op, "build" | "watch") {
                 ensure!(!target.kind.service(), "use run for {name}");

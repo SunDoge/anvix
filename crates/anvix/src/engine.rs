@@ -201,6 +201,18 @@ impl Input {
         } else if let Some(idx) = tool_index(tool) {
             ensure!(idx < rule.deps.len(), "invalid tool reference for {name}");
             (PathBuf::new(), String::new())
+        } else if let Kind::Genrule { tool, args, .. } = &rule.kind
+            && tool == packaging::TOOL
+        {
+            let (exe, digest) = packaging::backend(args)?;
+            // A chmod alone changes the executable permissions in the package.
+            let modes = rule
+                .srcs
+                .iter()
+                .filter(|s| !s.starts_with("//"))
+                .map(|s| fs::metadata(pkg.join(s)).map(|m| platform::mode(&m)))
+                .collect::<std::io::Result<Vec<_>>>()?;
+            (exe, key((digest, modes))?)
         } else if tool == "tsrs" {
             (env::current_exe()?, toolchain::compiler_fingerprint()?)
         } else {
@@ -485,6 +497,9 @@ impl Input {
                 cache::generated(name, &id, out, publish, self.remote.as_ref(), |dir| {
                     let dir = dir.canonicalize()?;
                     let dest = dir.join(out);
+                    if tool == packaging::TOOL {
+                        return packaging::build(args, &sources, &pkg, &self.exe, &dest);
+                    }
                     if args.iter().any(|s| s.contains("{out}")) {
                         fs::create_dir_all(dest.parent().unwrap())?;
                     }
