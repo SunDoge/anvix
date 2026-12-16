@@ -5,6 +5,7 @@ mod cli;
 mod cross;
 #[cfg(target_os = "linux")]
 mod daemon;
+mod deploy;
 mod editor;
 mod engine;
 mod frontend;
@@ -96,18 +97,6 @@ fn config_digest(value: impl Serialize) -> Result<String> {
     Ok(hash.finalize().to_string())
 }
 
-fn tree(p: &Path) -> Result<BTreeMap<PathBuf, String>> {
-    let mut map = BTreeMap::new();
-    for ent in fs::read_dir(p)? {
-        let path = ent?.path();
-        if path.is_dir() {
-            map.extend(tree(&path)?)
-        } else {
-            map.insert(path.clone(), hash(&path)?);
-        }
-    }
-    Ok(map)
-}
 fn find(tool: &str) -> Result<PathBuf> {
     for p in env::split_paths(&env::var_os("PATH").unwrap_or_default()) {
         if let Some(exe) = platform::find_tool(&p, tool) {
@@ -455,10 +444,45 @@ fn main() -> Result<()> {
             analysis.selection.configure_progress(false)?;
             return packaging::inspect(analysis, json);
         }
-        Package { analysis, out_dir } => {
+        Deploy {
+            options,
+            rollback: false,
+        } => return deploy::execute(options, deploy::Action::Deploy),
+        Deploy {
+            options,
+            rollback: true,
+        }
+        | Rollback(options) => return deploy::execute(options, deploy::Action::Rollback),
+        Status(options) => return deploy::execute(options, deploy::Action::Status),
+        Logs {
+            options,
+            follow,
+            lines,
+        } => {
+            return deploy::execute(
+                options,
+                deploy::Action::Logs {
+                    follow,
+                    lines: lines.unwrap_or(100),
+                },
+            );
+        }
+        Start(options) => return deploy::execute(options, deploy::Action::Start),
+        Stop(options) => return deploy::execute(options, deploy::Action::Stop),
+        Restart(options) => return deploy::execute(options, deploy::Action::Restart),
+        History(options) => return deploy::execute(options, deploy::Action::History),
+        Package {
+            analysis,
+            out_dir,
+            checksums,
+        } => {
             analysis.selection.configure_progress(false)?;
             let start = Instant::now();
-            let result = packaging::export(analysis, &out_dir.unwrap_or_else(|| "dist".into()));
+            let result = packaging::export(
+                analysis,
+                &out_dir.unwrap_or_else(|| "dist".into()),
+                checksums.as_deref().unwrap_or("sha256"),
+            );
             progress::finish(start, &result);
             return result;
         }

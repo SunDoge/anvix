@@ -13,3 +13,6 @@ anvix-platform = { path = "../anvix-platform" }
 rquickjs = { version = "=0.15.0", features = ["loader"] }
 target-lexicon = "0.13.6"
 bytemuck = "1"
+semver = "1"
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+blake3.workspace = true

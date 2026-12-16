@@ -11,6 +11,11 @@ macro_rules! modules {
 }
 modules!(
     "internal.ts",
+    "path.ts",
+    "semver.ts",
+    "toml.ts",
+    "json.ts",
+    "hash.ts",
     "core.ts",
     "test.ts",
     "testing.ts",
@@ -42,6 +47,10 @@ modules!(
     "toolchain.ts",
     "mise.ts",
     "system.ts",
+    "systemd.ts",
+    "launchd.ts",
+    "windows.ts",
+    "xml.ts",
     "rustup.ts",
     "compression/zstd.ts",
     "cache/http.ts",

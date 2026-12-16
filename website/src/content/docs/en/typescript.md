@@ -8,6 +8,8 @@ Import every rule, type and provider explicitly in each file. Use `import type` 
 
 The compiler loads built-in SDK modules through imports, including type-only and transitive imports. It still checks every TypeScript file in the package’s `rules/` directory when checking `BUILD.ts`, even if no other file imports it.
 
+During graph evaluation, reading `Date` (even to parse a fixed date) or `performance` and calling `Math.random()` raise errors. This applies to imported modules too. The runtime omits `WeakRef`, `FinalizationRegistry`, `Atomics` and `SharedArrayBuffer`. Put a fixed timestamp or seed in a versioned rule module, or declare a data file as an action input. The separate rule test runner has access to standard clock and random APIs.
+
 ```ts
 import { binary, library } from "anvix/cc";
 import { binary as rustBinary } from "anvix/cargo";
@@ -92,6 +94,32 @@ const Config = v.strictObject({
 type Config = v.InferOutput<typeof Config>;
 const config: Config = v.parse(Config, { name: "demo" });
 ```
+
+## Read build configuration
+
+Using the Valibot dependency above, read the workspace version from the package’s Cargo.toml. Here `release/channel.json` contains a JSON string such as `"stable"`. Both readers return `unknown` by default. Pass a decoder to infer its return type.
+
+```ts title="BUILD.ts"
+import * as v from "valibot";
+import { readToml } from "anvix/toml";
+import { readJson } from "anvix/json";
+import { join } from "anvix/path";
+import { satisfies } from "anvix/semver";
+import { blake3 } from "anvix/hash";
+
+const Manifest = v.object({
+  workspace: v.object({ package: v.object({ version: v.string() }) }),
+});
+const manifest = readToml("Cargo.toml", (data) => v.parse(Manifest, data));
+const version = manifest.workspace.package.version;
+const channel = readJson(join("release", "channel.json"), (data) => v.parse(v.string(), data));
+if (!satisfies(version, "^1.0")) throw new Error(version);
+const releaseId = blake3(JSON.stringify([version, channel]));
+```
+
+Anvix tracks both files during analysis and repeats analysis on the next build if either changes. Paths resolve from the current build package, even inside a shared rule. Readers accept regular UTF-8 files inside the package up to 8 MiB each. TOML dates and times become strings. TOML integers outside the JavaScript safe range raise an error.
+
+`anvix/path` provides `join`, `normalize`, `relative`, `dirname`, `basename` and `extname` for slash-separated relative paths without accessing the filesystem. `satisfies` uses Cargo requirements. `compare` ignores build metadata and returns -1, 0 or 1. `blake3` returns a lowercase hexadecimal digest of UTF-8 text.
 
 ## Scope and runtime
 

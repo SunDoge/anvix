@@ -713,3 +713,46 @@ genRule({name:"copy",srcs:files,tool:"cp",args:["{src:0}","{out}"],out:"copy"});
     assert_eq!(fs::read_to_string(path).unwrap(), "patched\n");
     assert!(!d.join("src").exists());
 }
+
+#[test]
+fn pinned_go_ignores_host_goroot_for_lisette() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(
+        d.join("WORKSPACE.ts"),
+        r#"import {workspace} from "anvix/workspace";
+import {go} from "anvix/go";
+import {system} from "anvix/system";
+workspace({name:"demo"});
+go.toolchain({version:"1.26.7", provider:system()});"#,
+    )
+    .unwrap();
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"import {check} from "anvix/lisette";
+check({name:"verify"});"#,
+    )
+    .unwrap();
+    fs::write(d.join("lisette.toml"), "").unwrap();
+    tool(d, "bin/lis", "go version");
+    tool(
+        d,
+        "bin/go",
+        r#"test -z "${GOROOT:-}"
+test "$GOTOOLCHAIN" = local
+echo go version go1.26.7"#,
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_anvix"))
+        .current_dir(d)
+        .env("PATH", d.join("bin"))
+        .env("GOROOT", "/wrong/go")
+        .env_remove("ANVIX_CACHE_URL")
+        .args(["test", ":verify"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

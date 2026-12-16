@@ -71,7 +71,11 @@ impl Graph {
                 );
                 // Each destination in a package maps to one file. Expanding a
                 // group here would silently shift the remaining destinations.
-                if rule.kind.is_package() || rule.kind.is_bundle() || rule.kind.is_app() {
+                if rule.kind.is_builtin_package()
+                    || rule.kind.is_deployment()
+                    || rule.kind.is_bundle()
+                    || rule.kind.is_app()
+                {
                     ensure!(
                         !matches!(actual, Kind::Filegroup | Kind::JsTask(_)),
                         "{name}: {dep} must produce a single file or a staged tree marker"

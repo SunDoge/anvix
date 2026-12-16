@@ -108,14 +108,48 @@ pub enum Commands {
         #[usage(long)]
         json: bool,
     },
-    /// Export packages and SHA-256 files. --target accepts comma-separated triples.
+    /// Export packages and checksums. --target accepts comma-separated triples.
     Package {
         #[usage(flatten)]
         analysis: Analysis,
         /// Output directory (default dist)
         #[usage(long)]
         out_dir: Option<PathBuf>,
+        /// Comma-separated checksum algorithms: sha256 (default), blake3, or both
+        #[usage(long, value_name="ALGORITHMS", complete=checksum_choices)]
+        checksums: Option<String>,
     },
+    /// Deploy selected systemd services to one Linux machine
+    Deploy {
+        #[usage(flatten)]
+        options: Service,
+        /// Restore the previous release without building
+        #[usage(long)]
+        rollback: bool,
+    },
+    /// Show systemd state for deployed services
+    Status(Service),
+    /// Read the journal of a deployed service
+    Logs {
+        #[usage(flatten)]
+        options: Service,
+        /// Stream new log entries (one target)
+        #[usage(short = 'f', long)]
+        follow: bool,
+        /// Limit the initial entries (default 100)
+        #[usage(short = 'n', long)]
+        lines: Option<u32>,
+    },
+    /// Start deployed services
+    Start(Service),
+    /// Stop deployed services
+    Stop(Service),
+    /// Restart deployed services
+    Restart(Service),
+    /// List retained releases and the current and previous pointers
+    History(Service),
+    /// Restore the previous release without building
+    Rollback(Service),
     /// Build and run one target. Forward program arguments after --
     Run {
         #[usage(flatten)]
@@ -385,6 +419,22 @@ pub struct Build {
     pub cross: Platform,
 }
 
+#[derive(Args)]
+#[usage(unknown_flags = "error", args_override_self = false)]
+pub struct Service {
+    #[usage(flatten)]
+    pub analysis: Analysis,
+    /// Apply on this Linux machine
+    #[usage(long, conflicts = "--host")]
+    pub local: bool,
+    /// SSH destination (user@host or SSH config alias)
+    #[usage(long)]
+    pub host: Option<String>,
+    /// Print the plan without building, connecting or installing
+    #[usage(long)]
+    pub dry_run: bool,
+}
+
 #[derive(Args, Default)]
 pub struct Platform {
     /// Cross-compile for a Rust target triple
@@ -396,6 +446,13 @@ pub struct Platform {
     /// Target Linux glibc MAJOR.MINOR with --target and --zig
     #[usage(long, value_name = "VERSION", requires = "--zig")]
     pub glibc: Option<String>,
+}
+
+fn checksum_choices<T>(_: &T, _: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {
+    ["sha256", "sha256,blake3", "blake3"]
+        .into_iter()
+        .map(Candidate::new)
+        .collect()
 }
 
 fn platforms<T>(_: &T, _: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {
@@ -425,7 +482,7 @@ fn ids<T>(_: &T, _: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {
 
 // Complete from successful graph analyses only. Tab must never evaluate a
 // project's scripts, start its toolchain or take the workspace lock.
-const INDEX: &str = ".anvix/completions-v2";
+const INDEX: &str = ".anvix/completions-v3";
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Actions {
     build: bool,
@@ -434,6 +491,7 @@ struct Actions {
     cc: bool,
     #[serde(default)]
     package: bool,
+    deploy: bool,
 }
 type Index = BTreeMap<String, Actions>;
 fn labels(dir: &Path) -> Index {
@@ -494,6 +552,10 @@ fn targets<T>(_: &T, ctx: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {
                 if matches!(
                     s.as_str(),
                     "--target"
+                        | "--lines"
+                        | "-n"
+                        | "--host"
+                        | "--checksums"
                         | "--out-dir"
                         | "--color"
                         | "--output"
@@ -529,6 +591,8 @@ fn targets<T>(_: &T, ctx: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {
             "build" | "watch" => actions.build,
             "test" => actions.test,
             "package" => actions.package,
+            "deploy" | "status" | "logs" | "start" | "stop" | "restart" | "history"
+            | "rollback" => actions.deploy,
             "run" => actions.run,
             "compdb" => actions.cc,
             _ => true,
@@ -587,6 +651,7 @@ fn actions(rule: &crate::graph::Rule) -> Actions {
         test,
         cc: kind.cc().is_some(),
         package: kind.is_package(),
+        deploy: kind.is_deployment(),
     }
 }
 

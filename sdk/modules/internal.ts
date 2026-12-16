@@ -82,7 +82,14 @@ export function flushCommands() {
 
 // The high bit distinguishes a native declaration slot from a dictionary ID.
 // Only packed commands occupy slots, including across intervening JSON rules.
-let nextHandle = 0x80000000;
+const handleBase = 0x80000000;
+const maxHandle = 0xffffffff;
+let nextHandle = handleBase;
+
+function checkHandleCapacity(): void {
+  if (nextHandle > maxHandle)
+    throw new RangeError("too many packed targets in one BUILD.ts evaluation");
+}
 
 const headerWords = 6;
 const targetHeaderWords = 3;
@@ -103,6 +110,7 @@ export function batchCommand(
   const buffer = words;
   const size = headerWords + args.length + items.length;
   if (!buffer || recording || size > buffer.length) return;
+  checkHandleCapacity();
   if (used + size > buffer.length) flushCommands();
   let i = used;
   buffer[i++] = intern(name);
@@ -135,6 +143,7 @@ export function batchTarget(
   const buffer = words;
   const size = targetHeaderWords + refs.length;
   if (!buffer || recording || size > buffer.length) return;
+  checkHandleCapacity();
   if (used + size > buffer.length) flushCommands();
   buffer[used++] = tag;
   buffer[used++] = intern(name);
@@ -145,3 +154,18 @@ export function batchTarget(
   }
   return nextHandle++;
 }
+
+declare const __anvixNative: {
+  readJson(path: string): unknown;
+  readToml(path: string): unknown;
+  join(...parts: string[]): string;
+  normalize(path: string): string;
+  dirname(path: string): string;
+  basename(path: string): string;
+  extname(path: string): string;
+  relative(from: string, to: string): string;
+  compare(a: string, b: string): -1 | 0 | 1;
+  satisfies(version: string, requirement: string): boolean;
+  blake3(text: string): string;
+};
+export const native = Object.freeze(__anvixNative);

@@ -60,7 +60,11 @@ fn go(dir: &Path, cross: Option<&Cross>, config: &workspace::Config) -> Result<S
     // Ask Go for main packages instead of guessing from filenames. Discovery
     // uses the selected toolchain without downloading modules or letting
     // go.mod silently switch to a different compiler.
-    let mut go = Command::new(config.resolve("go")?.unwrap_or_else(|| "go".into()));
+    let pinned = config.resolve("go")?;
+    let mut go = Command::new(pinned.as_deref().unwrap_or(Path::new("go")));
+    if pinned.is_some() {
+        go.env_remove("GOROOT");
+    }
     if let Some(c) = cross {
         go.envs(c.go_env()?);
     }

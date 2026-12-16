@@ -123,7 +123,8 @@ impl Graph {
             return shared;
         }
         // Package destinations are positional. One source can be installed twice.
-        let positional = rule.kind.is_package() || rule.kind.is_bundle();
+        let positional =
+            rule.kind.is_builtin_package() || rule.kind.is_deployment() || rule.kind.is_bundle();
         let cc = rule.kind.cc().is_some();
         let mut expand = |inputs: &mut Vec<String>| {
             let mut files = vec![];

@@ -4,6 +4,49 @@ title: Application packaging
 
 `anvix package` builds selected packages and exports each file with a matching `.sha256` checksum to `dist/`. Set `--out-dir` to change the directory. Repeated exports replace matching names and leave unrelated files intact. Use `anvix build :portable` for just the cache path. A bare `anvix build` skips package targets.
 
+## Release checksums
+
+The default is SHA-256 only. Pass `--checksums sha256,blake3` to export both `.sha256` and `.blake3`, or `--checksums blake3` for BLAKE3 alone. This works for built-in packages and custom rules with `package: true`. Changing the selection affects export only. Anvix writes the selected checksums even on build cache hits.
+
+```sh
+anvix package --checksums sha256,blake3 --out-dir release :portable
+cd release
+sha256sum -c ./*.sha256
+b3sum -c ./*.blake3
+```
+
+Package and checksum filenames must be unique within an export. Use an empty release directory to avoid including leftover files from earlier exports.
+
+## Export a custom installer
+
+If a Python script already invokes dpkg-deb, NSIS or hdiutil, add `package: true` to its `genRule`. In this example the script takes a payload and target triple, chooses the packaging tool and writes the finished installer to `{out}`.
+
+```ts title="packaging/BUILD.ts"
+import { genRule } from "anvix/core";
+import { target } from "anvix/platform";
+
+const ext = target.os === "windows" ? "exe" : target.os === "macos" ? "dmg" : "deb";
+
+genRule({
+  name: "installer",
+  package: true,
+  tool: "python3",
+  srcs: ["installer.py", "payload.zip"],
+  args: ["{src:0}", "--input", "{src:1}", "--target", target.triple, "--out", "{out}"],
+  out: `demo-${target.triple}.${ext}`,
+});
+```
+
+```sh
+anvix package //packaging:installer
+anvix package --out-dir release //packaging:installer
+anvix package
+```
+
+Anvix exports the single file declared by `out` byte for byte and generates a matching `.sha256` file. For example, the Linux x64 target produces `demo-x86_64-unknown-linux-gnu.deb` and `demo-x86_64-unknown-linux-gnu.deb.sha256`. All output and checksum filenames must be unique across rules and platforms in the same export.
+
+To include this subpackage in a bare `anvix package` from the repository root, add `members: ["packaging"]` to the `workspace({ ... })` declaration in `WORKSPACE.ts`. A bare `anvix build` skips package targets. You can still build one explicitly with `anvix build //packaging:installer`. Omitting `package` or setting it to `false` keeps ordinary rule behavior regardless of the filename extension.
+
 ## One application, multiple platforms
 
 Start with a project containing `main.go`, `go.mod` and `README.md`. Declare package destinations in `BUILD.ts`. You can also pass binary artifacts from other languages. Cross-compilation requires the corresponding [target toolchain](/en/cross/).
@@ -168,3 +211,113 @@ sign({
 ```
 
 Signing runs on each build of the selected target and verifies the result before export. File signing works on copies. Signing actions bypass shared caches and keep local outputs under `.anvix/signed` until `anvix clean`. Subsequent packaging rules follow normal cache settings.
+
+## macOS background services
+
+Use `anvix/launchd` to generate standalone plists. Choose `daemon()` for a system service or `agent()` for a logged-in user. This example assumes a local executable named `demo` and a provisioned user named `demo` on the destination. Executable paths refer to the destination machine.
+
+```ts
+import { agent, daemon } from "anvix/launchd";
+import { archive } from "anvix/package";
+
+const worker = daemon({
+  name: "worker",
+  label: "org.example.worker",
+  user: "demo",
+  executable: "/usr/local/bin/demo",
+  args: ["worker", "--port", "9000"],
+  keepAlive: true,
+  package: true,
+});
+
+const login = agent({
+  name: "login",
+  label: "org.example.login",
+  executable: "/usr/local/bin/demo",
+  args: ["login"],
+  runAtLoad: true,
+});
+
+archive({
+  name: "mac-services",
+  files: {
+    "usr/local/bin/demo": "demo",
+    [`Library/${worker.directory}/${worker.plist}`]: worker,
+    [`Library/${login.directory}/${login.plist}`]: login,
+  },
+});
+```
+
+```sh
+anvix package :worker :mac-services
+plutil -lint dist/org.example.worker.plist
+```
+
+Set `package: true` to export a plist separately. Install and register the archived jobs during deployment. Generating a plist never runs launchctl. For Linux see [systemd services](/en/systemd/).
+
+## Native Windows services in MSI packages
+
+For executables that implement the Windows Service Control Manager (SCM) protocol, `native()` returns configuration for `msi({ services: [...] })`. Each service must reference a distinct installation path in `files`. Use a version of `wixl` with service table support.
+
+```ts
+import { native, service } from "anvix/windows";
+import { msi } from "anvix/package";
+
+const monitor = service({
+  name: "DemoMonitor",
+  displayName: "Demo Monitor",
+  provider: native(),
+  executable: "bin/monitor.exe",
+  account: "LocalService",
+  start: "automatic",
+  startOnInstall: true,
+});
+
+msi({
+  name: "setup",
+  product: "Demo",
+  version: "1.0.0",
+  manufacturer: "Example",
+  upgradeCode: "ba17be3c-b118-4041-8c7f-64001ac9e12d",
+  files: { "bin/monitor.exe": "monitor.exe" },
+  services: [monitor],
+});
+```
+
+```sh
+anvix package --target x86_64-pc-windows-gnu :setup
+```
+
+The `start` setting controls startup policy. Set `startOnInstall: true` to start the service during installation. The installer stops existing services during installation and removal and unregisters them on removal. Choose `LocalService`, `NetworkService` or `LocalSystem`. Generate a unique upgradeCode for your product and retain it across upgrades.
+
+## Wrap an ordinary Windows executable with WinSW
+
+`winsw()` generates XML. Supply the WinSW executable and application in your project and bundle them in the same ZIP. WinSW resolves `%BASE%` to the wrapper directory.
+
+```ts
+import { service, winsw } from "anvix/windows";
+import { archive } from "anvix/package";
+
+const config = service({
+  name: "DemoRunner",
+  provider: winsw(),
+  executable: "%BASE%\\demo.exe",
+  args: ["serve", "--port", "9000"],
+  account: "LocalService",
+  start: "automatic",
+  restartOnFailure: true,
+  package: true,
+});
+
+archive({
+  name: "windows-service",
+  format: "zip",
+  files: {
+    [config.wrapper]: "WinSW.exe",
+    [config.xml]: config,
+    "demo.exe": "demo.exe",
+  },
+});
+```
+
+`anvix package :DemoRunner` exports only the XML and checksum. Use `anvix package :windows-service` for the ZIP. After extraction, run `DemoRunner.exe install` and `DemoRunner.exe start` on the destination. The build never runs these commands.

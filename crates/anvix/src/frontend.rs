@@ -3,6 +3,31 @@ use crate::graph::Rule;
 use anvix_runtime::evaluate;
 use std::{cell::RefCell, rc::Rc};
 
+// Capture the stamp before hashing. A later edit will invalidate the graph
+// even if a compiled module for the original digest is already cached.
+fn script_hash(path: &Path) -> Result<String> {
+    incremental::track(|state| {
+        if files::ignored(path) {
+            return None;
+        }
+        state.file(path)
+    });
+    hash(path)
+}
+
+fn tree(p: &Path) -> Result<BTreeMap<PathBuf, String>> {
+    let mut map = BTreeMap::new();
+    for ent in fs::read_dir(p)? {
+        let path = ent?.path();
+        if path.is_dir() {
+            map.extend(tree(&path)?)
+        } else {
+            map.insert(path.clone(), script_hash(&path)?);
+        }
+    }
+    Ok(map)
+}
+
 // Cache checked ESM. Evaluate BUILD.ts on each analysis so adding or removing
 // a glob match changes the graph without forcing another tsrs invocation.
 fn compile(
@@ -15,31 +40,22 @@ fn compile(
     let graph = entry != "build.ts";
     let npm = scripts.map(|s| &s.npm).filter(|n| !n.entries.is_empty());
     let rules = package.join("rules");
+    let script = package.join(entry);
+    if generated.is_some() || files::ignored(package) {
+        incremental::track(|_| None);
+    }
     let mut files = if generated.is_none() && rules.is_dir() {
         tree(&rules)?
     } else {
         BTreeMap::new()
     };
-    let script = package.join(entry);
     files.insert(
         script.clone(),
         match &generated {
             Some(text) => key("implicit", text)?,
-            None => hash(&script)?,
+            None => script_hash(&script)?,
         },
     );
-    incremental::track(|state| {
-        if generated.is_some() || files::ignored(package) {
-            return None;
-        }
-        for file in files.keys() {
-            if files::ignored(file) {
-                return None;
-            }
-            state.file(file)?;
-        }
-        Some(())
-    });
     let mut config: serde_json::Value = serde_json::from_str(sdk::TEMPLATE)?;
     config.as_object_mut().unwrap().remove("include");
     let rule_path = |file: &Path| -> Result<String> {
@@ -99,10 +115,18 @@ fn compile(
         typescript::MODULES_FILE,
         |dir| {
             let mut src = BTreeMap::new();
-            for file in files.keys() {
+            for (file, expected) in &files {
                 let text = match &generated {
                     Some(text) => text.clone(),
-                    None => fs::read_to_string(file)?,
+                    None => {
+                        let text = fs::read_to_string(file)?;
+                        ensure!(
+                            blake3::hash(text.as_bytes()).to_hex().as_str() == expected,
+                            "source changed during analysis: {}",
+                            file.display()
+                        );
+                        text
+                    }
                 };
                 let lower = text.to_ascii_lowercase();
                 for directive in ["@ts-nocheck", "@ts-ignore", "@ts-expect-error"] {
@@ -152,16 +176,6 @@ fn compile(
         Some(modules) => modules,
         None => typescript::read_modules(&path)?,
     };
-    // Only user code can introduce nondeterminism. SDK matchers also
-    // mention Date when comparing values, without reading the clock.
-    if modules
-        .iter()
-        .filter_map(|(path, body)| (!path.starts_with("anvix/")).then_some(body))
-        .chain(npm.into_iter().flat_map(|n| n.modules.values()))
-        .any(|body| body.contains("Date") || body.contains("random"))
-    {
-        incremental::track(|_| None);
-    }
     let external = scripts.cloned();
     let settings = scripts.cloned();
     let caller = package
@@ -175,6 +189,7 @@ fn compile(
         graph,
         anvix_runtime::Configuration {
             test_options: None,
+            track_read: |path| incremental::track(|state| state.file(path?)),
             npm: npm.map(|n| (&n.entries, &n.modules)),
             target: cross.map(|c| c.target.as_str()),
             release: scripts.is_none_or(|s| s.release),
@@ -230,6 +245,7 @@ fn decode_rules(output: anvix_runtime::Output) -> Result<Vec<Rule>> {
                     },
                     out,
                     publish: vec![],
+                    package: false,
                     env: BTreeMap::new(),
                 },
             },

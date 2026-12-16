@@ -2699,3 +2699,174 @@ alias({{name: TargetTag.Alias, actual: fileGroup({{name:"inputs",srcs:[]}})}});"
         previous = Some(snapshot);
     }
 }
+
+#[test]
+fn analysis_blocks_dynamic_clock_and_random_access() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    for (expr, diagnostic) in [
+        ("new Date()", "Date"),
+        ("globalThis[('Da' + 'te') as 'Date'].now()", "Date"),
+        ("Math[('ran' + 'dom') as 'random']()", "Math.random"),
+        (
+            "Reflect.get(globalThis, 'performance').now()",
+            "performance",
+        ),
+    ] {
+        fs::write(d.join("BUILD.ts"), format!("void ({expr});")).unwrap();
+        let log = cli(d, &["query"], false);
+        assert!(
+            log.contains(diagnostic) && log.contains("unavailable during build analysis"),
+            "{log}"
+        );
+    }
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"import {fileGroup} from "anvix/core";
+const randomDate = "stable";
+fileGroup({name:randomDate,srcs:[]});"#,
+    )
+    .unwrap();
+    assert!(cli(d, &["query"], true).contains("//:stable"));
+}
+
+#[cfg(unix)]
+#[test]
+fn chmod_invalidates_scalar_and_batched_genrules() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(d.join("BUILD.ts"),r#"import {genRule,glob} from "anvix/core";
+for (const name of ["small","large"]) genRule({name,tool:"cp",srcs:name==="small"?["input"]:["input",...glob(["extra/*"])],args:["-p","{src:0}","{out}"],out:"copy"});"#).unwrap();
+    fs::create_dir(d.join("extra")).unwrap();
+    for i in 0..512 {
+        fs::write(d.join(format!("extra/{i}")), "").unwrap();
+    }
+    let input = d.join("input");
+    fs::write(&input, "unchanged").unwrap();
+    for mode in [0o644, 0o755, 0o644] {
+        fs::set_permissions(&input, fs::Permissions::from_mode(mode)).unwrap();
+        for args in [&["build"][..], &["build", "--no-daemon"]] {
+            let log = cli(d, args, true);
+            for target in ["//:small", "//:large"] {
+                let path = output_path(&log, target);
+                assert_eq!(
+                    path.metadata().unwrap().permissions().mode() & 0o777,
+                    mode,
+                    "{log}"
+                );
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    cli(d, &["daemon", "stop"], true);
+}
+
+#[cfg(unix)]
+#[test]
+fn changed_inputs_cannot_publish_a_stale_genrule() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"import {genRule} from "anvix/core";
+genRule({name:"copy",tool:"sh",srcs:["input"],out:"copy",
+args:["-c","if test -f trigger; then echo stale > input; fi; cp input {out}"]});"#,
+    )
+    .unwrap();
+    fs::write(d.join("input"), "original").unwrap();
+    fs::write(d.join("trigger"), "").unwrap();
+    let args = ["build", "--no-daemon", ":copy"];
+    assert!(cli(d, &args, false).contains("inputs changed during execution"));
+    fs::remove_file(d.join("trigger")).unwrap();
+    fs::write(d.join("input"), "original").unwrap();
+    let built = cli(d, &args, true);
+    assert_eq!(
+        fs::read_to_string(output_path(&built, "//:copy")).unwrap(),
+        "original"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn native_helpers_track_package_configuration() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let p = d.join("app");
+    fs::create_dir(&p).unwrap();
+    fs::write(d.join("BUILD.ts"), "export {};").unwrap();
+    fs::write(p.join("BUILD.ts"), r#"import {genRule} from "anvix/core";
+import {readJson} from "anvix/json";
+import {readToml} from "anvix/toml";
+import * as path from "anvix/path";
+import {compare,satisfies} from "anvix/semver";
+import {blake3} from "anvix/hash";
+function str(value:unknown) {
+    if(typeof value!=="string") throw Error("expected string");
+    return value;
+}
+const version=readToml("Cargo.toml", v=>{
+    if(!v || typeof v!=="object" || !("package" in v)) throw Error("missing package");
+    const p=v.package;
+    if(!p || typeof p!=="object" || !("version" in p)) throw Error("missing version");
+    return str(p.version);
+});
+const file=path.join("data","..","info.json");
+if(path.basename(file)!=="info.json" || path.extname(file)!==".json" ||
+   path.dirname("app/info.json")!=="app" || path.normalize("a/../b")!=="b" ||
+   path.relative("a/b","a/c")!=="../c") throw Error("path");
+if(!satisfies(version,"^1.0") || compare("1.0.0+a","1.0.0+b")!==0 ||
+   compare("1.0.0-rc.1","1.0.0")!==-1) throw Error("version");
+if(blake3("")!=="af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262") throw Error("hash");
+let label:string;
+try { label=readJson(file,str); } catch {label="fallback";}
+genRule({name:"info",tool:"sh",args:["-c",'printf %s "$1" > "$2"',"_",version+label,"{out}"],out:"info"});
+"#).unwrap();
+    let build = |expected: &str| {
+        let log = cli(d, &["build", "//app:info"], true);
+        assert_eq!(
+            fs::read_to_string(output_path(&log, "//app:info")).unwrap(),
+            expected,
+            "{log}"
+        );
+    };
+    let manifest =
+        |v: &str| fs::write(p.join("Cargo.toml"), format!("[package]\nversion='{v}'")).unwrap();
+    manifest("1.0.0");
+    build("1.0.0fallback");
+    fs::write(p.join("info.json"), r#""a""#).unwrap();
+    build("1.0.0a");
+    build("1.0.0a");
+    manifest("1.0.1");
+    build("1.0.1a");
+    fs::write(p.join("info.json"), r#""b""#).unwrap();
+    build("1.0.1b");
+    cli(d, &["daemon", "stop"], true);
+}
+
+#[test]
+fn configuration_reads_reject_escape_and_report_parse_failures() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let p = d.join("app");
+    fs::create_dir(&p).unwrap();
+    fs::write(d.join("outside.json"), "1").unwrap();
+    fs::write(p.join("invalid.json"), "{").unwrap();
+    let check = |file: &str| {
+        fs::write(
+            p.join("BUILD.ts"),
+            format!(r#"import {{readJson}} from "anvix/json"; readJson("{file}");"#),
+        )
+        .unwrap();
+        let log = cli(&p, &["query"], false);
+        assert!(log.contains(&format!("readJson({file})")), "{log}");
+    };
+    check("../outside.json");
+    check("/outside.json");
+    check("invalid.json");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("../outside.json", p.join("link.json")).unwrap();
+        check("link.json");
+    }
+}

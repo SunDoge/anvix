@@ -17,7 +17,13 @@ title: CLI and shell completion
 | `anvix affected`                           | List targets affected by Git changes and their consumers           |
 | `anvix plan :app`                          | Inspect the build graph                                            |
 | `anvix build :app`                         | Build a target                                                     |
-| `anvix package :portable` | [Export packages and SHA-256 checksums](/en/packaging/) |
+| `anvix deploy --host my-vps --dry-run :api` | [Preview Linux deployment](/en/systemd/) |
+| `anvix status --host my-vps :api` | Inspect service state |
+| `anvix logs -f --host my-vps :api` | Follow service logs |
+| `anvix restart --host my-vps :api` | Restart a service (also `start` or `stop`) |
+| `anvix history --host my-vps :api` | List releases |
+| `anvix rollback --host my-vps :api` | Restore the previous release |
+| `anvix package :portable` | [Export packages with SHA-256 or BLAKE3 checksums](/en/packaging/) |
 | `anvix inspect :player --libs` | [Show runtime library sources and importers](/en/packaging/). Add `--json` for the manifest. |
 | `anvix run :app -- --help`                 | Run a target and forward arguments                                 |
 | `anvix test`                               | Run default tests                                                  |
@@ -151,4 +157,4 @@ anvix completion zsh --install
 
 The installer prints the file location and activation instructions. Enable bash-completion for Bash. Omit `--install` to print the script to stdout. List supported shells with `anvix completion --help` or export KDL with `anvix __usage_spec__`.
 
-Run `anvix check` in a new project. Successful graph analysis refreshes `.anvix/completions-v2` for loaded packages. Completion filters labels by command and suggests `:app`, `//pkg:target`, common target triples and trace IDs. Tab reads local data without running scripts. Rerun check after rule changes. Use `anvix run :app -- --help` to forward help to the program.
+Run `anvix check` in a new project. Successful graph analysis refreshes `.anvix/completions-v3` for loaded packages. Completion filters labels by command and suggests `:app`, `//pkg:target`, common target triples and trace IDs. Tab reads local data without running scripts. Rerun check after rule changes. Use `anvix run :app -- --help` to forward help to the program.

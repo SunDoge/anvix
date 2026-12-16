@@ -1,3 +1,4 @@
+import type { NativeService } from "anvix/windows";
 import { genRule, type Artifact, type Visibility, type Source, type Dependency } from "anvix/core";
 import { target } from "anvix/platform";
 
@@ -27,6 +28,7 @@ export type MsiOptions = Layout & {
   version: string;
   manufacturer: string;
   upgradeCode: string;
+  services?: readonly NativeService[];
 };
 export type MacAppOptions = Layout & {
   product: string;
@@ -75,8 +77,8 @@ export function deb(options: DebOptions) {
 }
 
 export function msi(options: MsiOptions) {
-  const { product, version, manufacturer, upgradeCode } = options;
-  return pack(options, "msi", { product, version, manufacturer, upgradeCode });
+  const { product, version, manufacturer, upgradeCode, services } = options;
+  return pack(options, "msi", { product, version, manufacturer, upgradeCode, services });
 }
 
 function macMetadata({ product, version, identifier, executable }: MacAppOptions) {

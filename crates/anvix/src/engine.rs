@@ -12,6 +12,8 @@ use pagable::{Pagable, pagable_typetag};
 use rayon::prelude::*;
 use std::sync::{Arc, LazyLock};
 
+const WRITE_FILE: &str = "anvix:write-file";
+
 #[derive(Clone, Debug, PartialEq, Eq, Allocative, Serialize, Deserialize)]
 pub struct Product {
     pub path: PathBuf,
@@ -79,6 +81,10 @@ struct Input {
     rule: Arc<Rule>,
     exe: PathBuf,
     fingerprint: String,
+    // Already part of the fingerprint. Keep it to recheck source inputs
+    // before publishing a newly generated cache entry.
+    #[serde(skip)]
+    tool_hash: String,
     #[serde(skip)]
     managed: BTreeMap<String, String>,
     #[serde(skip)]
@@ -91,11 +97,49 @@ pub fn tool_index(tool: &str) -> Option<usize> {
     tool.strip_prefix("{dep:")?.strip_suffix('}')?.parse().ok()
 }
 
+#[derive(Clone, Copy, Serialize)]
+pub(crate) struct SourceDigest {
+    content: [u8; 32],
+    mode: u32,
+}
+
+impl SourceDigest {
+    pub(crate) fn file(path: &Path) -> Result<Self> {
+        let meta = path
+            .metadata()
+            .with_context(|| path.display().to_string())?;
+        Self::read(path, &meta)
+    }
+
+    fn read(path: &Path, meta: &fs::Metadata) -> Result<Self> {
+        Ok(Self {
+            content: *fingerprint::digest(path, meta)?.as_bytes(),
+            mode: platform::mode(meta),
+        })
+    }
+}
+
+fn source_key(
+    pkg: &Path,
+    sources: &[String],
+    headers: &[String],
+    tool: &str,
+    salt: Option<String>,
+) -> Result<String> {
+    let files = sources
+        .iter()
+        .chain(headers)
+        .filter(|s| !s.starts_with("//"))
+        .map(|s| SourceDigest::file(&pkg.join(s)))
+        .collect::<Result<Vec<_>>>()?;
+    key("inputs-v2", (files, tool, salt))
+}
+
 // A scan can be larger than the shared fingerprint LRU. Revalidate stamps
 // in parallel (including mmap writes and symlink targets), and update only
 // changed digests. Keep the same ordered action key as the scalar path.
 struct Batch {
-    entries: Vec<([u8; 56], blake3::Hash)>,
+    entries: Vec<([u8; 56], SourceDigest)>,
     digest: String,
 }
 fn batch_fingerprint(
@@ -135,10 +179,7 @@ fn batch_fingerprint(
         entries = batch.entries.clone();
         for (i, path, meta) in changes {
             stable &= !fingerprint::recent(&meta);
-            entries[i] = (
-                fingerprint::stamp(&meta),
-                fingerprint::digest(&path, &meta)?,
-            );
+            entries[i] = (fingerprint::stamp(&meta), SourceDigest::read(&path, &meta)?);
         }
     } else {
         event.record("outcome", "miss");
@@ -149,14 +190,11 @@ fn batch_fingerprint(
                 .metadata()
                 .with_context(|| path.display().to_string())?;
             stable &= !fingerprint::recent(&meta);
-            entries.push((
-                fingerprint::stamp(&meta),
-                fingerprint::digest(&path, &meta)?,
-            ));
+            entries.push((fingerprint::stamp(&meta), SourceDigest::read(&path, &meta)?));
         }
     }
-    let files: Vec<_> = entries.iter().map(|(_, hash)| hash.to_string()).collect();
-    let digest = key("inputs", (files, tool, salt))?;
+    let files: Vec<_> = entries.iter().map(|(_, digest)| *digest).collect();
+    let digest = key("inputs-v2", (files, tool, salt))?;
     if stable {
         BATCHES.insert(
             id,
@@ -211,10 +249,8 @@ fn resolve_tool(pkg: &Path, tool: &str, graph: &Graph) -> Result<ResolvedTool> {
     if matches!(tool, "python" | "python3") && !managed.is_empty() {
         managed.insert("PYTHONDONTWRITEBYTECODE".into(), "1".into());
     }
-    if tool == "go" && !managed.is_empty() {
-        managed.insert("GOTOOLCHAIN".into(), "local".into());
-    }
     let mut digest = graph.workspace.identity(tool, hash(&path)?)?;
+    let mut pinned_go = tool == "go" && !managed.is_empty();
     // Lisette invokes Go by name, including during check and test.
     if tool == "lis"
         && let Some(go) = graph.workspace.resolve("go")?
@@ -225,11 +261,16 @@ fn resolve_tool(pkg: &Path, tool: &str, graph: &Graph) -> Result<ResolvedTool> {
                 .into_string()
                 .map_err(|_| anyhow::anyhow!("non-UTF-8 tool PATH"))?,
         );
-        managed.insert("GOTOOLCHAIN".into(), "local".into());
         digest = key(
             "go-tool",
             (digest, graph.workspace.identity("go", hash(&go)?)?),
         )?;
+        pinned_go = true;
+    }
+    if pinned_go {
+        // Let the selected Go binary locate its own compiler and standard library.
+        managed.insert("GOTOOLCHAIN".into(), "local".into());
+        managed.insert("GOROOT".into(), String::new());
     }
     Ok(ResolvedTool {
         path,
@@ -274,15 +315,7 @@ impl Input {
         } else if let Kind::Genrule { tool, args, .. } = &rule.kind
             && matches!(tool.as_ref(), archive::TOOL | archive::BUNDLE)
         {
-            let (exe, digest) = packaging::backend(archive::required_tool(&args.strings())?)?;
-            // A chmod alone changes the executable permissions in the package.
-            let modes = rule
-                .srcs
-                .iter()
-                .filter(|s| !s.starts_with("//"))
-                .map(|s| fs::metadata(pkg.join(s)).map(|m| platform::mode(&m)))
-                .collect::<std::io::Result<Vec<_>>>()?;
-            (exe, key("modes", (digest, modes))?)
+            packaging::backend(archive::required_tool(&args.strings())?)?
         } else if let Kind::Genrule { tool, args, .. } = &rule.kind
             && tool.as_ref() == runtime_libs::TOOL
         {
@@ -291,6 +324,8 @@ impl Input {
             && rule.kind.is_signing()
         {
             packaging::backend(Some(signing::tool(&args.strings())?))?
+        } else if matches!(tool, WRITE_FILE | deploy::TOOL) {
+            (PathBuf::new(), "write-file-v1".into())
         } else if tool == "tsrs" {
             (env::current_exe()?, toolchain::compiler_fingerprint()?)
         } else {
@@ -315,14 +350,7 @@ impl Input {
         {
             batch_fingerprint(pkg, &rule.srcs, headers, &tool_hash, salt)?
         } else {
-            let files = rule
-                .srcs
-                .iter()
-                .chain(headers)
-                .filter(|s| !s.starts_with("//"))
-                .map(|s| hash(&pkg.join(s)))
-                .collect::<Result<Vec<_>>>()?;
-            key("inputs", (files, tool_hash, salt))?
+            source_key(pkg, &rule.srcs, headers, &tool_hash, salt)?
         };
         let remote = match rule.kind {
             Kind::JsTask(_) | Kind::Genrule { .. } => graph.workspace.remote.clone(),
@@ -333,6 +361,7 @@ impl Input {
             rule,
             exe,
             fingerprint,
+            tool_hash,
             managed,
             release,
             includes,
@@ -500,6 +529,7 @@ impl Input {
                 out,
                 env,
                 publish,
+                package,
             } => {
                 if self.rule.kind.is_signing() {
                     progress::action(progress::Action::Run, name);
@@ -507,10 +537,13 @@ impl Input {
                         .map(Product::file);
                 }
                 let mut input = self.clone();
-                // Changing the published subset does not change the tool invocation.
-                if !publish.is_empty()
-                    && let Kind::Genrule { publish, .. } = &mut Arc::make_mut(&mut input.rule).kind
+                // Export settings do not change the tool invocation or its cached output.
+                if (*package || !publish.is_empty())
+                    && let Kind::Genrule {
+                        publish, package, ..
+                    } = &mut Arc::make_mut(&mut input.rule).kind
                 {
+                    *package = false;
                     publish.clear();
                 }
                 // A profile-independent SDK can be shared by debug and release.
@@ -552,27 +585,47 @@ impl Input {
                 cache::generated(name, &id, out, publish, self.remote.as_ref(), |dir| {
                     let dir = dir.canonicalize()?;
                     let dest = dir.join(out.as_ref());
-                    if tool.as_ref() == runtime_libs::TOOL {
-                        return runtime_libs::build(run, &args.strings(), deps, &self.exe, &dest);
+                    if matches!(tool.as_ref(), WRITE_FILE | deploy::TOOL) {
+                        // Literal SDK output must never undergo command placeholder expansion.
+                        let body = args.strings();
+                        let [text, ..] = body.as_ref() else {
+                            bail!("expected one file body")
+                        };
+                        fs::create_dir_all(dest.parent().unwrap())?;
+                        fs::write(&dest, text)?;
+                        if tool.as_ref() == deploy::TOOL {
+                            deploy::stage(&body[1], &sources, &pkg, &dir)?;
+                        }
+                    } else if tool.as_ref() == runtime_libs::TOOL {
+                        runtime_libs::build(run, &args.strings(), deps, &self.exe, &dest)?;
+                    } else if matches!(tool.as_ref(), archive::TOOL | archive::BUNDLE) {
+                        archive::build(run, &args.strings(), &sources, &pkg, &self.exe, &dest)?;
+                    } else {
+                        if args.iter().any(|s| s.contains("{out}")) {
+                            fs::create_dir_all(dest.parent().unwrap())?;
+                        }
+                        run(Command::new(tool_path(tool))
+                            .current_dir(&pkg)
+                            .args(toolchain::prefix(tool))
+                            .envs(environment(env)?)
+                            .args(expand(&mut args.iter(), Some((&dir, &dest)))?))?;
                     }
-                    if matches!(tool.as_ref(), archive::TOOL | archive::BUNDLE) {
-                        return archive::build(
-                            run,
-                            &args.strings(),
-                            &sources,
+                    // An editor or the generator itself may have updated a
+                    // declared input since analysis. Never publish under a stale key.
+                    if !self.rule.srcs.is_empty() {
+                        let current = source_key(
                             &pkg,
-                            &self.exe,
-                            &dest,
+                            &self.rule.srcs,
+                            &[],
+                            &self.tool_hash,
+                            env::var("ANVIX_CACHE_SALT").ok(),
+                        )?;
+                        ensure!(
+                            current == self.fingerprint,
+                            "{name}: inputs changed during execution, retry the build"
                         );
                     }
-                    if args.iter().any(|s| s.contains("{out}")) {
-                        fs::create_dir_all(dest.parent().unwrap())?;
-                    }
-                    run(Command::new(tool_path(tool))
-                        .current_dir(&pkg)
-                        .args(toolchain::prefix(tool))
-                        .envs(environment(env)?)
-                        .args(expand(&mut args.iter(), Some((&dir, &dest)))?))
+                    Ok(())
                 })?
             }
             Kind::UvRun(opts) | Kind::UvTest(opts) | Kind::UvSync(opts) | Kind::UvWheel(opts) => {

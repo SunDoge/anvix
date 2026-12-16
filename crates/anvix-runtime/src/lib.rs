@@ -2,6 +2,7 @@
 pub use anvix_platform::files;
 mod commands;
 pub use commands::{Command, CommandKind};
+mod native;
 mod platform;
 pub mod sdk;
 mod utf8;
@@ -95,6 +96,7 @@ impl Resolver for Imports {
 
 pub struct Configuration<'a> {
     pub test_options: Option<&'a str>,
+    pub track_read: fn(Option<&Path>),
     pub npm: Option<(&'a Modules, &'a Modules)>,
     pub target: Option<&'a str>,
     pub release: bool,
@@ -131,6 +133,48 @@ impl Output {
 // The VM owns its lifetime. Rust only reads the used prefix synchronously.
 fn command_buffer(ctx: rquickjs::Ctx<'_>) -> rquickjs::Result<rquickjs::TypedArray<'_, u32>> {
     rquickjs::TypedArray::new(ctx, vec![0u32; 8192])
+}
+
+// Install before any SDK, npm or user code runs. Every package gets a fresh
+// context, so even computed property names cannot recover the original APIs.
+fn restrict_analysis(ctx: &rquickjs::Ctx<'_>) -> rquickjs::Result<()> {
+    let globals = ctx.globals();
+    for name in ["Date", "performance"] {
+        globals.prop(
+            name,
+            rquickjs::object::Accessor::from(
+                move |ctx: rquickjs::Ctx<'_>| -> rquickjs::Result<()> {
+                    Err(rquickjs::Exception::throw_type(
+                        &ctx,
+                        &format!(
+                            "{name} is unavailable during build analysis. Use an explicit input."
+                        ),
+                    ))
+                },
+            ),
+        )?;
+    }
+    for name in [
+        "WeakRef",
+        "FinalizationRegistry",
+        "Atomics",
+        "SharedArrayBuffer",
+    ] {
+        globals.remove(name)?;
+    }
+    let math: Object = globals.get("Math")?;
+    math.set(
+        "random",
+        Function::new(
+            ctx.clone(),
+            |ctx: rquickjs::Ctx<'_>| -> rquickjs::Result<()> {
+                Err(rquickjs::Exception::throw_type(
+                    &ctx,
+                    "Math.random() is unavailable during build analysis. Use an explicit input.",
+                ))
+            },
+        )?,
+    )
 }
 
 pub fn evaluate(
@@ -188,6 +232,9 @@ pub fn evaluate(
     let source = modules.get(entry).context("missing compiled entry")?;
     let test_options = config.test_options;
     let tests = Context::full(&rt)?.with(|ctx| -> Result<Option<String>> {
+        if test_options.is_none() {
+            restrict_analysis(&ctx)?;
+        }
         let output = calls.clone();
         let callback = Function::new(ctx.clone(), move |obj: Object<'_>| {
             let json = obj
@@ -245,6 +292,10 @@ pub fn evaluate(
                 .map_err(|e| anyhow::anyhow!("{bootstrap}: {e}"))
         };
         if graph {
+            ctx.globals().set(
+                "__anvixNative",
+                native::bindings(&ctx, package, config.track_read)?,
+            )?;
             let package_name = package
                 .to_string_lossy()
                 .replace(std::path::MAIN_SEPARATOR, "/");
@@ -298,6 +349,7 @@ pub fn evaluate(
             }
             for name in [
                 "__anvixContext",
+                "__anvixNative",
                 "__emitCommands",
                 "__commandBuffer",
                 "__describeTarget",
@@ -443,6 +495,7 @@ mod tests {
             false,
             Configuration {
                 test_options: None,
+                track_read: |_| {},
                 npm: None,
                 target: None,
                 release: true,

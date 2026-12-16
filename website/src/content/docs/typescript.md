@@ -8,6 +8,8 @@ title: TypeScript 类型检查
 
 编译器按导入关系加载内置 SDK 模块，包括仅用于类型的导入和间接依赖。检查 `BUILD.ts` 时，包内 `rules/` 目录下的所有 TypeScript 文件仍会接受完整类型检查，包括未被导入的文件。
 
+构建图求值时，读取 `Date`（包括解析固定日期）或 `performance`、调用 `Math.random()` 都会报错。此限制也适用于导入的模块。运行时不提供 `WeakRef`、`FinalizationRegistry`、`Atomics` 和 `SharedArrayBuffer`。需要时间戳或种子时，把固定值写入受版本控制的规则模块，或将数据文件声明为动作输入。独立运行规则测试时可以使用标准时间和随机数 API。
+
 ```ts
 import { binary, library } from "anvix/cc";
 import { binary as rustBinary } from "anvix/cargo";
@@ -92,6 +94,32 @@ const Config = v.strictObject({
 type Config = v.InferOutput<typeof Config>;
 const config: Config = v.parse(Config, { name: "demo" });
 ```
+
+## 读取构建配置
+
+沿用上面的 Valibot 依赖，从包目录下的 Cargo.toml 读取工作区版本。这里的 `release/channel.json` 包含一个 JSON 字符串，例如 `"stable"`。省略第二个参数时，两个读取函数都返回 `unknown`。传入校验函数时，返回类型由该函数推断。
+
+```ts title="BUILD.ts"
+import * as v from "valibot";
+import { readToml } from "anvix/toml";
+import { readJson } from "anvix/json";
+import { join } from "anvix/path";
+import { satisfies } from "anvix/semver";
+import { blake3 } from "anvix/hash";
+
+const Manifest = v.object({
+  workspace: v.object({ package: v.object({ version: v.string() }) }),
+});
+const manifest = readToml("Cargo.toml", (data) => v.parse(Manifest, data));
+const version = manifest.workspace.package.version;
+const channel = readJson(join("release", "channel.json"), (data) => v.parse(v.string(), data));
+if (!satisfies(version, "^1.0")) throw new Error(version);
+const releaseId = blake3(JSON.stringify([version, channel]));
+```
+
+Anvix 在分析时跟踪读取的文件。任一文件发生变化后，下次构建会重新分析。路径以当前构建包为基准，即使读取发生在共享规则中也是如此。只接受包内的 UTF-8 普通文件，单文件上限为 8 MiB。TOML 日期和时间转换为字符串，超出 JavaScript 安全整数范围的 TOML 整数会报错。
+
+`anvix/path` 提供 `join`、`normalize`、`relative`、`dirname`、`basename` 和 `extname`，只处理以 `/` 分隔的相对路径，不访问磁盘。`satisfies` 按 Cargo 版本要求匹配，`compare` 忽略构建元数据并返回 -1、0 或 1。`blake3` 对 UTF-8 文本计算摘要，返回小写十六进制字符串。
 
 ## 检查范围与执行环境
 

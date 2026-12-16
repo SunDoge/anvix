@@ -401,7 +401,7 @@ impl Script {
         let global = self
             .global
             .iter()
-            .map(|file| hash(Path::new(file)))
+            .map(|file| engine::SourceDigest::file(Path::new(file)))
             .collect::<Result<Vec<_>>>()?;
         let variables = self.task.env.iter().map(env::var_os).collect::<Vec<_>>();
         let values = variables
@@ -414,7 +414,7 @@ impl Script {
             find("node").ok().map(|exe| hash(&exe)).transpose()?
         };
         key(
-            "js-env",
+            "js-env-v2",
             (
                 tool,
                 global,
@@ -462,14 +462,14 @@ impl Script {
                     .and_then(Path::file_name)
                     .context("invalid dependency")?
                     .to_owned(),
-                hash(dep)?,
+                engine::SourceDigest::file(dep)?,
             ));
         }
         if self.task.cache == Some(false) {
             run(&mut cmd)?;
             return Ok(pkg.canonicalize()?);
         }
-        let id = key("js-script-v1", (name, recipe, tokens))?;
+        let id = key("js-script-v2", (name, recipe, tokens))?;
         let (inc, exc) = patterns(&self.task.outputs)?;
         cache::script(name, &id, &pkg, &inc, &exc, remote, || run(&mut cmd))
     }

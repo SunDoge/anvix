@@ -25,15 +25,21 @@ fn stat(p: &Path) -> io::Result<Option<[u8; 56]>> {
 }
 impl Snapshot {
     pub fn add(&mut self, path: &Path) -> Option<()> {
-        self.0.insert(path.to_owned(), stat(path).ok()?);
-        Some(())
+        self.record(path, stat(path).ok()?)
     }
     pub fn file(&mut self, path: &Path) -> Option<()> {
         let m = path.metadata().ok()?;
         if !m.is_file() || fingerprint::recent(&m) {
             return None;
         }
-        self.0.insert(path.to_owned(), Some(fingerprint::stamp(&m)));
+        self.record(path, Some(fingerprint::stamp(&m)))
+    }
+    fn record(&mut self, path: &Path, stamp: Option<[u8; 56]>) -> Option<()> {
+        // Conflicting observations invalidate the whole analysis snapshot.
+        if let Some(first) = self.0.get(path) {
+            return (*first == stamp).then_some(());
+        }
+        self.0.insert(path.to_owned(), stamp);
         Some(())
     }
     #[cfg(target_os = "linux")]

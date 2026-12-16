@@ -283,7 +283,9 @@ impl Pin {
                 };
                 let mut cmd = Command::new(&p);
                 if name == "go" {
-                    cmd.env("GOTOOLCHAIN", "local").arg("version");
+                    cmd.env_remove("GOROOT")
+                        .env("GOTOOLCHAIN", "local")
+                        .arg("version");
                 } else {
                     cmd.arg("--version");
                 }

@@ -4,6 +4,49 @@ title: 应用打包
 
 `anvix package` 构建选中的打包目标，将每个文件和同名的 `.sha256` 校验文件导出到 `dist/`。用 `--out-dir` 更改目录。重复执行会替换同名产物，保留其他文件。只需缓存路径时用 `anvix build :portable`。普通的无参数 `anvix build` 跳过打包目标。
 
+## 发布校验文件
+
+默认只导出 SHA-256。用 `--checksums sha256,blake3` 同时导出 `.sha256` 和 `.blake3`，或用 `--checksums blake3` 只导出 BLAKE3。内置包和标记为 `package: true` 的自定义规则都支持此选项。切换算法只影响导出，命中构建缓存时也会生成所选的校验文件。
+
+```sh
+anvix package --checksums sha256,blake3 --out-dir release :portable
+cd release
+sha256sum -c ./*.sha256
+b3sum -c ./*.blake3
+```
+
+同一次导出中的包和校验文件不能重名。发布时建议使用空目录，避免带上上次导出的其他文件。
+
+## 导出自定义安装包
+
+已有 Python 脚本调用 dpkg-deb、NSIS 或 hdiutil 时，在 `genRule` 中加上 `package: true` 即可。下面的脚本接收输入文件和目标平台，把最终安装包写到 `{out}`。打包工具仍由脚本选择。
+
+```ts title="packaging/BUILD.ts"
+import { genRule } from "anvix/core";
+import { target } from "anvix/platform";
+
+const ext = target.os === "windows" ? "exe" : target.os === "macos" ? "dmg" : "deb";
+
+genRule({
+  name: "installer",
+  package: true,
+  tool: "python3",
+  srcs: ["installer.py", "payload.zip"],
+  args: ["{src:0}", "--input", "{src:1}", "--target", target.triple, "--out", "{out}"],
+  out: `demo-${target.triple}.${ext}`,
+});
+```
+
+```sh
+anvix package //packaging:installer
+anvix package --out-dir release //packaging:installer
+anvix package
+```
+
+Anvix 原样导出 `out` 指定的单个文件，并为它生成同名的 `.sha256`。例如 Linux x64 目标会得到 `demo-x86_64-unknown-linux-gnu.deb` 和 `demo-x86_64-unknown-linux-gnu.deb.sha256`。多个规则或平台共用导出目录时，所有产物和校验文件的文件名都要唯一。
+
+要让无标签的 `anvix package` 从仓库根目录选中这个子包，在 `WORKSPACE.ts` 的 `workspace({ ... })` 中加入 `members: ["packaging"]`。无参数的 `anvix build` 会跳过打包目标，仍可用 `anvix build //packaging:installer` 单独构建。省略 `package` 或设为 `false` 时，普通规则的行为不变，文件扩展名不影响目标选择。
+
 ## 一个应用，多个平台
 
 假设项目已有 `main.go`、`go.mod` 和 `README.md`。在 `BUILD.ts` 中声明文件在包内的位置。其他语言的二进制 Artifact 也能直接传入。跨平台编译仍需对应的[目标工具链](/cross/)。
@@ -168,3 +211,113 @@ sign({
 ```
 
 每次构建签名目标时都会重新签名并在导出前验签。原地签名工具只操作副本。签名步骤跳过共享缓存，本地产物保存在 `.anvix/signed`，可用 `anvix clean` 清理。后续打包规则沿用普通缓存配置。
+
+## macOS 后台服务
+
+通过 `anvix/launchd` 生成独立 plist。`daemon()` 用于系统后台服务，`agent()` 用于登录用户。示例假设存在可执行文件 `demo`，并且目标机已配置 `demo` 用户。程序路径指向目标机上的安装位置。
+
+```ts
+import { agent, daemon } from "anvix/launchd";
+import { archive } from "anvix/package";
+
+const worker = daemon({
+  name: "worker",
+  label: "org.example.worker",
+  user: "demo",
+  executable: "/usr/local/bin/demo",
+  args: ["worker", "--port", "9000"],
+  keepAlive: true,
+  package: true,
+});
+
+const login = agent({
+  name: "login",
+  label: "org.example.login",
+  executable: "/usr/local/bin/demo",
+  args: ["login"],
+  runAtLoad: true,
+});
+
+archive({
+  name: "mac-services",
+  files: {
+    "usr/local/bin/demo": "demo",
+    [`Library/${worker.directory}/${worker.plist}`]: worker,
+    [`Library/${login.directory}/${login.plist}`]: login,
+  },
+});
+```
+
+```sh
+anvix package :worker :mac-services
+plutil -lint dist/org.example.worker.plist
+```
+
+`package: true` 允许单独导出 plist。归档里的两个 plist 仍需在部署时安装和注册。生成 plist 不会调用 launchctl。Linux 服务见 [systemd 服务](/systemd/)。
+
+## Windows 原生服务与 MSI
+
+对于已实现 Windows 服务控制管理器（SCM）接口的程序，`native()` 返回供 `msi({ services: [...] })` 使用的配置。每个服务的 `executable` 必须对应不同的 `files` 安装路径。需要支持服务表的 `wixl`。
+
+```ts
+import { native, service } from "anvix/windows";
+import { msi } from "anvix/package";
+
+const monitor = service({
+  name: "DemoMonitor",
+  displayName: "Demo Monitor",
+  provider: native(),
+  executable: "bin/monitor.exe",
+  account: "LocalService",
+  start: "automatic",
+  startOnInstall: true,
+});
+
+msi({
+  name: "setup",
+  product: "Demo",
+  version: "1.0.0",
+  manufacturer: "Example",
+  upgradeCode: "ba17be3c-b118-4041-8c7f-64001ac9e12d",
+  files: { "bin/monitor.exe": "monitor.exe" },
+  services: [monitor],
+});
+```
+
+```sh
+anvix package --target x86_64-pc-windows-gnu :setup
+```
+
+`start` 控制开机启动策略。`startOnInstall` 默认关闭，显式开启后安装时启动。安装和卸载时会停止已有服务，卸载时移除注册。账户可选 `LocalService`、`NetworkService` 或 `LocalSystem`。为自己的产品生成独立的 upgradeCode 并在升级时保留它。
+
+## 用 WinSW 包装普通 Windows 程序
+
+`winsw()` 生成 XML。项目自行提供 WinSW 和应用程序，Anvix 将它们放入同一个 ZIP。这里的 `%BASE%` 表示包装器所在目录。
+
+```ts
+import { service, winsw } from "anvix/windows";
+import { archive } from "anvix/package";
+
+const config = service({
+  name: "DemoRunner",
+  provider: winsw(),
+  executable: "%BASE%\\demo.exe",
+  args: ["serve", "--port", "9000"],
+  account: "LocalService",
+  start: "automatic",
+  restartOnFailure: true,
+  package: true,
+});
+
+archive({
+  name: "windows-service",
+  format: "zip",
+  files: {
+    [config.wrapper]: "WinSW.exe",
+    [config.xml]: config,
+    "demo.exe": "demo.exe",
+  },
+});
+```
+
+`anvix package :DemoRunner` 只导出 XML 和校验文件。`anvix package :windows-service` 导出 ZIP。部署时解压后可运行 `DemoRunner.exe install` 和 `DemoRunner.exe start`。构建不会执行这些命令。

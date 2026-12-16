@@ -132,6 +132,7 @@ fn file(graph: &Graph, label: &str, src: &str, release: bool, options: &Options)
         true,
         anvix_runtime::Configuration {
             test_options: Some(&settings),
+            track_read: |_| {},
             npm: Some((&npm.entries, &npm.modules)),
             target: None,
             release,

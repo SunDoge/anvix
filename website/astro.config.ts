@@ -28,7 +28,15 @@ export default defineConfig({
         {
           label: "编写构建脚本",
           translations: { en: "Writing build scripts" },
-          items: ["targets", "typescript", "external", "toolchains", "cross", "packaging"],
+          items: [
+            "targets",
+            "typescript",
+            "external",
+            "toolchains",
+            "cross",
+            "packaging",
+            "systemd",
+          ],
         },
         {
           label: "项目指南",

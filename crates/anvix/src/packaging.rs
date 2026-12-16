@@ -1,6 +1,10 @@
 //! Resolve package tools and run graph-backed CLI commands.
 use super::*;
-use std::{fs::File, io};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+};
 
 pub fn backend(tool: Option<&str>) -> Result<(PathBuf, String)> {
     let mut fingerprint = toolchain::compiler_fingerprint()?;
@@ -12,9 +16,116 @@ pub fn backend(tool: Option<&str>) -> Result<(PathBuf, String)> {
     Ok((exe, fingerprint))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Checksum {
+    Sha256,
+    Blake3,
+}
+
+impl Checksum {
+    fn parse(list: &str) -> Result<Vec<Self>> {
+        let mut selected = Vec::new();
+        for name in list.split(',').map(str::trim) {
+            let algorithm = match name {
+                "sha256" => Self::Sha256,
+                "blake3" => Self::Blake3,
+                _ => bail!("invalid --checksums value {name:?}, expected sha256 or blake3"),
+            };
+            ensure!(
+                !selected.contains(&algorithm),
+                "duplicate --checksums value {name}"
+            );
+            selected.push(algorithm);
+        }
+        Ok(selected)
+    }
+
+    fn filename(self, file: &str) -> String {
+        match self {
+            Self::Sha256 => format!("{file}.sha256"),
+            Self::Blake3 => format!("{file}.blake3"),
+        }
+    }
+}
+
+// Both sha256sum and b3sum prefix escaped records with a backslash.
+fn write_digest(mut out: impl Write, digest: &str, file: &str) -> Result<()> {
+    if file.contains(['\\', '\n', '\r']) {
+        let escaped = file
+            .replace('\\', "\\\\")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r");
+        writeln!(out, "\\{digest}  {escaped}")?;
+    } else {
+        writeln!(out, "{digest}  {file}")?;
+    }
+    Ok(())
+}
+
+// The selection is an export option, independent of the build and its cache key.
+fn publish(
+    path: &Path,
+    out: &Path,
+    file: &str,
+    builtin: bool,
+    checksums: &[Checksum],
+) -> Result<()> {
+    let mut src = File::open(path)?;
+    let mut package = tempfile::NamedTempFile::new_in(out)?;
+    let mut sha = (!builtin && checksums.contains(&Checksum::Sha256)).then(Sha256::new);
+    let mut blake = checksums
+        .contains(&Checksum::Blake3)
+        .then(blake3::Hasher::new);
+    if sha.is_none() && blake.is_none() {
+        // Built-in packagers already cache the SHA-256 record.
+        io::copy(&mut src, &mut package)?;
+    } else {
+        let mut buf = [0; 65536];
+        loop {
+            let n = src.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            package.write_all(&buf[..n])?;
+            if let Some(h) = &mut sha {
+                h.update(&buf[..n]);
+            }
+            if let Some(h) = &mut blake {
+                h.update(&buf[..n]);
+            }
+        }
+    }
+    let mode = platform::mode(&src.metadata()?) & 0o111;
+    platform::set_mode(package.as_file(), 0o644 | mode)?;
+    let mut sidecars = Vec::new();
+    for algorithm in checksums {
+        let name = algorithm.filename(file);
+        let mut tmp = tempfile::NamedTempFile::new_in(out)?;
+        match algorithm {
+            Checksum::Sha256 if builtin => {
+                io::copy(&mut File::open(path.with_file_name(&name))?, &mut tmp)?;
+            }
+            Checksum::Sha256 => {
+                write_digest(&mut tmp, &hex::encode(sha.take().unwrap().finalize()), file)?
+            }
+            Checksum::Blake3 => {
+                write_digest(&mut tmp, &blake.as_ref().unwrap().finalize().to_hex(), file)?
+            }
+        }
+        platform::set_mode(tmp.as_file(), 0o644)?;
+        sidecars.push((tmp, name));
+    }
+    package.persist(out.join(file))?;
+    for (tmp, name) in sidecars {
+        tmp.persist(out.join(name))?;
+    }
+    Ok(())
+}
+
 // Reuse one scheduler and workspace lock for the matrix. Collect every result
 // before publishing so a failed cross-build cannot leave a partial release.
-pub fn export(analysis: cli::Analysis, out: &Path) -> Result<()> {
+pub fn export(analysis: cli::Analysis, out: &Path, algorithms: &str) -> Result<()> {
+    let checksums = Checksum::parse(algorithms)?;
     let cli::Analysis {
         mut selection,
         cross,
@@ -50,6 +161,7 @@ pub fn export(analysis: cli::Analysis, out: &Path) -> Result<()> {
     let (_lock, _index) = workspace()?;
     let runtime = scheduler::runtime()?;
     let mut outputs = BTreeMap::new();
+    let mut filenames = std::collections::BTreeSet::new();
     for platform in matrix {
         let session = trace::Session::start(
             "package",
@@ -67,33 +179,30 @@ pub fn export(analysis: cli::Analysis, out: &Path) -> Result<()> {
                 .build(&graph, release, false)
                 .await
         })?;
-        for (name, product) in graph.roots.into_iter().zip(products) {
+        for (name, product) in graph.roots.iter().zip(products) {
+            let builtin = graph.nodes[graph.actual(name)].kind.is_builtin_package();
             let file = product
                 .path
                 .file_name()
-                .context("missing package filename")?
+                .and_then(|n| n.to_str())
+                .context("invalid package filename")?
                 .to_owned();
-            ensure!(
-                outputs.insert(file, (name, product.path)).is_none(),
-                "duplicate package filename, use a platform-specific out"
-            );
+            for name in
+                std::iter::once(file.clone()).chain(checksums.iter().map(|c| c.filename(&file)))
+            {
+                ensure!(
+                    filenames.insert(name.clone()),
+                    "duplicate package filename {name}, use a platform-specific out"
+                );
+            }
+            outputs.insert(file, (name.clone(), product.path, builtin));
         }
         session.finish();
     }
     fs::create_dir_all(out)?;
-    for (file, (name, path)) in outputs {
-        let dest = out.join(&file);
-        for src in [
-            path.clone(),
-            path.with_file_name(format!("{}.sha256", file.to_string_lossy())),
-        ] {
-            let mut tmp = tempfile::NamedTempFile::new_in(out)?;
-            io::copy(&mut File::open(&src)?, &mut tmp)?;
-            let mode = platform::mode(&src.metadata()?) & 0o111;
-            platform::set_mode(tmp.as_file(), 0o644 | mode)?;
-            tmp.persist(out.join(src.file_name().unwrap()))?;
-        }
-        progress::artifact(&name, &dest);
+    for (file, (name, path, builtin)) in outputs {
+        publish(&path, out, &file, builtin, &checksums)?;
+        progress::artifact(&name, &out.join(file));
     }
     Ok(())
 }

@@ -1128,7 +1128,7 @@ import { configSetting, select } from "anvix/config";
 
 import { host, target, config } from "anvix/platform";
 import { values } from "./rules/platform.ts";
-for (const key of ["__host","__target","__package","__zig","__release","__anvixContext","host","target","config"]) {
+for (const key of ["__host","__target","__package","__zig","__release","__anvixContext","__anvixNative","host","target","config"]) {
   if (Object.hasOwn(globalThis,key)) throw Error("leaked " + key);
 }
 if (![host,target,config].every(Object.isFrozen)) throw Error("mutable platform");
@@ -1229,4 +1229,457 @@ fn sdk_bindings_require_imports_in_every_module() {
     let legacy = tempdir().unwrap();
     write(legacy.path(), "build.ts", "build({bin:'x',cpp:[]});");
     assert!(run(legacy.path(), &["check"], false).contains("Cannot find name 'build'"));
+}
+
+#[cfg(unix)]
+#[test]
+fn genrule_packages_export_only_the_declared_file_and_checksum() {
+    use sha2::{Digest, Sha256};
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "WORKSPACE.ts",
+        r#"import {workspace} from "anvix/workspace";
+workspace({name:"demo",members:["packaging"]});"#,
+    );
+    write(
+        d,
+        "packaging/BUILD.ts",
+        r#"import {genRule,fileGroup} from "anvix/core";
+const inputs=fileGroup({name:"inputs",srcs:["payload"]});
+genRule({name:"installer",package:true,tool:"cp",srcs:[inputs],
+    args:["{src:0}","{out}"],out:"linux/demo.deb"});
+genRule({name:"ordinary",tool:"cp",srcs:["payload"],
+    args:["{src:0}","{out}"],out:"ordinary.deb"});
+genRule({name:"disabled",package:false,tool:"cp",srcs:["payload"],
+    args:["{src:0}","{out}"],out:"disabled.deb"});"#,
+    );
+    let bytes = b"\0\xffinstaller\n";
+    fs::write(d.join("packaging/payload"), bytes).unwrap();
+    let label = "//packaging:installer";
+    run(d, &["build", label, "--no-daemon"], true);
+    run(d, &["package", label], true);
+    run(d, &["package", "--out-dir", "release"], true);
+    for dir in ["dist", "release"] {
+        let dest = d.join(dir);
+        assert_eq!(fs::read_dir(&dest).unwrap().count(), 2);
+        assert_eq!(fs::read(dest.join("demo.deb")).unwrap(), bytes);
+        assert_eq!(
+            fs::read_to_string(dest.join("demo.deb.sha256")).unwrap(),
+            format!("{}  demo.deb\n", hex::encode(Sha256::digest(bytes)))
+        );
+    }
+    for name in ["//packaging:ordinary", "//packaging:disabled"] {
+        assert!(run(d, &["package", name], false).contains("is not a package target"));
+    }
+    let built = run(d, &["build", "--no-daemon"], true);
+    assert!(
+        built.contains("//packaging:ordinary") && !built.contains(label),
+        "{built}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn genrule_packages_reserve_filenames_across_platforms_and_checksums() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(d, "payload", "data");
+    let rule = r#"import {genRule} from "anvix/core";
+genRule({name:"installer",package:true,tool:"cp",srcs:["payload"],args:["{src:0}","{out}"],out:"installer"});"#;
+    write(d, "BUILD.ts", rule);
+    assert!(
+        run(
+            d,
+            &[
+                "package",
+                "--target",
+                "x86_64-unknown-linux-gnu,aarch64-apple-darwin",
+                ":installer"
+            ],
+            false
+        )
+        .contains("duplicate package filename")
+    );
+    assert!(!d.join("dist").exists());
+    for out in ["installer", "installer.sha256"] {
+        write(
+            d,
+            "BUILD.ts",
+            &format!(
+                r#"{rule}
+genRule({{name:"other",package:true,tool:"cp",srcs:["payload"],args:["{{src:0}}","{{out}}"],out:"other/{out}"}});"#
+            ),
+        );
+        assert!(
+            run(d, &["package", ":installer", ":other"], false)
+                .contains("duplicate package filename")
+        );
+        assert!(!d.join("dist").exists());
+    }
+    write(
+        d,
+        "BUILD.ts",
+        &rule.replace("package:true", "package:'true'"),
+    );
+    assert!(run(d, &["check"], false).contains("TS2322"));
+}
+
+#[test]
+fn systemd_services_are_literal_composable_package_inputs() {
+    use std::io::Read;
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let script = r#"import {service} from "anvix/systemd";
+import {archive} from "anvix/package";
+const db=service({name:"db",out:"demo-db.service",scope:"system",user:"demo",executable:"/opt/db"});
+const api=service({
+  name:"api",scope:"system",user:"demo",group:"apps",package:true,
+  executable:"/opt/demo server",args:["a b","$HOME","%i",'{out}',"",";",'a"b',"a\\b"],
+  after:[db.unit,"network.target"],requires:[db.unit],workingDirectory:"/var/lib/demo",
+  environment:{Z:"test",A:'a "b" 100%'},environmentFile:"/etc/demo.env",
+  memoryMax:"128M",cpuQuotaPercent:50,noNewPrivileges:true,protectSystem:"strict",
+  wantedBy:["multi-user.target"],restart:"on-failure",restartSec:3
+});
+service({name:"client",scope:"user",package:true,executable:"/usr/bin/true",wantedBy:["default.target"]});
+archive({name:"units",format:"zip",out:"units.zip",files:{[api.unit]:api,[db.unit]:db}});"#;
+    write(d, "BUILD.ts", script);
+    run(d, &["package"], true);
+    let file = d.join("dist/api.service");
+    let body = fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        body,
+        r#"[Unit]
+After=demo-db.service network.target
+Requires=demo-db.service
+
+[Service]
+Type=exec
+User=demo
+Group=apps
+WorkingDirectory=/var/lib/demo
+EnvironmentFile=/etc/demo.env
+Environment="A=a \"b\" 100%%"
+Environment="Z=test"
+ExecStart=":/opt/demo server" "a b" "$HOME" "%%i" "{out}" "" \; "a\"b" "a\\b"
+Restart=on-failure
+RestartSec=3s
+MemoryMax=128M
+CPUQuota=50%
+NoNewPrivileges=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target
+"#
+    );
+    assert!(d.join("dist/api.service.sha256").is_file());
+    assert!(!d.join("dist/demo-db.service").exists());
+    let user = fs::read_to_string(d.join("dist/client.service")).unwrap();
+    assert!(user.contains("WantedBy=default.target") && !user.contains("User="));
+    let mut zip = zip::ZipArchive::new(fs::File::open(d.join("dist/units.zip")).unwrap()).unwrap();
+    assert_eq!(zip.len(), 2);
+    let mut archived = String::new();
+    zip.by_name("api.service")
+        .unwrap()
+        .read_to_string(&mut archived)
+        .unwrap();
+    assert_eq!(body, archived);
+    write(d, "BUILD.ts", &script.replace("128M", "256M"));
+    run(d, &["package", ":api"], true);
+    assert_eq!(
+        fs::read_to_string(file).unwrap(),
+        body.replace("128M", "256M")
+    );
+}
+
+#[test]
+fn systemd_rejects_invalid_settings_before_execution() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    for (options, diagnostic) in [
+        (r#"scope:"user",user:"root""#, "error TS"),
+        (r#"scope:"system""#, "error TS"),
+        (
+            r#"scope:"user",type:"oneshot",restart:"always""#,
+            "error TS",
+        ),
+        (
+            r#"scope:"user",description:"bad\nExecStart=/bad""#,
+            "single line",
+        ),
+        (r#"scope:"user",args:["x\n[Install]"]"#, "single line"),
+        (r#"scope:"user",out:"../other.service""#, "invalid unit"),
+        (
+            r#"scope:"user",environment:{"BAD KEY":"value"}"#,
+            "environment key",
+        ),
+        (
+            r#"scope:"user",workingDirectory:"/var/../etc""#,
+            "absolute installation path",
+        ),
+    ] {
+        write(
+            d,
+            "BUILD.ts",
+            &format!(
+                r#"import {{service}} from "anvix/systemd";
+service({{name:"bad",executable:"/usr/bin/true",{options}}});"#
+            ),
+        );
+        let error = run(d, &["check"], false);
+        assert!(error.contains(diagnostic), "{options}: {error}");
+    }
+}
+
+#[test]
+fn launchd_and_winsw_service_artifacts() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "BUILD.ts",
+        r#"import {agent,daemon} from "anvix/launchd";
+import {service,winsw} from "anvix/windows";
+const user=agent({name:"login",label:"org.demo.login",executable:"/opt/demo",runAtLoad:true,package:true});
+const sys=daemon({name:"server",label:"org.demo.api",user:"demo",executable:"/opt/demo",
+args:["<&","😀"],environment:{Z:"end",A:"start"},keepAlive:false,package:true});
+if(user.directory!=="LaunchAgents" || sys.directory!=="LaunchDaemons") throw Error("job scope");
+const wrapper=service({name:"runner",provider:winsw(),start:"automatic",account:"LocalService",
+executable:"%BASE%\\demo.exe",args:["--arg","a & b",'x"y',"z w\\",""],restartOnFailure:true,package:true});
+if(wrapper.xml!=="runner.xml"||wrapper.wrapper!=="runner.exe") throw Error("wrapper");
+"#,
+    );
+    run(d, &["package"], true);
+    let read = |name: &str| fs::read_to_string(d.join("dist").join(name)).unwrap();
+    let api = read("org.demo.api.plist");
+    assert!(api.contains("<string>&lt;&amp;</string>") && api.contains("<string>😀</string>"));
+    assert!(api.contains("<key>UserName</key>") && api.contains("<false/>"));
+    assert!(api.find("<key>A</key>").unwrap() < api.find("<key>Z</key>").unwrap());
+    let user = read("org.demo.login.plist");
+    assert!(user.contains("<key>RunAtLoad</key>") && !user.contains("<key>UserName</key>"));
+    #[cfg(target_os = "macos")]
+    assert!(
+        Command::new("plutil")
+            .current_dir(d)
+            .args([
+                "-lint",
+                "dist/org.demo.api.plist",
+                "dist/org.demo.login.plist"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let xml = read("runner.xml");
+    assert!(xml.contains(r#"<arguments>--arg &quot;a &amp; b&quot; &quot;x\&quot;y&quot; &quot;z w\\&quot; &quot;&quot;</arguments>"#),"{xml}");
+    assert!(
+        xml.contains(r"<username>NT AUTHORITY\LocalService</username>")
+            && xml.contains(r#"<onfailure action="restart""#)
+    );
+}
+
+const WINDOWS_SETUP: &str = r#"import {native,service} from "anvix/windows";
+import {msi} from "anvix/package";
+const svc=service({name:"demo",displayName:"A & B",provider:native(),start:"automatic",
+    startOnInstall:true,account:"LocalService",args:["--port","80"],executable:"bin/demo.exe"});
+msi({name:"setup",out:"demo.msi",product:"Demo App",manufacturer:"Example",
+version:"1.2.3",upgradeCode:"ba17be3c-b118-4041-8c7f-64001ac9e12d",services:[svc],
+files:{"bin/demo.exe":"payload"}});
+"#;
+
+#[test]
+fn service_providers_check_identity_and_install_layout() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(d, "payload", "test");
+    for (script, expected) in [
+        (
+            WINDOWS_SETUP.replace("start:\"automatic\"", "start:\"disabled\""),
+            "error TS",
+        ),
+        (
+            WINDOWS_SETUP.replace("startOnInstall:true", "restartOnFailure:true"),
+            "error TS",
+        ),
+        (
+            WINDOWS_SETUP.replace("files:{\"bin/demo.exe\"", "files:{\"other.exe\""),
+            "explicit files entry",
+        ),
+        (
+            WINDOWS_SETUP.replace("services:[svc]", "services:[svc,svc]"),
+            "duplicate MSI service",
+        ),
+        (
+            r#"import {agent} from "anvix/launchd";
+agent({name:"a",label:"org.demo",executable:"/opt/demo",user:"root"});"#
+                .into(),
+            "error TS",
+        ),
+        (
+            r#"import {daemon} from "anvix/launchd";
+daemon({name:"a",label:"../demo",executable:"/opt/demo"});"#
+                .into(),
+            "invalid launchd label",
+        ),
+    ] {
+        write(d, "BUILD.ts", &script);
+        let err = run(d, &["check"], false);
+        assert!(err.contains(expected), "{err}");
+    }
+}
+
+#[test]
+#[ignore = "requires wixl and msiinfo"]
+fn native_service_msi_tables() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(d, "payload", "test");
+    write(d, "BUILD.ts", WINDOWS_SETUP);
+    run(
+        d,
+        &["package", "--target", "x86_64-pc-windows-gnu", ":setup"],
+        true,
+    );
+    let table = |name: &str| {
+        let out = Command::new("msiinfo")
+            .current_dir(d)
+            .args(["export", "dist/demo.msi", name])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let install = table("ServiceInstall");
+    assert!(
+        install.contains("\tdemo\tA & B\t16\t2\t1\t")
+            && install.contains("NT AUTHORITY\\LocalService\t\t--port 80\tC0\t"),
+        "{install}"
+    );
+    assert!(table("ServiceControl").contains("\tdemo\t163\t\t1\tC0"));
+}
+
+#[cfg(unix)]
+#[test]
+fn package_checksums_are_export_only_and_cover_cache_hits() {
+    use sha2::{Digest, Sha256};
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(d.join("data"), vec![0x85; 131_073]).unwrap();
+    write(
+        d,
+        "BUILD.ts",
+        r#"import {archive} from "anvix/package";
+import {genRule} from "anvix/core";
+archive({name:"builtin",format:"zip",out:"demo.zip",files:{"payload":"data"}});
+genRule({name:"custom",package:true,tool:"sh",srcs:["data"],
+args:["-c","echo built >> count && cp data '{out}'"],out:"sub/my app.deb"});"#,
+    );
+    run(d, &["package"], true);
+    let verify = |dir: &str, sha: bool, blake: bool| {
+        let dir = d.join(dir);
+        for file in ["demo.zip", "my app.deb"] {
+            let data = fs::read(dir.join(file)).unwrap();
+            for (algorithm, selected, hash) in [
+                ("sha256", sha, hex::encode(Sha256::digest(&data))),
+                ("blake3", blake, blake3::hash(&data).to_hex().to_string()),
+            ] {
+                let sidecar = dir.join(format!("{file}.{algorithm}"));
+                assert_eq!(sidecar.exists(), selected);
+                if selected {
+                    assert_eq!(
+                        fs::read_to_string(sidecar).unwrap(),
+                        format!("{hash}  {file}\n")
+                    );
+                }
+            }
+        }
+    };
+    verify("dist", true, false);
+    run(
+        d,
+        &[
+            "package",
+            "--checksums",
+            "sha256,blake3",
+            "--out-dir",
+            "dual",
+        ],
+        true,
+    );
+    verify("dual", true, true);
+    fs::write(d.join("dual/demo.zip.blake3"), "broken").unwrap();
+    run(
+        d,
+        &[
+            "package",
+            "--out-dir",
+            "dual",
+            "--checksums",
+            "blake3,sha256",
+        ],
+        true,
+    );
+    verify("dual", true, true);
+    run(
+        d,
+        &["package", "--checksums", "blake3", "--out-dir", "only"],
+        true,
+    );
+    verify("only", false, true);
+    assert_eq!(fs::read_to_string(d.join("count")).unwrap(), "built\n");
+    write(d, "data", "changed");
+    run(
+        d,
+        &[
+            "package",
+            "--checksums",
+            "sha256,blake3",
+            "--out-dir",
+            "dual",
+        ],
+        true,
+    );
+    verify("dual", true, true);
+    assert_eq!(
+        fs::read_to_string(d.join("dual/my app.deb")).unwrap(),
+        "changed"
+    );
+}
+
+#[test]
+fn package_checksums_reject_bad_lists_before_analysis() {
+    let tmp = tempdir().unwrap();
+    for list in ["md5", "sha256,", "sha256,sha256", "blake3,,sha256"] {
+        let error = run(tmp.path(), &["package", "--checksums", list], false);
+        assert!(error.contains("--checksums"), "{error}");
+        assert!(!tmp.path().join("dist").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn package_reserves_blake3_sidecars_only_when_requested() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(d, "data", "example");
+    write(
+        d,
+        "BUILD.ts",
+        r#"import {archive} from "anvix/package";
+import {genRule} from "anvix/core";
+archive({name:"builtin",format:"zip",out:"a.zip",files:{"payload":"data"}});
+genRule({name:"other",package:true,tool:"cp",srcs:["data"],args:["{src:0}","{out}"],out:"a.zip.blake3"});"#,
+    );
+    assert!(
+        run(d, &["package", "--checksums", "sha256,blake3"], false)
+            .contains("duplicate package filename a.zip.blake3")
+    );
+    assert!(!d.join("dist").exists());
+    run(d, &["package"], true);
+    assert_eq!(
+        fs::read_to_string(d.join("dist/a.zip.blake3")).unwrap(),
+        "example"
+    );
 }

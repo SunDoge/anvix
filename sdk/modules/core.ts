@@ -213,7 +213,13 @@ function simpleCommand(options: Action): boolean {
   );
 }
 
-export function genRule(options: Action & { publish?: readonly string[] }): Artifact {
+export interface GenRuleOptions extends Action {
+  publish?: readonly string[];
+  /** Export the single out file and a SHA-256 checksum with anvix package. */
+  package?: boolean;
+}
+
+export function genRule(options: GenRuleOptions): Artifact {
   // Extra fields and visibility require the full provider representation.
   if (defaultVisibility() === undefined && simpleCommand(options)) {
     const artifact = pack(options);

@@ -17,7 +17,13 @@ title: 命令行与自动补全
 | `anvix affected`                           | 列出 Git 变更影响的目标和下游目标               |
 | `anvix plan :app`                          | 查看目标的构建图                                |
 | `anvix build :app`                         | 构建目标                                        |
-| `anvix package :portable` | [导出应用包和 SHA-256 校验文件](/packaging/) |
+| `anvix deploy --host my-vps --dry-run :api` | [预览 Linux 单机部署](/systemd/) |
+| `anvix status --host my-vps :api` | 查看服务状态 |
+| `anvix logs -f --host my-vps :api` | 跟随服务日志 |
+| `anvix restart --host my-vps :api` | 重启服务（也可用 `start`、`stop`） |
+| `anvix history --host my-vps :api` | 列出历史版本 |
+| `anvix rollback --host my-vps :api` | 恢复上一版本 |
+| `anvix package :portable` | [导出应用包和 SHA-256 或 BLAKE3 校验文件](/packaging/) |
 | `anvix inspect :player --libs` | [查看动态库来源和引用方](/packaging/)，加 `--json` 输出清单 |
 | `anvix run :app -- --help`                 | 运行目标并转发参数                              |
 | `anvix test`                               | 执行默认测试                                    |
@@ -151,4 +157,4 @@ anvix completion zsh --install
 
 安装命令会显示文件位置和加载提示。Bash 需要启用 bash-completion。省略 `--install` 可将脚本打印到标准输出。运行 `anvix completion --help` 查看支持的 shell，或用 `anvix __usage_spec__` 导出 KDL。
 
-在新项目中先运行一次 `anvix check`。每次成功分析构建图都会刷新已加载包的目标索引 `.anvix/completions-v2`。补全根据 build、run、test 等命令筛选标签，支持 `:app`、`//pkg:target`、常用交叉编译三元组和 trace ID。按 Tab 只读取本地数据，不运行构建脚本。修改规则后可再次运行 check 刷新。用 `anvix run :app -- --help` 将帮助参数传给目标程序。
+在新项目中先运行一次 `anvix check`。每次成功分析构建图都会刷新已加载包的目标索引 `.anvix/completions-v3`。补全根据 build、run、test 等命令筛选标签，支持 `:app`、`//pkg:target`、常用交叉编译三元组和 trace ID。按 Tab 只读取本地数据，不运行构建脚本。修改规则后可再次运行 check 刷新。用 `anvix run :app -- --help` 将帮助参数传给目标程序。

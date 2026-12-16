@@ -59,6 +59,8 @@ enum Format {
         version: String,
         manufacturer: String,
         upgrade_code: String,
+        #[serde(default)]
+        services: Vec<Service>,
     },
     Bundle {
         app: MacApp,
@@ -67,6 +69,109 @@ enum Format {
         app: Option<MacApp>,
         product: Option<String>,
     },
+}
+
+#[derive(Deserialize)]
+enum ServiceAccount {
+    LocalService,
+    NetworkService,
+    LocalSystem,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ServiceStart {
+    Automatic,
+    Manual,
+    Disabled,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Service {
+    kind: String,
+    name: String,
+    display_name: String,
+    executable: String,
+    description: Option<String>,
+    account: ServiceAccount,
+    start: ServiceStart,
+    start_on_install: bool,
+    arguments: Option<String>,
+}
+
+impl Service {
+    fn validate(&self, paths: &[String]) -> Result<()> {
+        ensure!(
+            self.kind == "native"
+                && !self.name.is_empty()
+                && self.name.len() <= 200
+                && self
+                    .name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)),
+            "invalid MSI service name"
+        );
+        ensure!(
+            self.executable.ends_with(".exe") && paths.contains(&self.executable),
+            "MSI service {} requires an explicit files entry for {}",
+            self.name,
+            self.executable
+        );
+        ensure!(
+            !(matches!(self.start, ServiceStart::Disabled) && self.start_on_install),
+            "cannot start a disabled MSI service"
+        );
+        // These fields are MSI Formatted strings and also pass through WiX preprocessing.
+        for value in std::iter::once(&self.display_name)
+            .chain(&self.arguments)
+            .chain(&self.description)
+        {
+            ensure!(
+                !value.contains(['[', ']'])
+                    && !value.contains("$(")
+                    && !value.chars().any(char::is_control),
+                "invalid MSI service text or formatted placeholder"
+            );
+        }
+        Ok(())
+    }
+
+    fn write(&self, body: &mut String, i: usize) -> Result<()> {
+        use std::fmt::Write as _;
+        let name = &self.name;
+        let mode = match self.start {
+            ServiceStart::Automatic => "auto",
+            ServiceStart::Manual => "demand",
+            ServiceStart::Disabled => "disabled",
+        };
+        let account = match self.account {
+            ServiceAccount::LocalService => r"NT AUTHORITY\LocalService",
+            ServiceAccount::NetworkService => r"NT AUTHORITY\NetworkService",
+            ServiceAccount::LocalSystem => "LocalSystem",
+        };
+        write!(
+            body,
+            r#"<ServiceInstall Id="S{i}" Name="{name}" DisplayName="{}" Type="ownProcess" Start="{mode}" Account="{account}" ErrorControl="normal""#,
+            xml(&self.display_name)
+        )?;
+        if let Some(description) = &self.description {
+            write!(body, r#" Description="{}""#, xml(description))?;
+        }
+        if let Some(args) = &self.arguments {
+            write!(body, r#" Arguments="{}""#, xml(args))?;
+        }
+        let start = if self.start_on_install {
+            r#" Start="install""#
+        } else {
+            ""
+        };
+        write!(
+            body,
+            r#"/><ServiceControl Id="SC{i}" Name="{name}"{start} Stop="both" Remove="uninstall" Wait="yes"/>"#
+        )?;
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -113,10 +218,24 @@ pub fn validate(args: &[String], srcs: &[String]) -> Result<()> {
     );
     if let Format::Msi {
         upgrade_code,
+        services,
         version,
         ..
     } = &layout.format
     {
+        let mut names = BTreeSet::new();
+        let mut keys = BTreeSet::new();
+        for service in services {
+            service.validate(&layout.paths)?;
+            ensure!(
+                names.insert(service.name.to_ascii_lowercase()),
+                "duplicate MSI service name"
+            );
+            ensure!(
+                keys.insert(&service.executable),
+                "MSI services require distinct executable components"
+            );
+        }
         uuid::Uuid::parse_str(upgrade_code).context("invalid MSI upgradeCode")?;
         let fields = version
             .split('.')
@@ -253,6 +372,7 @@ fn msi(
     dest: &Path,
     arch: &str,
     metadata: (&str, &str, &str, uuid::Uuid),
+    services: &[Service],
 ) -> Result<()> {
     use std::fmt::Write as _;
     let (product, version, manufacturer, upgrade) = metadata;
@@ -290,9 +410,13 @@ fn msi(
             .into_uuid();
         write!(
             body,
-            r#"<Component Id="C{i}" Guid="{guid}" Win64="{win64}"><File Id="F{i}" Name="{}" Source="payload{i}" KeyPath="yes"/></Component>"#,
+            r#"<Component Id="C{i}" Guid="{guid}" Win64="{win64}"><File Id="F{i}" Name="{}" Source="payload{i}" KeyPath="yes"/>"#,
             xml(file)
         )?;
+        if let Some(service) = services.iter().find(|s| s.executable == *name) {
+            service.write(&mut body, i)?;
+        }
+        body.push_str("</Component>");
         write!(refs, r#"<ComponentRef Id="C{i}"/>"#)?;
     }
     body.push_str(&"</Directory>".repeat(previous.len()));
@@ -438,6 +562,7 @@ pub fn build(
             version,
             manufacturer,
             upgrade_code,
+            services,
         } => msi(
             run,
             &files,
@@ -450,6 +575,7 @@ pub fn build(
                 &manufacturer,
                 uuid::Uuid::parse_str(&upgrade_code)?,
             ),
+            &services,
         )?,
         Format::Dmg { app: None, product } => {
             let product = product.context("missing disk image product")?;

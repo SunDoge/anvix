@@ -62,6 +62,8 @@ pub enum Kind {
         out: Arc<str>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         publish: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        package: bool,
         #[serde(default)]
         env: BTreeMap<String, String>,
     },
@@ -122,7 +124,14 @@ impl Kind {
     pub fn is_signing(&self) -> bool {
         matches!(self, Self::Genrule {tool, ..} if matches!(tool.as_ref(), signing::FILE | signing::BUNDLE))
     }
+    pub fn is_deployment(&self) -> bool {
+        matches!(self, Self::Genrule {tool, ..} if tool.as_ref() == deploy::TOOL)
+    }
     pub fn is_package(&self) -> bool {
+        self.is_builtin_package() || matches!(self, Self::Genrule { package: true, .. })
+    }
+    // Only built-in packagers have positional inputs and emit a checksum themselves.
+    pub fn is_builtin_package(&self) -> bool {
         matches!(self, Self::Genrule {tool, ..} if matches!(tool.as_ref(), archive::TOOL | signing::FILE))
     }
 
@@ -413,6 +422,9 @@ impl Loader<'_> {
                 signing::validate(tool, &args.strings(), out, &rule.srcs)
                     .with_context(|| format!("signing {name}"))?;
             }
+            if rule.kind.is_deployment() {
+                deploy::spec(&rule).with_context(|| format!("deployment {name}"))?;
+            }
             if let Some(cc) = rule.kind.cc() {
                 ensure!(
                     rule.srcs.iter().collect::<BTreeSet<_>>().len() == rule.srcs.len(),
@@ -667,7 +679,7 @@ impl Graph {
                 && requests
                     .iter()
                     .all(|name| !name.ends_with(":all") && !name.ends_with("...")),
-            fetch_sources: !matches!(op, "check" | "plan" | "query" | "affected"),
+            fetch_sources: !matches!(op, "check" | "plan" | "query" | "affected" | "rollback"),
             cross,
             packages: Default::default(),
             declarations: Default::default(),
@@ -777,7 +789,7 @@ impl Graph {
                                                 .declarations
                                                 .contains_key(&format!("//{}:build", s.dir))))
                             }
-                            "compdb" | "package" => false,
+                            "compdb" | "package" | "deploy" | "rollback" => false,
                             _ => true,
                         };
                         if enabled && ((pkg.is_empty() && !s.project) || pkg == s.dir) {
@@ -787,9 +799,11 @@ impl Graph {
                     }
                     let selected = match op {
                         "package" => rule.kind.is_package(),
+                        "deploy" | "rollback" => rule.kind.is_deployment(),
                         "build" | "watch"
                             if defaults
-                                && (rule.kind.is_package()
+                                && (rule.kind.is_deployment()
+                                    || rule.kind.is_package()
                                     || rule.kind.is_bundle()
                                     || rule.kind.is_app()) =>
                         {
@@ -894,6 +908,12 @@ impl Graph {
                 ensure!(
                     !matches!(target.kind, Kind::ConfigSetting { .. }),
                     "{name} is a configuration condition, not a build target"
+                );
+            }
+            if matches!(op, "deploy" | "rollback") {
+                ensure!(
+                    target.kind.is_deployment(),
+                    "{name} is not a systemd deployment"
                 );
             }
             if op == "package" {
