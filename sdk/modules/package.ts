@@ -1,3 +1,4 @@
+import type { Prebuilt, Runtime } from "./native.ts";
 import type { GlibcVersion } from "./zig.ts";
 import type { NativeService } from "anvix/windows";
 import { genRule, type Artifact, type Visibility, type Source, type Dependency } from "anvix/core";
@@ -130,6 +131,7 @@ export interface LibraryPolicy {
 }
 
 export interface AppOptions {
+  readonly runtimeDeps?: readonly Prebuilt[];
   readonly name: string;
   readonly binary: Dependency;
   readonly executable: string;
@@ -155,7 +157,14 @@ export function app(options: AppOptions) {
   if (!libraries) throw Error("missing app library policy for " + os);
   const { bundle = {}, system = [], exclude = [], strict = true } = libraries;
   const deps: Dependency[] = [binary];
-  const groups = Object.keys(bundle)
+  const groups: {
+    id: string;
+    directory: string;
+    patterns: readonly string[];
+    required: boolean;
+    plugins?: Runtime["plugins"];
+    licenses?: Runtime["licenses"];
+  }[] = Object.keys(bundle)
     .sort()
     .map((id) => {
       const {
@@ -167,6 +176,30 @@ export function app(options: AppOptions) {
       deps.push(sdk);
       return { id, directory, patterns, required };
     });
+  const seen = new Set<string>();
+  function add(sdk: Prebuilt) {
+    if (seen.has(sdk.sdk.label)) return;
+    seen.add(sdk.sdk.label);
+    const {
+      directory = os === "windows" ? "bin" : "lib",
+      libraries = [],
+      plugins = {},
+      licenses = [],
+    } = sdk.runtime;
+    if (libraries.length || Object.keys(plugins).length || licenses.length) {
+      groups.push({
+        id: sdk.name,
+        directory,
+        patterns: libraries,
+        plugins,
+        licenses,
+        required: false,
+      });
+      deps.push(sdk.sdk);
+    }
+    for (const dep of sdk.deps) add(dep);
+  }
+  for (const sdk of options.runtimeDeps ?? []) add(sdk);
   const patch =
     os === "linux"
       ? options.linux?.patchelf

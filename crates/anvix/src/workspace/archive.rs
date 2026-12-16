@@ -42,12 +42,12 @@ impl Archive {
         self.validate_download()?;
         ensure!(
             self.executable.is_empty() && self.format() != "binary",
-            "expected a zip, tar or tar.gz source archive"
+            "expected a source archive"
         );
         Ok(())
     }
 
-    fn validate_download(&self) -> Result<()> {
+    pub(super) fn validate_download(&self) -> Result<()> {
         ensure!(!self.urls.is_empty(), "archive requires download URLs");
         for url in &self.urls {
             let parsed = reqwest::Url::parse(url)?;
@@ -74,7 +74,10 @@ impl Archive {
             _ => bail!("archive requires exactly one checksum"),
         }
         ensure!(
-            matches!(self.format(), "zip" | "tar.gz" | "tar" | "binary"),
+            matches!(
+                self.format(),
+                "zip" | "tar.gz" | "tar" | "tar.xz" | "tar.zst" | "deb" | "binary"
+            ),
             "unknown archive format"
         );
         Ok(())
@@ -87,6 +90,12 @@ impl Archive {
                 "zip"
             } else if path.ends_with(".tgz") || path.ends_with(".tar.gz") {
                 "tar.gz"
+            } else if path.ends_with(".tar.xz") {
+                "tar.xz"
+            } else if path.ends_with(".tar.zst") {
+                "tar.zst"
+            } else if path.ends_with(".deb") {
+                "deb"
             } else if path.ends_with(".tar") {
                 "tar"
             } else {
@@ -164,13 +173,12 @@ impl Archive {
 
     pub fn extract(&self, dir: &Path) -> Result<()> {
         let file = fs::File::open(self.download()?)?;
-        match self.format() {
-            "zip" => unzip(file, dir)?,
-            "tar.gz" => untar(flate2::read::GzDecoder::new(file), dir)?,
-            "tar" => untar(file, dir)?,
-            _ => write_file(dir, Path::new(&self.executable), file, true)?,
+        if self.format() == "binary" {
+            return write_file(dir, Path::new(&self.executable), file, true);
         }
-        Ok(())
+        let mut links = Links::new();
+        unpack(self.format(), file, dir, &mut links)?;
+        resolve_links(dir, links)
     }
 
     pub fn install(&self, spec: &str) -> Result<PathBuf> {
@@ -251,7 +259,7 @@ fn fetch(
     })
 }
 
-fn check(path: &Path) -> Result<()> {
+pub(super) fn check(path: &Path) -> Result<()> {
     let s = path.to_str().context("non UTF-8 archive entry")?;
     ensure!(!s.contains(['\\', ':']), "invalid archive path {s}");
     safe(s)
@@ -266,7 +274,42 @@ fn write_file(root: &Path, path: &Path, mut src: impl Read, executable: bool) ->
     Ok(())
 }
 
-fn unzip(file: fs::File, root: &Path) -> Result<()> {
+type Links = BTreeMap<PathBuf, PathBuf>;
+
+fn tar(format: &str, input: impl Read, root: &Path, links: &mut Links) -> Result<()> {
+    match format {
+        "tar" => unpack_tar(input, root, links),
+        "tar.gz" => unpack_tar(flate2::read::GzDecoder::new(input), root, links),
+        "tar.xz" => unpack_tar(lzma_rust2::XzReader::new(input, true), root, links),
+        "tar.zst" => unpack_tar(ruzstd::decoding::StreamingDecoder::new(input)?, root, links),
+        _ => bail!("unsupported data archive {format}"),
+    }
+}
+fn deb(input: fs::File, root: &Path, links: &mut Links) -> Result<()> {
+    let mut deb = ar::Archive::new(input);
+    let mut found = false;
+    while let Some(entry) = deb.next_entry() {
+        let entry = entry?;
+        if let Some(format) = entry.header().identifier().strip_prefix(b"data.") {
+            ensure!(!found, "multiple deb data archives");
+            let format = std::str::from_utf8(format)?.to_owned();
+            tar(&format, entry, root, links)?;
+            found = true;
+        }
+    }
+    ensure!(found, "missing deb data archive");
+    Ok(())
+}
+
+pub(super) fn unpack(format: &str, file: fs::File, root: &Path, links: &mut Links) -> Result<()> {
+    match format {
+        "zip" => unpack_zip(file, root, links),
+        "deb" => deb(file, root, links),
+        _ => tar(format, file, root, links),
+    }
+}
+
+fn unpack_zip(file: fs::File, root: &Path, links: &mut BTreeMap<PathBuf, PathBuf>) -> Result<()> {
     let mut zip = zip::ZipArchive::new(file)?;
     for i in 0..zip.len() {
         let entry = zip.by_index(i)?;
@@ -275,15 +318,52 @@ fn unzip(file: fs::File, root: &Path) -> Result<()> {
         if entry.is_dir() {
             continue;
         }
-        ensure!(!entry.is_symlink(), "zip symlinks are unsupported");
+        if entry.is_symlink() {
+            let mut to = String::new();
+            entry.take(4097).read_to_string(&mut to)?;
+            ensure!(to.len() <= 4096, "invalid zip symlink");
+            record_link(links, &path, Path::new(&to), true)?;
+            continue;
+        }
         let executable = entry.unix_mode().unwrap_or_default() & 0o111 != 0;
         write_file(root, &path, entry, executable)?;
     }
     Ok(())
 }
 
-fn untar(reader: impl Read, root: &Path) -> Result<()> {
-    let mut links = BTreeMap::new();
+pub(super) fn record_link(
+    links: &mut BTreeMap<PathBuf, PathBuf>,
+    path: &Path,
+    to: &Path,
+    relative: bool,
+) -> Result<()> {
+    let mut target = if relative {
+        path.parent().unwrap().to_owned()
+    } else {
+        PathBuf::new()
+    };
+    for part in to.components() {
+        use std::path::Component;
+        match part {
+            Component::Normal(s) => target.push(s),
+            Component::CurDir => (),
+            Component::ParentDir if target.pop() => (),
+            _ => bail!("archive link outside root"),
+        }
+    }
+    check(&target)?;
+    ensure!(
+        links.insert(path.to_owned(), target).is_none(),
+        "duplicate archive link"
+    );
+    Ok(())
+}
+
+fn unpack_tar(
+    reader: impl Read,
+    root: &Path,
+    links: &mut BTreeMap<PathBuf, PathBuf>,
+) -> Result<()> {
     for item in tar::Archive::new(reader).entries()? {
         let entry = item?;
         let path = entry.path()?.into_owned();
@@ -299,31 +379,17 @@ fn untar(reader: impl Read, root: &Path) -> Result<()> {
         }
         if kind.is_symlink() || kind.is_hard_link() {
             let to = entry.link_name()?.context("missing link destination")?;
-            let mut target = if kind.is_symlink() {
-                path.parent().unwrap().to_owned()
-            } else {
-                PathBuf::new()
-            };
-            for part in to.components() {
-                use std::path::Component;
-                match part {
-                    Component::Normal(s) => target.push(s),
-                    Component::CurDir => (),
-                    Component::ParentDir if target.pop() => (),
-                    _ => bail!("archive link outside root"),
-                }
-            }
-            check(&target)?;
-            ensure!(
-                links.insert(path.to_owned(), target).is_none(),
-                "duplicate archive link"
-            );
+            record_link(links, path, &to, kind.is_symlink())?;
         } else {
             ensure!(kind.is_file(), "unsupported tar entry");
             let executable = entry.header().mode()? & 0o111 != 0;
             write_file(root, path, entry, executable)?;
         }
     }
+    Ok(())
+}
+
+pub(super) fn resolve_links(root: &Path, mut links: BTreeMap<PathBuf, PathBuf>) -> Result<()> {
     while !links.is_empty() {
         let mut remaining = BTreeMap::new();
         let count = links.len();
@@ -359,7 +425,7 @@ mod tests {
                 .unwrap();
             writer.write_all(b"binary").unwrap();
             writer.finish().unwrap();
-            let result = unzip(fs::File::open(path).unwrap(), &root);
+            let result = unpack_zip(fs::File::open(path).unwrap(), &root, &mut Links::new());
             if name == "bin/tool" {
                 result.unwrap();
                 assert_eq!(fs::read(root.join(name)).unwrap(), b"binary");
@@ -383,7 +449,13 @@ mod tests {
             link.set_size(0);
             tar.append_link(&mut link, "bin/alias", target).unwrap();
             let temp = tempfile::tempdir().unwrap();
-            let result = untar(tar.into_inner().unwrap().as_slice(), temp.path());
+            let mut links = Links::new();
+            let result = unpack_tar(
+                tar.into_inner().unwrap().as_slice(),
+                temp.path(),
+                &mut links,
+            )
+            .and_then(|_| resolve_links(temp.path(), links));
             let path = temp.path().join("bin/alias");
             if target == "../tool" {
                 result.unwrap();

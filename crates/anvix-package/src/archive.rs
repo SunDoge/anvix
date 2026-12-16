@@ -278,6 +278,30 @@ fn leaf(name: &str) -> Result<()> {
 }
 
 type Files = BTreeMap<String, PathBuf>;
+type Links = BTreeMap<String, String>;
+
+fn tree_links(marker: &Path, prefix: &str, files: &Files) -> Result<Links> {
+    let mut links = Links::new();
+    if marker.file_name().is_some_and(|n| n == ".ready")
+        && let Some(data) = fs::read(marker)?.strip_prefix(crate::runtime::LINK_MAGIC)
+    {
+        for (alias, target) in serde_json::from_slice::<Links>(data)? {
+            relative(&alias)?;
+            leaf(&target)?;
+            let name = format!("{prefix}{alias}");
+            let sibling = Path::new(&name)
+                .with_file_name(&target)
+                .to_string_lossy()
+                .replace('\\', "/");
+            ensure!(
+                files.contains_key(&name) && files.contains_key(&sibling) && name != sibling,
+                "invalid runtime alias {name}"
+            );
+            links.insert(name, target);
+        }
+    }
+    Ok(links)
+}
 
 fn add(files: &mut Files, name: String, path: PathBuf) -> Result<()> {
     relative(&name)?;
@@ -323,12 +347,20 @@ fn stage(files: &Files, root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn tar(files: &Files, writer: impl Write) -> Result<()> {
+fn tar(files: &Files, links: &Links, writer: impl Write) -> Result<()> {
     let mut tar = tar::Builder::new(writer);
     for (name, path) in files {
         let mut file = File::open(path)?;
         let meta = file.metadata()?;
         let mut header = tar::Header::new_gnu();
+        if let Some(target) = links.get(name) {
+            header.set_entry_type(tar::EntryType::Symlink);
+            header.set_size(0);
+            header.set_mtime(0);
+            header.set_mode(0o777);
+            tar.append_link(&mut header, name, target)?;
+            continue;
+        }
         header.set_mode(platform::mode(&meta));
         header.set_size(meta.len());
         header.set_mtime(0);
@@ -338,7 +370,7 @@ fn tar(files: &Files, writer: impl Write) -> Result<()> {
     Ok(())
 }
 
-fn zip(files: &Files, dest: &Path) -> Result<()> {
+fn zip(files: &Files, links: &Links, dest: &Path) -> Result<()> {
     let mut writer = zip::ZipWriter::new(File::create(dest)?);
     for (name, path) in files {
         let mut file = File::open(path)?;
@@ -348,6 +380,10 @@ fn zip(files: &Files, dest: &Path) -> Result<()> {
             .compression_method(zip::CompressionMethod::Deflated)
             .large_file(meta.len() >= u32::MAX as u64)
             .unix_permissions(platform::mode(&meta));
+        if let Some(target) = links.get(name) {
+            writer.add_symlink(name, target, options)?;
+            continue;
+        }
         writer.start_file(name, options)?;
         io::copy(&mut file, &mut writer)?;
     }
@@ -471,6 +507,7 @@ pub fn build(
     for (name, source) in paths.into_iter().zip(sources) {
         add(&mut files, format!("{prefix}{name}"), pkg.join(source))?;
     }
+    let mut links = Links::new();
     if let Some(source) = sources.get(count) {
         let marker = Path::new(source);
         ensure!(
@@ -484,6 +521,7 @@ pub fn build(
             Some(marker),
             &format!("{prefix}{sub}"),
         )?;
+        links = tree_links(marker, &format!("{prefix}{sub}"), &files)?;
     }
     ensure!(!files.is_empty(), "empty package");
     for name in files.keys() {
@@ -498,17 +536,17 @@ pub fn build(
     let staged = matches!(&format, Format::Bundle { .. });
     let disk = matches!(&format, Format::Dmg { .. });
     match format {
-        Format::Zip { app: None, .. } => zip(&files, dest)?,
+        Format::Zip { app: None, .. } => zip(&files, &links, dest)?,
         Format::Gzip { .. } => {
             let mut gz =
                 flate2::write::GzEncoder::new(File::create(dest)?, flate2::Compression::default());
-            tar(&files, &mut gz)?;
+            tar(&files, &links, &mut gz)?;
             gz.finish()?;
         }
         Format::Xz { .. } => {
             let tmp = tempfile::tempdir_in(dest.parent().unwrap())?;
             let path = tmp.path().join("archive.tar");
-            tar(&files, File::create(&path)?)?;
+            tar(&files, &links, File::create(&path)?)?;
             run(Command::new(exe).args(["-T1", "--"]).arg(&path))?;
             fs::rename(path.with_extension("tar.xz"), dest)?;
         }
@@ -542,6 +580,12 @@ pub fn build(
             let tmp = tempfile::tempdir()?;
             let root = tmp.path().join("root");
             stage(&files, &root)?;
+            #[cfg(unix)]
+            for (name, target) in &links {
+                let path = root.join(name);
+                fs::remove_file(&path)?;
+                std::os::unix::fs::symlink(target, path)?;
+            }
             fs::create_dir(root.join("DEBIAN"))?;
             let mut control = format!(
                 "Package: {package}\nVersion: {version}\nArchitecture: {arch}\nMaintainer: {maintainer}\nDescription: {description}\n"
@@ -639,7 +683,7 @@ pub fn build(
             } else {
                 let mut bundle = Files::new();
                 tree(&mut bundle, tmp.path(), None, "")?;
-                zip(&bundle, dest)?;
+                zip(&bundle, &Links::new(), dest)?;
             }
         }
     }

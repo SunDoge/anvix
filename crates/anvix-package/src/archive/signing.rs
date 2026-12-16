@@ -182,6 +182,27 @@ pub fn build(
                     "--timestamp=none"
                 });
             }
+            // Relocation invalidates vendor signatures. Sign nested code before
+            // sealing the outer bundle; entitlements apply only to the app.
+            if bundle.is_some() {
+                for folder in ["Contents/Frameworks", "Contents/PlugIns"] {
+                    let dir = target.join(folder);
+                    if !dir.is_dir() {
+                        continue;
+                    }
+                    let mut nested = Files::new();
+                    tree(&mut nested, &dir, None, "")?;
+                    for path in nested.values() {
+                        if !matches!(
+                            goblin::Object::parse(&fs::read(path)?),
+                            Ok(goblin::Object::Mach(_))
+                        ) {
+                            continue;
+                        }
+                        run(Command::new(exe).args(cmd.get_args()).arg(path))?;
+                    }
+                }
+            }
             if let Some(path) = sources.get(1) {
                 cmd.arg("--entitlements")
                     .arg(pkg.join(path).canonicalize()?);

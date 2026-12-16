@@ -15,6 +15,8 @@ anvix test :all             # All members
 
 Binaries use `:bin` or `:package.bin` on conflicts. Packages have `:package.test` and libraries also have `:package.lib`. With no root label, build and test honor `default-members` and run uses `default-run` to select a unique program. Find labels with query. Release is the default. Pass `--debug` for dev.
 
+Use [prebuilt SDKs](/en/prebuilt/) with `workspace`, `binary`, `library` or `test` to supply native dependencies to Cargo and its build scripts.
+
 ## Run xtask or another Cargo tool
 
 Use `binary` from `anvix/cargo` or `rust.binary` from `anvix/rust`. This example assumes a standalone project with its own lockfile and two subcommands. For a workspace member, point to the workspace manifest and set `package`. Use `bin` to disambiguate binaries.

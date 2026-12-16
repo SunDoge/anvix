@@ -15,6 +15,8 @@ anvix test :all             # 所有成员
 
 二进制使用 `:bin名`，重名时使用 `:包名.bin名`。每个包有 `:包名.test`，包含库时还有 `:包名.lib`。在工作区根目录省略目标时，build 和 test 遵循 default-members，run 结合 default-run 选择唯一程序。可以用 query 查找具体标签。默认使用 release，传入 `--debug` 选择 dev。
 
+通过 `workspace`、`binary`、`library` 或 `test` 向 Cargo 和构建脚本提供[预编译 SDK](/prebuilt/)。
+
 ## 运行 xtask 或其他 Rust 工具
 
 从 `anvix/cargo` 导入 `binary`，也可以使用 `anvix/rust` 的 `rust.binary`。下面假设 xtask 是带独立锁文件的 Cargo 项目，提供两个子命令。如果工具是工作区成员，可指定工作区清单和 `package`。有多个二进制时用 `bin` 选择。

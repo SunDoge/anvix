@@ -203,10 +203,10 @@ archive({ name: "portable", tree: runtime });
 Anvix matches import basenames against globs and recursively copies libraries matched by `bundle`. Each group can set `directory` relative to its SDK marker. Use `"."` for siblings. Defaults are `lib` on Unix and `bin` on Windows. With `required: true`, every pattern must match. Mark OS dependencies as `system` and libraries forbidden in the bundle as `exclude`. Neither is copied or traversed. Overlapping categories or SDKs fail. Unknown imports fail by default. Use `strict: false` during adoption to report and skip them.
 
 - `linux` uses `patchelf` to set the search path to `$ORIGIN/../lib` for the executable in `bin/` and `$ORIGIN` for libraries.
-- `macos` supports single-architecture Mach-O. It uses `install_name_tool` to reference dylibs in `Frameworks/` from `MacOS/`. Pass a `patchelf` or `installNameTool` target in the respective platform block to override PATH lookup.
+- `macos` supports thin and 64-bit universal Mach-O. It uses `install_name_tool` to reference dylibs in `Frameworks/` from `MacOS/`. Pass a `patchelf` or `installNameTool` target in the respective platform block to override PATH lookup.
 - `windows` matches DLLs case-insensitively and places them beside the EXE.
 
-`anvix inspect :player --libs --json` builds the unique associated app in the same package and prints the packaged `libraries.json` manifest, including sources and importers. Select `:runtime` explicitly when several policies exist. Without a policy, inspection lists direct imports only. Add dynamically loaded plugins such as those opened by `dlopen` explicitly via `files`. Test the result on the target OS before release.
+`anvix inspect :player --libs --json` builds the unique associated app in the same package and prints the packaged `libraries.json` manifest, including sources and importers. Select `:runtime` explicitly when several policies exist. Without a policy, inspection lists direct imports only. Use [runtime.plugins](/en/prebuilt/) to include dynamically loaded plugins and scan their imports. Entries in `files` are copied without scanning. Test the result on the target OS before release.
 
 ### Check the Linux glibc baseline
 

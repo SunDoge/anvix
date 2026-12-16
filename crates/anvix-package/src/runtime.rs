@@ -20,6 +20,10 @@ struct Group {
     directory: String,
     patterns: Vec<String>,
     required: bool,
+    #[serde(default)]
+    plugins: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    licenses: Vec<String>,
 }
 #[derive(Deserialize)]
 struct Policy {
@@ -70,9 +74,27 @@ fn validated(args: &[String], count: usize) -> Result<Policy> {
         "unsupported app platform"
     );
     filename(&p.executable)?;
+    let mut ids = BTreeSet::new();
     for g in &p.groups {
+        filename(&g.id)?;
+        ensure!(ids.insert(&g.id), "duplicate runtime group {}", g.id);
+        for (dir, patterns) in &g.plugins {
+            safe(dir)?;
+            ensure!(
+                !dir.contains(['\\', ':']) && !patterns.is_empty(),
+                "invalid plugin directory"
+            );
+            for pattern in patterns {
+                filename(pattern)?;
+                platform::patterns::validate(pattern)?;
+            }
+        }
+        for path in &g.licenses {
+            safe(path)?;
+            ensure!(!path.contains(['\\', ':']), "invalid license path");
+        }
         ensure!(
-            !g.patterns.is_empty() && !g.id.is_empty(),
+            !g.patterns.is_empty() || !g.plugins.is_empty() || !g.licenses.is_empty(),
             "empty library group {}",
             g.id
         );
@@ -106,7 +128,7 @@ pub fn required_tool(args: &[String]) -> Result<Option<&'static str>> {
 }
 
 #[derive(Debug, PartialEq)]
-struct Abi(&'static str, u32, bool, bool);
+struct Abi(&'static str, BTreeSet<u32>, bool, bool);
 struct Binary {
     abi: Abi,
     imports: Vec<String>,
@@ -181,7 +203,12 @@ fn read(path: &Path, limit: Option<u16>) -> Result<Binary> {
                     check_glibc(&e, limit, path)?;
                 }
                 (
-                    Abi("linux", e.header.e_machine.into(), e.is_64, e.little_endian),
+                    Abi(
+                        "linux",
+                        [e.header.e_machine.into()].into(),
+                        e.is_64,
+                        e.little_endian,
+                    ),
                     e.libraries,
                     [e.rpaths, e.runpaths].concat(),
                 )
@@ -189,7 +216,7 @@ fn read(path: &Path, limit: Option<u16>) -> Result<Binary> {
             Object::PE(p) => (
                 Abi(
                     "windows",
-                    p.header.coff_header.machine.into(),
+                    [p.header.coff_header.machine.into()].into(),
                     p.is_64,
                     true,
                 ),
@@ -197,14 +224,33 @@ fn read(path: &Path, limit: Option<u16>) -> Result<Binary> {
                 vec![],
             ),
             Object::Mach(Mach::Binary(m)) => (
-                Abi("macos", m.header.cputype, m.is_64, m.little_endian),
+                Abi("macos", [m.header.cputype].into(), m.is_64, m.little_endian),
                 m.libs.into_iter().skip(1).collect(),
                 m.rpaths,
             ),
-            _ => bail!(
-                "expected an ELF, PE or single-architecture Mach-O binary: {}",
-                path.display()
-            ),
+            Object::Mach(Mach::Fat(fat)) => {
+                let mut cpus = BTreeSet::new();
+                let mut imports = BTreeSet::new();
+                let mut paths = BTreeSet::new();
+                for member in &fat {
+                    let goblin::mach::SingleArch::MachO(m) = member? else {
+                        bail!("expected Mach-O slice")
+                    };
+                    ensure!(
+                        m.is_64 && m.little_endian && cpus.insert(m.header.cputype),
+                        "invalid universal Mach-O"
+                    );
+                    imports.extend(m.libs.into_iter().skip(1));
+                    paths.extend(m.rpaths);
+                }
+                ensure!(!cpus.is_empty(), "empty universal Mach-O");
+                (
+                    Abi("macos", cpus, true, true),
+                    imports.into_iter().collect(),
+                    paths.into_iter().collect(),
+                )
+            }
+            _ => bail!("expected an ELF, PE or Mach-O binary: {}", path.display()),
         };
     Ok(Binary {
         abi,
@@ -325,6 +371,122 @@ fn sdk_file(marker: &Path, dir: &str, name: &str, windows: bool) -> Result<PathB
     );
     Ok(file)
 }
+fn extras(p: &Policy, deps: &[PathBuf], root: &Path, queue: &mut VecDeque<String>) -> Result<()> {
+    for (g, marker) in p.groups.iter().zip(&deps[1..]) {
+        let base = marker
+            .parent()
+            .context("missing SDK root")?
+            .canonicalize()?;
+        for license in &g.licenses {
+            let src = base.join(license).canonicalize()?;
+            ensure!(
+                src.starts_with(&base) && src.is_file(),
+                "invalid SDK license {license}"
+            );
+            let dir = if p.os == "macos" {
+                "Resources/licenses"
+            } else {
+                "licenses"
+            };
+            let dest = root.join(dir).join(&g.id).join(license);
+            fs::create_dir_all(dest.parent().unwrap())?;
+            ensure!(!dest.exists(), "duplicate license {license}");
+            fs::copy(src, dest)?;
+        }
+        for (dir, patterns) in &g.plugins {
+            let folder = base.join(dir).canonicalize()?;
+            ensure!(folder.starts_with(&base), "plugin dir escapes SDK");
+            let prefix = match p.os.as_str() {
+                "macos" => "PlugIns/",
+                "linux" => "lib/",
+                _ => "",
+            };
+            let leaf = dir.rsplit('/').next().unwrap();
+            filename(leaf)?;
+            let names = fs::read_dir(folder)?
+                .map(|e| {
+                    e?.file_name()
+                        .into_string()
+                        .map_err(|_| anyhow::anyhow!("non-UTF-8 plugin"))
+                })
+                .collect::<Result<BTreeSet<_>>>()?;
+            let mut selected = BTreeSet::new();
+            for pattern in patterns {
+                let matcher = Patterns::names(std::slice::from_ref(pattern), p.os != "windows")?;
+                let mut matches = names
+                    .iter()
+                    .filter(|name| matcher.matches(Path::new(name)))
+                    .peekable();
+                ensure!(
+                    matches.peek().is_some(),
+                    "{}: missing plugin {dir}/{pattern}",
+                    g.id
+                );
+                selected.extend(matches);
+            }
+            for name in selected {
+                filename(name)?;
+                let path = format!("{prefix}{leaf}/{name}");
+                copy(&sdk_file(marker, dir, name, false)?, &root.join(&path))?;
+                queue.push_back(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+// The CAS stores regular files only. Reconstruct same-directory SONAME links
+// at export time, after relocation, without following links on the host.
+pub(crate) const LINK_MAGIC: &[u8] = b"anvix-links-v1\n";
+fn record_links(
+    p: &Policy,
+    deps: &[PathBuf],
+    root: &Path,
+    libs: &BTreeMap<String, Library>,
+    dest: &Path,
+) -> Result<()> {
+    let mut links = BTreeMap::new();
+    for (group, marker) in p.groups.iter().zip(&deps[1..]) {
+        if p.os == "windows" || marker.file_name().is_none_or(|n| n != ".anvix-sdk") {
+            continue;
+        }
+        let paths: BTreeMap<String, String> = serde_json::from_slice(&fs::read(marker)?)?;
+        for item in libs.values().filter(|l| l.sdk.as_ref() == Some(&group.id)) {
+            let Some(source) = item.source.as_deref() else {
+                continue;
+            };
+            let Some(target) = paths.get(source) else {
+                continue;
+            };
+            if Path::new(source).parent() != Path::new(target).parent() {
+                continue;
+            }
+            let leaf = target.rsplit('/').next().unwrap();
+            filename(leaf)?;
+            let dir = if p.os == "linux" { "lib" } else { "Frameworks" };
+            let name = format!("{dir}/{}", item.name);
+            let real = root.join(dir).join(leaf);
+            let staged = root.join(&name);
+            if real.exists() {
+                ensure!(
+                    fs::read(&real)? == fs::read(&staged)?,
+                    "conflicting runtime alias {leaf}"
+                );
+            } else {
+                copy(&staged, &real)?;
+            }
+            links.insert(name, leaf.to_owned());
+        }
+    }
+    let mut body = Vec::new();
+    if !links.is_empty() {
+        body.extend_from_slice(LINK_MAGIC);
+        serde_json::to_writer(&mut body, &links)?;
+    }
+    fs::write(dest, body)?;
+    Ok(())
+}
+
 pub fn build(run: Run, args: &[String], deps: &[PathBuf], tool: &Path, dest: &Path) -> Result<()> {
     let p = validated(args, deps.len())?;
     let limit = p.max_glibc.as_deref().map(glibc_limit).transpose()?;
@@ -342,16 +504,24 @@ pub fn build(run: Run, args: &[String], deps: &[PathBuf], tool: &Path, dest: &Pa
     copy(&deps[0], &root.join(&binary))?;
     let mut queue = VecDeque::from([binary.clone()]);
     let mut libs = BTreeMap::<String, Library>::new();
-    let mut abi = None;
+    extras(&p, deps, root, &mut queue)?;
+    let mut abi: Option<Abi> = None;
     while let Some(relative) = queue.pop_front() {
         let main = relative == binary;
+        let plugin = relative.starts_with("PlugIns/")
+            || (relative.starts_with("lib/") && relative.matches('/').count() > 1);
         let path = root.join(&relative);
         let object = read(&path, limit)?;
         ensure!(
-            object.abi.0 == p.os && abi.as_ref().is_none_or(|a| a == &object.abi),
+            object.abi.0 == p.os
+                && abi
+                    .as_ref()
+                    .is_none_or(|a| a == &object.abi || (mac && a.1.is_subset(&object.abi.1))),
             "incompatible binary {relative}"
         );
-        abi = Some(object.abi);
+        if main {
+            abi = Some(object.abi);
+        }
         let mut changes = Vec::new();
         for import in &object.imports {
             let name = if mac {
@@ -395,15 +565,17 @@ pub fn build(run: Run, args: &[String], deps: &[PathBuf], tool: &Path, dest: &Pa
             if mac && item.sdk.is_some() {
                 let prefix = if main {
                     "@executable_path/../Frameworks"
+                } else if plugin {
+                    "@loader_path/../../Frameworks"
                 } else {
                     "@loader_path"
                 };
                 changes.push((import, format!("{prefix}/{name}")));
             }
         }
-        if mac && (!main || !changes.is_empty()) {
+        if mac && ((!main && !plugin) || !changes.is_empty()) {
             let mut cmd = Command::new(patch);
-            if !main {
+            if !main && !plugin {
                 cmd.arg("-id").arg(format!(
                     "@rpath/{}",
                     relative.strip_prefix("Frameworks/").unwrap()
@@ -419,7 +591,13 @@ pub fn build(run: Run, args: &[String], deps: &[PathBuf], tool: &Path, dest: &Pa
                 "invalid install names in {relative}"
             );
         } else if p.os == "linux" && (!p.groups.is_empty() || p.pinned) {
-            let rpath = if main { "$ORIGIN/../lib" } else { "$ORIGIN" };
+            let rpath = if main {
+                "$ORIGIN/../lib"
+            } else if plugin {
+                "$ORIGIN:$ORIGIN/.."
+            } else {
+                "$ORIGIN"
+            };
             run(Command::new(patch).args(["--set-rpath", rpath]).arg(&path))?;
             let staged = read(&path, limit)?;
             ensure!(
@@ -440,6 +618,7 @@ pub fn build(run: Run, args: &[String], deps: &[PathBuf], tool: &Path, dest: &Pa
             );
         }
     }
+    record_links(&p, deps, root, &libs, dest)?;
     let report = Report {
         binary,
         libraries: libs.into_values().collect(),
@@ -448,7 +627,7 @@ pub fn build(run: Run, args: &[String], deps: &[PathBuf], tool: &Path, dest: &Pa
         root.join("libraries.json"),
         serde_json::to_vec_pretty(&report)?,
     )?;
-    fs::write(dest, [])?;
+
     Ok(())
 }
 

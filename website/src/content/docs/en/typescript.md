@@ -31,7 +31,8 @@ rustBinary({ name: "cli", package: "cli" });
 | `anvix/workspace` | `workspace`, `jsWorkspace`, `packageScript`, `cache` |
 | `anvix/scripts` | `scriptRun`, `scriptTest` |
 | `anvix/unsafe` | `unsafe` |
-| `anvix/native` | `native`, `library`, `sysroot` |
+| `anvix/http` | `http.file`, `http.archive` |
+| `anvix/native` | `native.prebuilt`, `native`, `library`, `sysroot` |
 | `anvix/cc`                                            | `binary`, `library`, `shared`, `test`       |
 | `anvix/docker`                                        | `docker.file`, `build`, `save`, `archive`    |
 | `anvix/cargo`                                         | `workspace`, `binary`, `library`, `test`    |

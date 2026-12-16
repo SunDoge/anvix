@@ -438,6 +438,14 @@ impl Loader<'_> {
             if let Kind::Genrule {
                 tool, args, out, ..
             } = &rule.kind
+                && workspace::prebuilt::handles(tool)
+            {
+                workspace::prebuilt::validate(tool, &args.strings(), out, rule.deps.len())
+                    .with_context(|| format!("prebuilt {name}"))?;
+            }
+            if let Kind::Genrule {
+                tool, args, out, ..
+            } = &rule.kind
                 && tool.as_ref() == runtime_libs::TOOL
             {
                 runtime_libs::validate(&args.strings(), out, rule.deps.len())

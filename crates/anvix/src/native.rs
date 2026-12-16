@@ -43,6 +43,8 @@ struct Library {
     #[serde(default)]
     includes: Vec<String>,
     #[serde(default)]
+    library_dirs: Vec<String>,
+    #[serde(default)]
     pkg_config_dirs: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     deps: Vec<Library>,
@@ -51,6 +53,8 @@ struct Library {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Allocative)]
 #[serde(rename_all = "lowercase")]
 enum Linkage {
+    Sdk,
+    Import,
     Headers,
     Static,
     Shared,
@@ -96,6 +100,7 @@ impl Spec {
             for path in lib
                 .includes
                 .iter()
+                .chain(&lib.library_dirs)
                 .chain(&lib.pkg_config_dirs)
                 .chain(&lib.files)
             {
@@ -103,9 +108,24 @@ impl Spec {
             }
             ensure!(
                 match lib.linkage {
+                    Linkage::Sdk => lib.files.iter().all(|p| p.ends_with(".a")
+                        || p.ends_with(".lib")
+                        || p.ends_with(".so")
+                        || p.ends_with(".dylib")
+                        || p.contains(".so.")),
+                    Linkage::Import =>
+                        !lib.files.is_empty()
+                            && lib
+                                .files
+                                .iter()
+                                .all(|p| p.ends_with(".lib") || p.ends_with(".dll.a")),
                     Linkage::Headers => lib.files.is_empty() && !lib.includes.is_empty(),
                     Linkage::Static =>
-                        !lib.files.is_empty() && lib.files.iter().all(|p| p.ends_with(".a")),
+                        !lib.files.is_empty()
+                            && lib
+                                .files
+                                .iter()
+                                .all(|p| p.ends_with(".a") || p.ends_with(".lib")),
                     Linkage::Shared =>
                         !lib.files.is_empty()
                             && lib.files.iter().all(|p| {
@@ -170,6 +190,9 @@ pub struct Bound {
     pub markers: Vec<PathBuf>,
     pub root: Option<PathBuf>,
     pkg_dirs: Vec<PathBuf>,
+    include_dirs: Vec<PathBuf>,
+    library_dirs: Vec<PathBuf>,
+    windows: bool,
     root_pkg_dirs: Vec<PathBuf>,
 }
 
@@ -179,6 +202,13 @@ impl Bound {
         let Some(spec) = &rule.native else {
             return Ok(out);
         };
+        let triple = rule
+            .cross
+            .as_ref()
+            .map(|c| c.target.as_str())
+            .or_else(|| rule.kind.cargo().and_then(|o| o.target.as_deref()));
+        out.windows = triple.map_or(cfg!(windows), |t| t.contains("-windows-"));
+        let msvc = triple.map_or(cfg!(target_env = "msvc"), |t| t.ends_with("-msvc"));
         let mut prefix = |sdk: &str| -> Result<PathBuf> {
             let i = labels
                 .iter()
@@ -230,7 +260,18 @@ impl Bound {
         for lib in &spec.libraries {
             let base = prefix(&lib.sdk)?;
             for p in &lib.includes {
-                out.compile.push(format!("-I{}", dir(&base, p)?.display()));
+                let path = dir(&base, p)?;
+                out.compile.push(format!("-I{}", path.display()));
+                out.include_dirs.push(path);
+            }
+            for p in &lib.library_dirs {
+                let path = dir(&base, p)?;
+                out.link.push(format!(
+                    "{}{}",
+                    if msvc { "/LIBPATH:" } else { "-L" },
+                    path.display()
+                ));
+                out.library_dirs.push(path);
             }
             for p in &lib.pkg_config_dirs {
                 out.pkg_dirs.push(dir(&base, p)?);
@@ -291,6 +332,33 @@ impl Bound {
             append("CXXFLAGS", &self.compile);
             append("LDFLAGS", &self.link);
             append("LIBS", &self.library_args().collect::<Vec<_>>());
+        }
+        for (name, paths) in [
+            ("LIBRARY_PATH", &self.library_dirs),
+            ("C_INCLUDE_PATH", &self.include_dirs),
+            ("CPLUS_INCLUDE_PATH", &self.include_dirs),
+            ("INCLUDE", &self.include_dirs),
+            ("LIB", &self.library_dirs),
+        ] {
+            if paths.is_empty() || (!self.windows && matches!(name, "INCLUDE" | "LIB")) {
+                continue;
+            }
+            let prior = env
+                .get(name)
+                .map(std::ffi::OsString::from)
+                .or_else(|| env::var_os(name));
+            let joined = env::join_paths(
+                paths
+                    .iter()
+                    .cloned()
+                    .chain(prior.iter().flat_map(env::split_paths)),
+            )?;
+            env.insert(
+                name.into(),
+                joined
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("non-UTF-8 {name}"))?,
+            );
         }
         if let Some(root) = &self.root {
             env.insert("PKG_CONFIG_SYSROOT_DIR".into(), root.display().to_string());

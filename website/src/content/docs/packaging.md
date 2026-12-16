@@ -203,10 +203,10 @@ archive({ name: "portable", tree: runtime });
 Anvix 读取导入表，按文件名匹配 glob，递归复制 `bundle` 中命中的库。每组可指定相对标记文件的 `directory`，同级用 `"."`。默认 Unix 为 `lib`，Windows 为 `bin`。`required: true` 要求每条模式都命中。系统提供的库标成 `system`，禁止随包分发的库标成 `exclude`。两者都不会复制或继续遍历。匹配多个分类或 SDK 会报错。默认拒绝未分类的库，初次接入时可用 `strict: false` 列出并跳过它们。
 
 - `linux` 使用 `patchelf` 将 `bin/` 下程序的搜索路径设为 `$ORIGIN/../lib`，库的搜索路径设为 `$ORIGIN`。
-- `macos` 支持单架构 Mach-O，使用 `install_name_tool` 从 `MacOS/` 引用 `Frameworks/` 下的动态库。可在对应平台传入 `patchelf` 或 `installNameTool` 目标，默认从 PATH 查找。
+- `macos` 支持单架构和 64 位 Universal Mach-O，使用 `install_name_tool` 从 `MacOS/` 引用 `Frameworks/` 下的动态库。可在对应平台传入 `patchelf` 或 `installNameTool` 目标，默认从 PATH 查找。
 - `windows` 忽略 DLL 名称大小写，放在 EXE 旁。
 
-`anvix inspect :player --libs --json` 构建同包内唯一关联的 app，输出包中 `libraries.json` 的内容，包括来源和引用方。多个策略时直接指定 `:runtime`。没有策略时只显示直接导入。运行时通过 `dlopen` 等方式加载的插件需用 `files` 显式添加。发布前仍需在目标系统做运行测试。
+`anvix inspect :player --libs --json` 构建同包内唯一关联的 app，输出包中 `libraries.json` 的内容，包括来源和引用方。多个策略时直接指定 `:runtime`。没有策略时只显示直接导入。通过 [SDK 的 runtime.plugins](/prebuilt/) 声明动态加载的插件并递归解析依赖。直接放入 `files` 的文件只做复制。发布前仍需在目标系统做运行测试。
 
 ### 校验 Linux glibc 基线
 

@@ -4,6 +4,7 @@ use super::*;
 mod archive;
 mod bazel;
 mod external;
+pub mod prebuilt;
 use anvix_sources as git;
 mod lock;
 pub mod npm;

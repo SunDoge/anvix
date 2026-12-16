@@ -9,7 +9,7 @@ export type ArchiveUrl = `${"https" | "http" | "file"}://${string}`;
 export type ArchiveOptions = Checksum & {
   readonly urls: readonly [ArchiveUrl, ...ArchiveUrl[]];
   readonly executable: string;
-  readonly format?: "zip" | "tar.gz" | "tar" | "binary";
+  readonly format?: "zip" | "tar.gz" | "tar" | "tar.xz" | "tar.zst" | "deb" | "binary";
 };
 export type ArchiveProvider = ArchiveOptions & { readonly kind: "archive" };
 

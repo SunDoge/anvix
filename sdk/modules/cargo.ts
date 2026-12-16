@@ -31,7 +31,8 @@ export type CargoBinary = Target &
   };
 
 function cargoWorkspace(
-  options: Omit<CargoOptions, "package"> & Pick<Target, "visibility"> = {},
+  options: Omit<CargoOptions, "package"> &
+    Pick<Target, "visibility"> & { native?: NativeInputs } = {},
 ): void {
   emitTarget("cargo_workspace", { ...options, name: "__cargo" });
 }
@@ -45,7 +46,9 @@ function buildOptions(options: Target & CargoBuildOptions) {
 function cargoLibrary(options: Target & CargoBuildOptions) {
   return emitTarget("cargo_library", buildOptions(options));
 }
-function cargoTest(options: Target & CargoOptions & { test?: string }): void {
+function cargoTest(
+  options: Target & CargoOptions & { test?: string; native?: NativeInputs },
+): void {
   emitTarget("cargo_test", options);
 }
 function cargoBinary(options: CargoBinary) {

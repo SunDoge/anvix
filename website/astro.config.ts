@@ -41,7 +41,7 @@ export default defineConfig({
         {
           label: "项目指南",
           translations: { en: "Project guides" },
-          items: ["cpp", "cargo", "uv", "workspace"],
+          items: ["cpp", "cargo", "prebuilt", "uv", "workspace"],
         },
         {
           label: "构建性能",

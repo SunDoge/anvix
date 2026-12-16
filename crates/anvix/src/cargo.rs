@@ -436,6 +436,7 @@ pub fn expand(
             import_workspace(opts, meta, &manifest, &mut out)?;
             for target in &mut out[start..] {
                 target.visibility.clone_from(&rule.visibility);
+                target.native.clone_from(&rule.native);
             }
             continue;
         }

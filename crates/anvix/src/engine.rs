@@ -373,6 +373,13 @@ impl Input {
             && rule.kind.is_signing()
         {
             packaging::backend(Some(signing::tool(&args.strings())?))?
+        } else if let Kind::Genrule { args, .. } = &rule.kind
+            && workspace::prebuilt::handles(tool)
+        {
+            (
+                PathBuf::new(),
+                workspace::prebuilt::fingerprint(tool, &args.strings(), pkg)?,
+            )
         } else if matches!(tool, WRITE_FILE | deploy::TOOL) {
             (PathBuf::new(), "write-file-v1".into())
         } else if tool == "tsrs" {
@@ -514,10 +521,7 @@ impl Input {
                     expand(&mut std::iter::once(v.as_str()), None)?.remove(0),
                 );
             }
-            native.environment(
-                &mut env,
-                matches!(self.rule.kind, Kind::CargoBinary(_) | Kind::CargoLibrary(_)),
-            )?;
+            native.environment(&mut env, self.rule.kind.cargo().is_some())?;
             Ok(env)
         };
         let tool_path = |tool: &str| match (&self.launcher, tool_index(tool)) {
@@ -682,6 +686,8 @@ impl Input {
                         if tool.as_ref() == deploy::TOOL {
                             deploy::stage(&body[1], &sources, &pkg, &dir)?;
                         }
+                    } else if workspace::prebuilt::handles(tool) {
+                        workspace::prebuilt::build(tool, &args.strings(), deps, &pkg, &dest)?;
                     } else if tool.as_ref() == runtime_libs::TOOL {
                         runtime_libs::build(run, &args.strings(), deps, &self.exe, &dest)?;
                     } else if matches!(tool.as_ref(), archive::TOOL | archive::BUNDLE) {

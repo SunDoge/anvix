@@ -81,6 +81,23 @@ anvix override --remove codec
 
 Mappings live in `.anvix/overrides.json` and leave `WORKSPACE.ts` and locks intact. The next build snapshots the local directory, skipping upstream fetches and patches. Git checkouts include tracked and unignored new files. Plain directories skip `.git`, `.anvix`, `target`, `node_modules` and `.venv`. Overrides exclude symlinks and nested submodules. Rebuild manually after external edits because `watch` only monitors the workspace. Removing an override restores the locked version on the next build or `fetch`.
 
+## Download a single file
+
+Use `http.file` in `BUILD.ts` for the original bytes. Its return value is an `Artifact`. Pass it to another rule or run `anvix build :runtime` to obtain its path.
+
+```ts title="BUILD.ts"
+import { http } from "anvix/http";
+
+const raw = http.file({
+  name: "runtime",
+  out: "runtime.deb",
+  urls: ["https://deb.debian.org/debian/pool/main/g/gstreamer1.0/libgstreamer1.0-0_1.26.2-2_amd64.deb"],
+  sha256: "08b463307fbde5496a346b1bb300b465cd22bd326f6f4634f482bf441af28a9b",
+});
+```
+
+Supply the same checksum and ordered mirrors as for `http.archive`. The download runs on demand. Cached downloads are verified on reuse. Set `ANVIX_OFFLINE=1` to disallow network downloads. For an extracted SDK, see [prebuilt native dependencies](/en/prebuilt/).
+
 ## Use HTTP archives
 
 Replace the Git declaration with an archive of the same version. Checksums cover raw downloads and may change after repacking. Pin release assets and keep mirrors for production builds.
@@ -102,7 +119,7 @@ http.archive({
 
 - Anvix tries `urls` in order, moving on after download or checksum failures.
 - Supply one of `sha256`, `blake3` (hexadecimal) or `integrity` (`sha384-` followed by Base64).
-- ZIP, tar and tar.gz are supported. Set `format` if the first URL lacks a usable extension. `stripPrefix` keeps only the specified directory's contents.
+- Supported formats include ZIP, tar, tar.gz, tar.xz, tar.zst and deb. Set `format` if the first URL lacks a usable extension. `stripPrefix` keeps only the specified directory's contents.
 - Unpatched HTTP sources work without Git.
 
 ## Reference sources in BUILD.ts

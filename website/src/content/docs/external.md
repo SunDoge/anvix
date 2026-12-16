@@ -81,6 +81,23 @@ anvix override --remove codec
 
 本地映射保存在 `.anvix/overrides.json`，不会修改 `WORKSPACE.ts` 或版本锁。下次构建使用本地目录的内容快照，跳过上游拉取和补丁。Git 工作副本包含已跟踪文件和未被忽略的新文件。普通目录会跳过 `.git`、`.anvix`、`target`、`node_modules` 和 `.venv`。本地覆盖不支持符号链接或嵌套子模块。修改工作区外的源码后重新执行构建，`watch` 不会自动监听外部目录。移除覆盖后，下一次构建或 `fetch` 恢复锁定版本。
 
+## 下载单个文件
+
+在 `BUILD.ts` 里使用 `http.file` 保留原始字节。返回的 `Artifact` 可以直接传给其他规则，也可以用 `anvix build :runtime` 获取文件路径。
+
+```ts title="BUILD.ts"
+import { http } from "anvix/http";
+
+const raw = http.file({
+  name: "runtime",
+  out: "runtime.deb",
+  urls: ["https://deb.debian.org/debian/pool/main/g/gstreamer1.0/libgstreamer1.0-0_1.26.2-2_amd64.deb"],
+  sha256: "08b463307fbde5496a346b1bb300b465cd22bd326f6f4634f482bf441af28a9b",
+});
+```
+
+摘要和镜像顺序与 `http.archive` 相同。仅构建相关目标时下载，复用下载缓存时会重新校验。设置 `ANVIX_OFFLINE=1` 可禁止联网下载。若要解包为 SDK，参见[预编译原生依赖](/prebuilt/)。
+
 ## 使用 HTTP 压缩包
 
 也可以把上面的 Git 声明替换为同一版本的压缩包。校验值针对下载的原始字节，重新打包后可能变化。生产构建建议固定发布资产并保留镜像。
@@ -102,7 +119,7 @@ http.archive({
 
 - 按顺序尝试 `urls` 中的镜像。下载失败或校验不匹配时尝试下一项。
 - 必须提供 `sha256`、`blake3` 或 `integrity` 中的一项。前两项使用十六进制，后一项使用 `sha384-` 加 Base64。
-- 支持 ZIP、tar 和 tar.gz。第一个 URL 不能推断格式时指定 `format`。设置 `stripPrefix` 后只保留指定目录下的内容。
+- 支持 ZIP、tar、tar.gz、tar.xz、tar.zst 和 deb。第一个 URL 不能推断格式时指定 `format`。设置 `stripPrefix` 后只保留指定目录下的内容。
 - 无补丁的 HTTP 源码无需安装 Git。
 
 ## 在 BUILD.ts 引用源码
