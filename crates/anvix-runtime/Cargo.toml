@@ -8,5 +8,5 @@ publish = false
 [dependencies]
 anyhow.workspace = true
 anvix-platform = { path = "../anvix-platform" }
-rquickjs = { version = "=0.11.0", features = ["loader"] }
+rquickjs = { version = "=0.15.0", features = ["loader"] }
 target-lexicon = "0.13.6"
