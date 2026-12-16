@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1](https://github.com/SunDoge/anvix/compare/v0.3.0...v0.3.1) - 2026-12-16
+
+### Added
+
+- *(sdk)* add explicit unsafe blocks for Bash rules
+- support native sysroots, executable providers, workspace scripts and Docker builds
+
 ## [0.3.0](https://github.com/SunDoge/anvix/compare/v0.2.2...v0.3.0) - 2026-12-16
 
 ### Added
