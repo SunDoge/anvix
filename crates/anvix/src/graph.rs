@@ -59,6 +59,10 @@ pub enum Kind {
         #[serde(default)]
         env: BTreeMap<String, String>,
     },
+    RuleTest {
+        #[serde(default)]
+        manual: bool,
+    },
     CommandTest {
         #[serde(default)]
         manual: bool,
@@ -122,6 +126,7 @@ impl Kind {
             Self::Alias => "alias",
             Self::ConfigSetting { .. } => "config_setting",
             Self::Genrule { .. } => "genrule",
+            Self::RuleTest { .. } => "rule_test",
             Self::CommandTest { .. } => "command_test",
             Self::ToolBuild { .. } => "tool_build",
             Self::CommandRun { .. } => "command_run",
@@ -175,7 +180,11 @@ impl Kind {
     pub fn is_test(&self) -> bool {
         matches!(
             self,
-            Self::CcTest(_) | Self::UvTest(_) | Self::CargoTest(_) | Self::CommandTest { .. }
+            Self::CcTest(_)
+                | Self::UvTest(_)
+                | Self::CargoTest(_)
+                | Self::CommandTest { .. }
+                | Self::RuleTest { .. }
         )
     }
     pub fn cc(&self) -> Option<&Cc> {
@@ -213,6 +222,8 @@ pub fn package(label: &str) -> &str {
 
 #[derive(Default, Serialize)]
 pub struct Graph {
+    #[serde(skip)]
+    pub checked: BTreeMap<PathBuf, typescript::Modules>,
     #[serde(skip_serializing_if = "workspace::Config::is_empty")]
     pub workspace: workspace::Config,
     #[serde(rename = "cargoPackages", skip_serializing_if = "BTreeMap::is_empty")]
@@ -307,6 +318,25 @@ impl Loader<'_> {
             };
             ensure!(rule.name != "all", "target name 'all' is reserved");
             let name = label(pkg, &format!(":{}", rule.name))?;
+            if matches!(rule.kind, Kind::RuleTest { .. }) {
+                ensure!(
+                    !rule.srcs.is_empty() && rule.deps.is_empty(),
+                    "{name}: ruleTest needs TypeScript sources and no build dependencies"
+                );
+                let mut seen = BTreeSet::new();
+                for file in &rule.srcs {
+                    ensure!(
+                        file.starts_with("rules/")
+                            && file.ends_with(".ts")
+                            && !file.ends_with(".d.ts")
+                            && !file.contains('\\')
+                            && file.split('/').all(|p| !matches!(p, "" | "." | ".."))
+                            && seen.insert(file)
+                            && Path::new(pkg).join(file).is_file(),
+                        "{name}: expected a unique test file under rules/, got {file}"
+                    );
+                }
+            }
             rule.prepare_edges(&name)?;
             if let Kind::Genrule {
                 tool, args, out, ..
@@ -573,7 +603,7 @@ impl Graph {
         let tests = op == "test";
         let workspace = workspace::load()?;
         let mut loader = Loader {
-            scripts: frontend::Scripts::new(cross, release, &workspace),
+            scripts: frontend::Scripts::new(cross, release, &workspace, tests),
             release,
             defer_cargo: matches!(op, "build" | "run" | "package" | "inspect")
                 && !scope.active()
@@ -724,13 +754,18 @@ impl Graph {
                         }
                         "test" => {
                             rule.kind.is_test()
-                                && !matches!(rule.kind, Kind::CommandTest { manual: true, .. })
+                                && !matches!(
+                                    rule.kind,
+                                    Kind::CommandTest { manual: true, .. }
+                                        | Kind::RuleTest { manual: true }
+                                )
                         }
                         "build" | "watch" | "compdb" => !matches!(
                             rule.kind,
                             Kind::Alias
                                 | Kind::ConfigSetting { .. }
                                 | Kind::CommandTest { .. }
+                                | Kind::RuleTest { .. }
                                 | Kind::CargoTest(_)
                                 | Kind::UvTest(_)
                                 | Kind::UvRun(_)
@@ -817,7 +852,10 @@ impl Graph {
                 ensure!(
                     !matches!(
                         target.kind,
-                        Kind::CommandTest { .. } | Kind::CargoTest(_) | Kind::UvTest(_)
+                        Kind::CommandTest { .. }
+                            | Kind::RuleTest { .. }
+                            | Kind::CargoTest(_)
+                            | Kind::UvTest(_)
                     ),
                     "use test for {name}"
                 );
@@ -851,6 +889,9 @@ impl Graph {
                 .map(|name| loader.graph.actual(name).to_owned())
                 .filter(|name| seen.insert(name.clone()))
                 .collect();
+        }
+        if let Some(checked) = &loader.scripts.checked {
+            loader.graph.checked = checked.take();
         }
         trace::roots(&loader.graph.roots);
         Ok(loader.graph)

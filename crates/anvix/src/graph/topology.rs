@@ -88,6 +88,7 @@ impl Graph {
                     !matches!(
                         actual,
                         Kind::CommandTest { .. }
+                            | Kind::RuleTest { .. }
                             | Kind::CargoTest(_)
                             | Kind::UvTest(_)
                             | Kind::UvRun(_)

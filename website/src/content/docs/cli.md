@@ -21,6 +21,7 @@ title: 命令行与自动补全
 | `anvix inspect :player --libs` | [查看动态库来源和引用方](/packaging/)，加 `--json` 输出清单 |
 | `anvix run :app -- --help`                 | 运行目标并转发参数                              |
 | `anvix test`                               | 执行默认测试                                    |
+| `anvix test :rules -t windows` | [按名称筛选 TypeScript 规则测试](/typescript/#测试构建规则) |
 | `anvix watch :app`                         | 监听源码变化并重建                              |
 | `anvix cache stats [--json]` | [查看全局缓存用量](/cache/#全局缓存维护) |
 | `anvix cache gc --dry-run` | 预览跨仓库的全局缓存回收计划 |

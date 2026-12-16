@@ -157,8 +157,11 @@ fn compile<T: serde::de::DeserializeOwned>(
         Some(modules) => modules,
         None => typescript::read_modules(&path)?,
     };
+    // Only user code can introduce nondeterminism. SDK matchers also
+    // mention Date when comparing values, without reading the clock.
     if modules
-        .values()
+        .iter()
+        .filter_map(|(path, body)| (!path.starts_with("anvix/")).then_some(body))
         .chain(npm.into_iter().flat_map(|n| n.modules.values()))
         .any(|body| body.contains("Date") || body.contains("random"))
     {
@@ -170,12 +173,13 @@ fn compile<T: serde::de::DeserializeOwned>(
         .to_string_lossy()
         .replace(std::path::MAIN_SEPARATOR, "/");
     let cross = scripts.and_then(|s| s.cross.as_ref());
-    Ok(serde_json::from_str(&evaluate(
+    let output = evaluate(
         &modules,
         &js,
         package,
         graph,
         anvix_runtime::Configuration {
+            test_options: None,
             npm: npm.map(|n| (&n.entries, &n.modules)),
             target: cross.map(|c| c.target.as_str()),
             release: scripts.is_none_or(|s| s.release),
@@ -193,7 +197,14 @@ fn compile<T: serde::de::DeserializeOwned>(
                 .context("select requires BUILD.ts")?
                 .setting(&caller, label)
         },
-    )?)?)
+    )?;
+    if let Some(s) = scripts
+        && let Some(checked) = &s.checked
+        && modules.keys().any(|path| path.starts_with("rules/"))
+    {
+        checked.borrow_mut().insert(package.to_owned(), modules);
+    }
+    Ok(serde_json::from_str(&output)?)
 }
 
 // A select may consult a different package before the normal target walk
@@ -201,6 +212,7 @@ fn compile<T: serde::de::DeserializeOwned>(
 type ExternalLoader = dyn Fn(&str) -> Result<String>;
 
 pub struct Scripts {
+    pub checked: Option<RefCell<BTreeMap<PathBuf, typescript::Modules>>>,
     npm: std::sync::Arc<workspace::npm::Packages>,
     cross: Option<Cross>,
     release: bool,
@@ -211,8 +223,14 @@ pub struct Scripts {
 }
 
 impl Scripts {
-    pub fn new(cross: Option<&Cross>, release: bool, config: &workspace::Config) -> Rc<Self> {
+    pub fn new(
+        cross: Option<&Cross>,
+        release: bool,
+        config: &workspace::Config,
+        tests: bool,
+    ) -> Rc<Self> {
         Rc::new(Self {
+            checked: tests.then(RefCell::default),
             npm: config.npm.clone(),
             cross: cross.cloned(),
             release,

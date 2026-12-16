@@ -51,6 +51,7 @@ impl Resolver for Imports {
 }
 
 pub struct Configuration<'a> {
+    pub test_options: Option<&'a str>,
     pub npm: Option<(&'a Modules, &'a Modules)>,
     pub target: Option<&'a str>,
     pub release: bool,
@@ -103,7 +104,8 @@ pub fn evaluate(
     );
     let calls = Rc::new(RefCell::new(Vec::new()));
     let source = modules.get(entry).context("missing compiled entry")?;
-    Context::full(&rt)?.with(|ctx| -> Result<()> {
+    let test_options = config.test_options;
+    let tests = Context::full(&rt)?.with(|ctx| -> Result<Option<String>> {
         let output = calls.clone();
         let callback = Function::new(ctx.clone(), move |obj: Object<'_>| {
             let json = obj
@@ -168,10 +170,15 @@ pub fn evaluate(
             )?;
             ctx.globals().set("__externalGlob", external_glob)?;
             // Capture the native callbacks once, before any user module runs.
-            preload("anvix/platform")?;
+            ctx.globals().set(
+                "__describeTarget",
+                Function::new(ctx.clone(), platform::describe_target)?,
+            )?;
             preload("anvix/internal")?;
+            preload("anvix/platform")?;
             for name in [
                 "__anvixContext",
+                "__describeTarget",
                 "__readSetting",
                 "__glob",
                 "__externalGlob",
@@ -186,6 +193,19 @@ pub fn evaluate(
             .and_then(|promise| promise.finish::<()>())
             .catch(&ctx)
             .map_err(|e| anyhow::anyhow!("{entry}: {e}"))?;
+        if let Some(options) = test_options {
+            let module: Object = Module::import(&ctx, "anvix/test")?
+                .finish()
+                .catch(&ctx)
+                .map_err(|e| anyhow::anyhow!("test SDK: {e}"))?;
+            let run: Function = module.get("runTests")?;
+            let result = run
+                .call::<_, rquickjs::Promise>((options,))
+                .and_then(|p| p.finish::<String>())
+                .catch(&ctx)
+                .map_err(|e| anyhow::anyhow!("{entry}: {e}"))?;
+            return Ok(Some(result));
+        }
         if graph {
             // A task can acquire dependencies after its declaration.
             let workspace: Object = Module::import(&ctx, "anvix/workspace")?
@@ -198,9 +218,9 @@ pub fn evaluate(
                 .catch(&ctx)
                 .map_err(|e| anyhow::anyhow!("{entry}: {e}"))?;
         }
-        Ok(())
+        Ok(None)
     })?;
-    Ok(format!("[{}]", calls.borrow().join(",")))
+    Ok(tests.unwrap_or_else(|| format!("[{}]", calls.borrow().join(","))))
 }
 
 #[cfg(test)]
@@ -220,6 +240,7 @@ mod tests {
             Path::new("."),
             false,
             Configuration {
+                test_options: None,
                 npm: None,
                 target: None,
                 release: true,

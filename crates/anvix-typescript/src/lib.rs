@@ -1,5 +1,6 @@
 //! In-process TypeScript frontend. Only the declared files and embedded libs
 //! exist in this filesystem, including during module and config resolution.
+pub mod coverage;
 use anyhow::{Context as _, Result, bail, ensure};
 use std::sync::{Arc, Mutex};
 use std::{collections::BTreeMap, fs, path::Path};

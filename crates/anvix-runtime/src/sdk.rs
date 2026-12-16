@@ -12,6 +12,8 @@ macro_rules! modules {
 modules!(
     "internal.ts",
     "core.ts",
+    "test.ts",
+    "testing.ts",
     "config.ts",
     "tools.ts",
     "workspace.ts",

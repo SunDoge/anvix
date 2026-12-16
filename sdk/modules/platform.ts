@@ -39,8 +39,4 @@ export interface Configuration {
   readonly package: string;
 }
 
-// Only present during SDK initialization. This declaration is module-local.
-declare const __anvixContext: { host: Platform; target: Platform; config: Configuration };
-export const host = Object.freeze(__anvixContext.host);
-export const target = Object.freeze(__anvixContext.target);
-export const config = Object.freeze(__anvixContext.config);
+export { host, target, config } from "anvix/internal";

@@ -19,6 +19,8 @@ rustBinary({ name: "cli", package: "cli" });
 | ----------------------------------------------------- | ------------------------------------------- |
 | `anvix/core` | `genRule`, `glob`, `fileGroup`, `alias`, `packageDefaults`, `rule`, `toolBuild`, `commandRun`, `commandTest`, `Artifact`, `Provider`, `Label` |
 | `anvix/npm` | `npm` |
+| `anvix/test` | `ruleTest`, `test`, `it`, `describe`, `expect`, `mock`, `spyOn` |
+| `anvix/testing` | `analyze` |
 | `anvix/config` | `configSetting`, `select` |
 | `anvix/platform` | `host`, `target`, `config` |
 | `anvix/workspace` | `workspace`, `jsWorkspace`, `packageScript`, `cache` |
@@ -124,3 +126,50 @@ const app = nativeApp("hello", ["main.cpp"]);
 ```
 
 The CLI embeds the TypeScript modules in `sdk/modules/`. Keep project-specific modules in `rules/`. Editing generated editor files does not affect builds.
+
+## Test build rules
+
+Register test files explicitly in each package. The CLI checks all files under `rules/`, but only executes selected entries on `anvix test`. Set `manual: true` to require explicit selection by label. Tests run in QuickJS without Bun or Node.js.
+
+```ts title="BUILD.ts"
+import { glob } from "anvix/core";
+import { ruleTest } from "anvix/test";
+
+ruleTest({ name: "rules", srcs: glob(["rules/**/*.test.ts"]) });
+```
+
+```ts title="rules/archive.test.ts"
+import { archive } from "anvix/package";
+import { describe, expect, test } from "anvix/test";
+import { analyze } from "anvix/testing";
+
+describe("archive", () => {
+  test.each([
+    ["x86_64-pc-windows-msvc", "zip"],
+    ["aarch64-apple-darwin", "tar.gz"],
+  ])("%s format", (target, extension) => {
+    const graph = analyze({
+      target,
+      build: () => archive({ name: "app", files: { "bin/app": "app" } }),
+    });
+    expect(graph.targets).toHaveLength(1);
+    expect(graph.outputs).toContain(`app-${target}.${extension}`);
+  });
+});
+```
+
+```sh
+anvix test :rules
+anvix test //... -t windows
+anvix test :rules --watch
+anvix test :rules --coverage
+```
+
+`analyze(build)` captures the declarations emitted by a synchronous callback. Pass `{ target, build }` to temporarily change the target triple. Read `target` inside the callback or rule implementation. Values computed at module initialization keep their original values. The result contains declarations and explicit output paths before Rust resolves the dependency graph. No build actions run.
+
+Each file gets a fresh VM. Files share the job pool. Within a file, tests run in registration order and can return promises. Use `test.skip`, `test.todo`, `describe.each`, `beforeAll`, `beforeEach`, `afterEach` and `afterAll`. Use `mock(fn)` to track calls and `spyOn(object, "method")` to wrap a method. Call `mockRestore()` on the spy after use.
+
+- `-t` matches a regular expression against the full suite and test name, and skips non-rule targets.
+- `--coverage` reports function entry counts for rule modules, excluding test entries and the SDK. Results are combined across files.
+- `expect(value).toMatchSnapshot()` compares JSON data. Use `anvix test :rules -u` to create or update selected snapshots under `__snapshots__/rules/`. Review the changes before committing.
+- The CLI reuses checked ESM. It executes the test cases again on every run.

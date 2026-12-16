@@ -14,6 +14,7 @@ mod js;
 mod packaging;
 mod projects;
 mod query;
+mod rule_tests;
 mod scheduler;
 mod toolchain;
 mod uv;
@@ -312,6 +313,7 @@ fn create_files<const N: usize>(files: [(&str, &str); N]) -> Result<()> {
 fn main() -> Result<()> {
     use cli::Commands::*;
     trace::init();
+    let mut tests = rule_tests::Options::default();
     let mut query_options = cli::QueryOptions::default();
     let (op, options) = match cli::Anvix::parse().command {
         Completion(c) => {
@@ -421,14 +423,28 @@ fn main() -> Result<()> {
         Plan(a) => ("plan", a.into()),
         Compdb(a) => ("compdb", a.into()),
         Watch(a) => ("watch", a.into()),
-        Test(selection) => (
-            "test",
-            cli::Analysis {
-                selection,
-                cross: Default::default(),
-            }
-            .into(),
-        ),
+        Test {
+            selection,
+            test_name_pattern,
+            coverage,
+            update_snapshots,
+            watch,
+        } => {
+            tests = rule_tests::Options {
+                pattern: test_name_pattern,
+                coverage,
+                update_snapshots,
+                watch,
+            };
+            (
+                "test",
+                cli::Analysis {
+                    selection,
+                    cross: Default::default(),
+                }
+                .into(),
+            )
+        }
         Inspect {
             mut analysis,
             libs,
@@ -457,10 +473,11 @@ fn main() -> Result<()> {
                 },
                 args,
                 Default::default(),
+                tests,
             );
         }
     };
-    execute(op, options, vec![], query_options)
+    execute(op, options, vec![], query_options, tests)
 }
 
 fn validate_run(graph: &graph::Graph) -> Result<()> {
@@ -480,13 +497,14 @@ fn execute(
     options: cli::Build,
     program: Vec<String>,
     query_options: cli::QueryOptions,
+    tests: rule_tests::Options,
 ) -> Result<()> {
     let start = Instant::now();
     options
         .local
         .selection
         .configure_progress(op == "build" && options.json)?;
-    let result = execute_inner(op, options, program, query_options);
+    let result = execute_inner(op, options, program, query_options, tests);
     if op == "build" {
         progress::finish(start, &result);
     }
@@ -498,6 +516,7 @@ fn execute_inner(
     options: cli::Build,
     program: Vec<String>,
     query_options: cli::QueryOptions,
+    tests: rule_tests::Options,
 ) -> Result<()> {
     let cli::Local {
         selection,
@@ -591,11 +610,20 @@ fn execute_inner(
             }
             return Ok(());
         }
-        if op == "watch" {
+        if op == "watch" || tests.watch {
             let lock = workspace_lock()?;
             return scheduler::runtime()?.block_on(async {
                 let engine = engine::Engine::new().await;
-                watch(&engine, &targets, &lock, release, cross.as_ref(), &scope).await
+                watch(
+                    &engine,
+                    &targets,
+                    &lock,
+                    release,
+                    cross.as_ref(),
+                    &scope,
+                    tests.watch.then_some(&tests),
+                )
+                .await
             });
         }
         let session =
@@ -630,7 +658,15 @@ fn execute_inner(
             "run" => validate_run(&graph)?,
             _ => (),
         }
+        let selected = if op == "test" {
+            rule_tests::select(&mut graph, &tests)?
+        } else {
+            Default::default()
+        };
         let paths = scheduler::runtime()?.block_on(async {
+            if op == "test" && graph.roots.is_empty() {
+                return Ok(vec![]);
+            }
             engine::Engine::new()
                 .await
                 .build(&graph, release, op == "compdb")
@@ -644,13 +680,7 @@ fn execute_inner(
         drop(index);
         drop(lock);
         if op == "test" {
-            for (name, path) in graph.roots.iter().zip(&paths) {
-                let _test = trace::span("test", name);
-                if !matches!(graph.nodes[name].kind, graph::Kind::JsTask(_)) {
-                    path.test(name)?;
-                }
-                println!("PASS {name}");
-            }
+            rule_tests::run(&graph, &selected, &paths, release, &tests)?;
         }
         session.finish();
         if op == "run" {
@@ -754,6 +784,7 @@ async fn watch(
     release: bool,
     cross: Option<&Cross>,
     scope: &affected::Scope,
+    tests: Option<&rule_tests::Options>,
 ) -> Result<()> {
     use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
     use std::{sync::mpsc, time::Duration};
@@ -789,10 +820,30 @@ async fn watch(
             let _index = fingerprint::Index::open()?;
             let session =
                 trace::Session::start("watch", targets, release, false, false, scheduler::jobs());
-            let graph = graph::Graph::selected(targets, "watch", cross, scope, release)?;
-            let paths = engine.build(&graph, release, false).await?;
-            for (name, path) in graph.roots.iter().zip(paths) {
-                println!("{name} {}", path.path.display());
+            let mut graph = graph::Graph::selected(
+                targets,
+                if tests.is_some() { "test" } else { "watch" },
+                cross,
+                scope,
+                release,
+            )?;
+            if let Some(options) = tests {
+                let selected = rule_tests::select(&mut graph, options)?;
+                let paths = if graph.roots.is_empty() {
+                    vec![]
+                } else {
+                    engine.build(&graph, release, false).await?
+                };
+                drop(_index);
+                lock.unlock()?;
+                let result = rule_tests::run(&graph, &selected, &paths, release, options);
+                lock.lock()?;
+                result?;
+            } else {
+                let paths = engine.build(&graph, release, false).await?;
+                for (name, path) in graph.roots.iter().zip(paths) {
+                    println!("{name} {}", path.path.display());
+                }
             }
             session.finish();
             Ok::<_, anyhow::Error>(())

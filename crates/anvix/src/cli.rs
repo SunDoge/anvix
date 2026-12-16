@@ -125,7 +125,22 @@ pub enum Commands {
         args: Vec<String>,
     },
     /// Build and execute tests
-    Test(Selection),
+    Test {
+        #[usage(flatten)]
+        selection: Selection,
+        /// Run only TypeScript rule tests matching this regular expression
+        #[usage(short = 't', long)]
+        test_name_pattern: Option<String>,
+        /// Report function coverage of TypeScript rule modules
+        #[usage(long)]
+        coverage: bool,
+        /// Write JSON snapshots for selected rule tests
+        #[usage(short = 'u', long)]
+        update_snapshots: bool,
+        /// Repeat tests when files change
+        #[usage(long)]
+        watch: bool,
+    },
     /// Rebuild targets when files change
     Watch(Analysis),
     /// Generate compile_commands.json

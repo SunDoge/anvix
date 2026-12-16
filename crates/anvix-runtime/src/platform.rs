@@ -3,6 +3,13 @@ use crate::Configuration;
 use rquickjs::{Ctx, Object, Result};
 use target_lexicon::{Environment, HOST, OperatingSystem as Os, Triple};
 
+pub fn describe_target<'js>(ctx: Ctx<'js>, triple: String) -> Result<Object<'js>> {
+    triple
+        .parse::<Triple>()
+        .map_err(|_| rquickjs::Exception::throw_message(&ctx, "Invalid target triple"))?;
+    describe(&ctx, &triple)
+}
+
 fn describe<'js>(ctx: &Ctx<'js>, triple: &str) -> Result<Object<'js>> {
     let parsed = triple
         .parse::<Triple>()

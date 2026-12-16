@@ -19,6 +19,8 @@ rustBinary({ name: "cli", package: "cli" });
 | ----------------------------------------------------- | ------------------------------------------- |
 | `anvix/core` | `genRule`, `glob`, `fileGroup`, `alias`, `packageDefaults`, `rule`, `toolBuild`, `commandRun`, `commandTest`, `Artifact`, `Provider`, `Label` |
 | `anvix/npm` | `npm` |
+| `anvix/test` | `ruleTest`, `test`, `it`, `describe`, `expect`, `mock`, `spyOn` |
+| `anvix/testing` | `analyze` |
 | `anvix/config` | `configSetting`, `select` |
 | `anvix/platform` | `host`, `target`, `config` |
 | `anvix/workspace` | `workspace`, `jsWorkspace`, `packageScript`, `cache` |
@@ -124,3 +126,50 @@ const app = nativeApp("hello", ["main.cpp"]);
 ```
 
 CLI 内置 `sdk/modules/` 中的 TypeScript 模块。项目自定义规则放在 `rules/` 中。修改生成的编辑器文件不会影响构建。
+
+## 测试构建规则
+
+在每个包中显式声明测试文件。CLI 检查 `rules/` 下的所有 TypeScript 文件，运行 `anvix test` 时只执行选中的测试入口。设置 `manual: true` 后需要显式指定目标。测试使用内置 QuickJS，无需安装 Bun 或 Node.js。
+
+```ts title="BUILD.ts"
+import { glob } from "anvix/core";
+import { ruleTest } from "anvix/test";
+
+ruleTest({ name: "rules", srcs: glob(["rules/**/*.test.ts"]) });
+```
+
+```ts title="rules/archive.test.ts"
+import { archive } from "anvix/package";
+import { describe, expect, test } from "anvix/test";
+import { analyze } from "anvix/testing";
+
+describe("archive", () => {
+  test.each([
+    ["x86_64-pc-windows-msvc", "zip"],
+    ["aarch64-apple-darwin", "tar.gz"],
+  ])("%s format", (target, extension) => {
+    const graph = analyze({
+      target,
+      build: () => archive({ name: "app", files: { "bin/app": "app" } }),
+    });
+    expect(graph.targets).toHaveLength(1);
+    expect(graph.outputs).toContain(`app-${target}.${extension}`);
+  });
+});
+```
+
+```sh
+anvix test :rules
+anvix test //... -t windows
+anvix test :rules --watch
+anvix test :rules --coverage
+```
+
+`analyze(build)` 收集同步回调生成的规则声明。传入 `{ target, build }` 可临时切换目标平台。请在回调或规则实现内部读取 `target`，模块初始化时已经计算出的值不会随之改变。返回值包含 Rust 求解依赖图之前的声明和显式输出路径，不执行构建动作。
+
+每个文件使用独立的虚拟机，多个文件共用线程池。文件内按注册顺序执行，测试函数可以返回 Promise。支持 `test.skip`、`test.todo`、`describe.each`、`beforeAll`、`beforeEach`、`afterEach` 和 `afterAll`。用 `mock(fn)` 记录调用，用 `spyOn(object, "method")` 包装方法，使用后调用返回对象的 `mockRestore()` 恢复原方法。
+
+- `-t` 用正则表达式匹配包含分组名的完整用例名称，并跳过其他类型的测试目标。
+- `--coverage` 汇总规则函数的调用覆盖率，排除测试入口和 SDK。
+- `expect(value).toMatchSnapshot()` 对比 JSON 数据。用 `anvix test :rules -u` 在 `__snapshots__/rules/` 下创建或更新选中的快照，提交前请审阅差异。
+- CLI 复用通过类型检查的 ESM，每次运行都会重新执行用例。

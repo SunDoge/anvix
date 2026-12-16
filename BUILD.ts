@@ -1,3 +1,4 @@
+import { ruleTest } from "anvix/test";
 import { commandTest } from "anvix/core";
 import { config, host, target } from "anvix/platform";
 import { zigbuild } from "anvix/cargo";
@@ -89,3 +90,5 @@ commandTest({
     "--ignored",
   ],
 });
+
+ruleTest({ name: "rules", srcs: ["rules/distribution.test.ts"] });

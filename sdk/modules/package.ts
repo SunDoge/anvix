@@ -35,12 +35,10 @@ export type MacAppOptions = Layout & {
   executable: string;
 };
 
-const { os, arch, triple } = target;
-
 function pack(options: Layout, format: string, metadata: object) {
   const {
     name,
-    out = `${name}-${triple}.${format}`,
+    out = `${name}-${target.triple}.${format}`,
     visibility,
     files = {},
     tree,
@@ -62,12 +60,12 @@ function pack(options: Layout, format: string, metadata: object) {
     srcs,
     ...(visibility && { visibility }),
     tool: format === "bundle" ? "anvix:bundle" : "anvix:package",
-    args: [JSON.stringify({ format, arch, paths, treePrefix, ...metadata })],
+    args: [JSON.stringify({ format, arch: target.arch, paths, treePrefix, ...metadata })],
   });
 }
 
 export function archive(options: ArchiveOptions) {
-  const format = options.format ?? (os === "windows" ? "zip" : "tar.gz");
+  const format = options.format ?? (target.os === "windows" ? "zip" : "tar.gz");
   return pack(options, format, { prefix: options.prefix });
 }
 
@@ -140,6 +138,7 @@ export interface AppOptions {
 
 /** Stage an executable and its transitive runtime imports for use as a package tree. */
 export function app(options: AppOptions) {
+  const { os } = target;
   const { name, binary, executable, visibility } = options;
   const libraries = (
     os === "linux"

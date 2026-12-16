@@ -703,7 +703,7 @@ impl Engine {
             .nodes
             .iter()
             .filter(|(name, rule)| match rule.kind {
-                Kind::Alias | Kind::ConfigSetting { .. } => false,
+                Kind::Alias | Kind::RuleTest { .. } | Kind::ConfigSetting { .. } => false,
                 Kind::Filegroup => manifests.contains(name.as_str()),
                 _ => true,
             })

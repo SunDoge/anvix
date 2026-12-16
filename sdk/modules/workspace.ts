@@ -63,9 +63,15 @@ export interface JsWorkspace {
   ): WorkspaceService;
 }
 
-const pending: Array<() => void> = [];
+import { config } from "anvix/platform";
+const queues = new WeakMap<object, Array<() => void>>();
+function pending() {
+  let queue = queues.get(config);
+  if (!queue) queues.set(config, (queue = []));
+  return queue;
+}
 export function finishWorkspaces() {
-  for (const emit of pending) emit();
+  for (const emit of pending()) emit();
 }
 export function jsWorkspace(options: JsWorkspaceOptions = {}): JsWorkspace {
   return createWorkspace(options, false);
@@ -98,7 +104,7 @@ export function createWorkspace(options: JsWorkspaceOptions, project: boolean): 
     };
   }
 
-  pending.push(() =>
+  pending().push(() =>
     emit({
       ...options,
       project,

@@ -35,13 +35,13 @@ export function glob(include: readonly string[], exclude: readonly string[] = []
   return globFiles(include, exclude);
 }
 
-let visibility: readonly Visibility[] | undefined;
+const defaults = new WeakMap<object, readonly Visibility[]>();
 export function packageDefaults(options: { visibility: readonly Visibility[] }) {
-  if (visibility !== undefined) throw Error("duplicate packageDefaults");
-  visibility = Object.freeze([...options.visibility]);
+  if (defaults.has(config)) throw Error("duplicate packageDefaults");
+  defaults.set(config, Object.freeze([...options.visibility]));
 }
 export function defaultVisibility() {
-  return visibility;
+  return defaults.get(config);
 }
 export function reference(source: Source): string {
   const label = typeof source === "string" ? source : source.label;
@@ -74,7 +74,7 @@ export function emitTarget(kind: string, target: Target & { hdrs?: readonly Sour
     ...target,
     kind,
     deps,
-    visibility: (target.visibility ?? visibility)?.map(reference),
+    visibility: (target.visibility ?? defaultVisibility())?.map(reference),
     srcs: target.srcs?.map(reference),
     hdrs: target.hdrs?.map(reference),
   });

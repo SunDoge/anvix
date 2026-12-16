@@ -21,6 +21,7 @@ title: CLI and shell completion
 | `anvix inspect :player --libs` | [Show runtime library sources and importers](/en/packaging/). Add `--json` for the manifest. |
 | `anvix run :app -- --help`                 | Run a target and forward arguments                                 |
 | `anvix test`                               | Run default tests                                                  |
+| `anvix test :rules -t windows` | [Filter TypeScript rule tests by name](/en/typescript/#test-build-rules) |
 | `anvix watch :app`                         | Rebuild when sources change                                        |
 | `anvix cache stats [--json]` | [Report global cache usage](/en/cache/#global-cache-maintenance) |
 | `anvix cache gc --dry-run` | Preview global cleanup across repositories |

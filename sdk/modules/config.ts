@@ -2,15 +2,17 @@ import { reference, defaultVisibility, type Label, type Visibility } from "anvix
 import { config, target } from "anvix/platform";
 import { emit, readSetting } from "anvix/internal";
 
-const current = {
-  os: target.os,
-  arch: target.arch,
-  abi: target.abi,
-  target: config.cross ? target.triple : undefined,
-  profile: config.profile,
-  cross: config.cross,
-  zig: config.zig,
-};
+function currentValues() {
+  return {
+    os: target.os,
+    arch: target.arch,
+    abi: target.abi,
+    target: config.cross ? target.triple : undefined,
+    profile: config.profile,
+    cross: config.cross,
+    zig: config.zig,
+  };
+}
 export interface ConfigValues {
   readonly os?: string;
   readonly arch?: string;
@@ -25,7 +27,12 @@ interface Condition {
   readonly matches: boolean;
 }
 
-const settings = new Map<string, Condition>();
+const contexts = new WeakMap<object, Map<string, Condition>>();
+function conditions() {
+  let settings = contexts.get(config);
+  if (!settings) contexts.set(config, (settings = new Map()));
+  return settings;
+}
 
 export function configSetting<const N extends string>({
   name,
@@ -36,6 +43,8 @@ export function configSetting<const N extends string>({
   values: ConfigValues;
   visibility?: readonly Visibility[];
 }): `:${N}` {
+  const settings = conditions();
+  const current = currentValues();
   const label = `:${name}` as const;
   if (settings.has(label)) throw Error("duplicate configSetting " + label);
   const keys = Object.keys(values) as (keyof ConfigValues)[];
@@ -57,6 +66,7 @@ export function configSetting<const N extends string>({
 export function select<const T extends Record<string, unknown>>(
   cases: T & Record<Exclude<keyof T, Label>, never>,
 ): T[keyof T] {
+  const settings = conditions();
   const fallback = "//conditions:default";
   const matches: string[] = [];
   for (const key of Object.keys(cases)) {
