@@ -7,6 +7,7 @@ use dice::{
     EqualityBehavior, InjectedKey, Key, NoValueSerialize, ValueSerialize,
 };
 use graph::{Graph, Kind, Rule, package};
+use lasso::{Key as _, Spur, ThreadedRodeo};
 use pagable::{Pagable, pagable_typetag};
 use rayon::prelude::*;
 use std::sync::{Arc, LazyLock};
@@ -43,7 +44,7 @@ impl Product {
             let dir = self
                 .path
                 .ancestors()
-                .nth(Path::new(out).components().count())
+                .nth(Path::new(out.as_ref()).components().count())
                 .context("missing artifact root")?;
             self.args = params
                 .iter()
@@ -75,7 +76,7 @@ impl Product {
 
 #[derive(Clone, Debug, PartialEq, Eq, Allocative, Serialize)]
 struct Input {
-    rule: Rule,
+    rule: Arc<Rule>,
     exe: PathBuf,
     fingerprint: String,
     #[serde(skip)]
@@ -168,21 +169,90 @@ fn batch_fingerprint(
     Ok(digest)
 }
 
+#[derive(Clone)]
+struct ResolvedTool {
+    path: PathBuf,
+    digest: String,
+    env: BTreeMap<String, String>,
+}
+
+type Tools = quick_cache::sync::Cache<String, ResolvedTool>;
+
+fn resolve_tool(pkg: &Path, tool: &str, graph: &Graph) -> Result<ResolvedTool> {
+    let mut managed = BTreeMap::new();
+    let path = if tool.contains('/') {
+        std::path::absolute(pkg.join(tool))?
+    } else if let Some(exe) = graph.workspace.resolve(tool)? {
+        managed.insert(
+            "PATH".into(),
+            workspace::tool_path(&exe)?
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("non-UTF-8 tool PATH"))?,
+        );
+        exe
+    } else {
+        find(tool)?
+    };
+    if matches!(tool, "cargo" | "rustc" | "cargo-zigbuild")
+        && let Some(version) = graph.workspace.rust_version()
+    {
+        managed.insert("RUSTUP_TOOLCHAIN".into(), version.to_owned());
+        if tool == "cargo-zigbuild"
+            && let Some(cargo) = graph.workspace.resolve("cargo")?
+        {
+            managed.insert(
+                "PATH".into(),
+                workspace::tool_path(&cargo)?
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("non-UTF-8 tool PATH"))?,
+            );
+        }
+    }
+    if matches!(tool, "python" | "python3") && !managed.is_empty() {
+        managed.insert("PYTHONDONTWRITEBYTECODE".into(), "1".into());
+    }
+    if tool == "go" && !managed.is_empty() {
+        managed.insert("GOTOOLCHAIN".into(), "local".into());
+    }
+    let mut digest = graph.workspace.identity(tool, hash(&path)?)?;
+    // Lisette invokes Go by name, including during check and test.
+    if tool == "lis"
+        && let Some(go) = graph.workspace.resolve("go")?
+    {
+        managed.insert(
+            "PATH".into(),
+            workspace::tool_path(&go)?
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("non-UTF-8 tool PATH"))?,
+        );
+        managed.insert("GOTOOLCHAIN".into(), "local".into());
+        digest = key(
+            "go-tool",
+            (digest, graph.workspace.identity("go", hash(&go)?)?),
+        )?;
+    }
+    Ok(ResolvedTool {
+        path,
+        digest,
+        env: managed,
+    })
+}
+
 impl Input {
-    fn read(name: &str, graph: &Graph, release: bool) -> Result<Self> {
+    fn read(name: &str, graph: &Graph, release: bool, tools: &Tools) -> Result<Self> {
         let pkg = Path::new(package(name));
         let mut rule = graph.action_rule(name);
         let mut includes = vec![];
         if rule.kind.cc().is_some() {
-            includes = cc::resolve(&mut rule, graph)?;
+            includes = cc::resolve(Arc::make_mut(&mut rule), graph)?;
         }
         let tool = match &rule.kind {
             Kind::Filegroup => "",
-            Kind::JsTask(script) => &script.manager,
+            Kind::JsTask(script) => script.manager.as_str(),
             Kind::Genrule { tool, .. }
             | Kind::CommandTest { tool, .. }
             | Kind::CommandRun { tool, .. }
-            | Kind::ToolBuild { tool, .. } => tool.as_str(),
+            | Kind::ToolBuild { tool, .. } => tool.as_ref(),
             Kind::UvRun(_) | Kind::UvTest(_) | Kind::UvWheel(_) | Kind::UvSync(_) => "uv",
             Kind::CargoBinary(_) | Kind::CargoLibrary(_)
                 if rule.cross.as_ref().is_some_and(|c| c.zig) =>
@@ -202,9 +272,9 @@ impl Input {
             ensure!(idx < rule.deps.len(), "invalid tool reference for {name}");
             (PathBuf::new(), String::new())
         } else if let Kind::Genrule { tool, args, .. } = &rule.kind
-            && matches!(tool.as_str(), archive::TOOL | archive::BUNDLE)
+            && matches!(tool.as_ref(), archive::TOOL | archive::BUNDLE)
         {
-            let (exe, digest) = packaging::backend(archive::required_tool(args)?)?;
+            let (exe, digest) = packaging::backend(archive::required_tool(&args.strings())?)?;
             // A chmod alone changes the executable permissions in the package.
             let modes = rule
                 .srcs
@@ -214,68 +284,23 @@ impl Input {
                 .collect::<std::io::Result<Vec<_>>>()?;
             (exe, key("modes", (digest, modes))?)
         } else if let Kind::Genrule { tool, args, .. } = &rule.kind
-            && tool == runtime_libs::TOOL
+            && tool.as_ref() == runtime_libs::TOOL
         {
-            packaging::backend(runtime_libs::required_tool(args)?)?
+            packaging::backend(runtime_libs::required_tool(&args.strings())?)?
         } else if let Kind::Genrule { args, .. } = &rule.kind
             && rule.kind.is_signing()
         {
-            packaging::backend(Some(signing::tool(args)?))?
+            packaging::backend(Some(signing::tool(&args.strings())?))?
         } else if tool == "tsrs" {
             (env::current_exe()?, toolchain::compiler_fingerprint()?)
         } else {
-            let path = if tool.contains('/') {
-                std::path::absolute(pkg.join(tool))?
-            } else if let Some(exe) = graph.workspace.resolve(tool)? {
-                managed.insert(
-                    "PATH".into(),
-                    workspace::tool_path(&exe)?
-                        .into_string()
-                        .map_err(|_| anyhow::anyhow!("non-UTF-8 tool PATH"))?,
-                );
-                exe
+            let resolved = if tool.contains('/') {
+                resolve_tool(pkg, tool, graph)?
             } else {
-                find(tool)?
+                tools.get_or_insert_with(tool, || resolve_tool(pkg, tool, graph))?
             };
-            if matches!(tool, "cargo" | "rustc" | "cargo-zigbuild")
-                && let Some(version) = graph.workspace.rust_version()
-            {
-                managed.insert("RUSTUP_TOOLCHAIN".into(), version.to_owned());
-                if tool == "cargo-zigbuild"
-                    && let Some(cargo) = graph.workspace.resolve("cargo")?
-                {
-                    managed.insert(
-                        "PATH".into(),
-                        workspace::tool_path(&cargo)?
-                            .into_string()
-                            .map_err(|_| anyhow::anyhow!("non-UTF-8 tool PATH"))?,
-                    );
-                }
-            }
-            if matches!(tool, "python" | "python3") && !managed.is_empty() {
-                managed.insert("PYTHONDONTWRITEBYTECODE".into(), "1".into());
-            }
-            if tool == "go" && !managed.is_empty() {
-                managed.insert("GOTOOLCHAIN".into(), "local".into());
-            }
-            let mut digest = graph.workspace.identity(tool, hash(&path)?)?;
-            // Lisette invokes Go by name, including during check and test.
-            if tool == "lis"
-                && let Some(go) = graph.workspace.resolve("go")?
-            {
-                managed.insert(
-                    "PATH".into(),
-                    workspace::tool_path(&go)?
-                        .into_string()
-                        .map_err(|_| anyhow::anyhow!("non-UTF-8 tool PATH"))?,
-                );
-                managed.insert("GOTOOLCHAIN".into(), "local".into());
-                digest = key(
-                    "go-tool",
-                    (digest, graph.workspace.identity("go", hash(&go)?)?),
-                )?;
-            }
-            (path, digest)
+            managed = resolved.env;
+            (resolved.path, resolved.digest)
         };
         let tool_hash = if let Kind::JsTask(s) = &rule.kind {
             s.fingerprint(&tool_hash)?
@@ -331,7 +356,9 @@ impl Input {
                 sources.to_mut()[slot] = deps[index].to_string_lossy().into_owned();
             }
         }
-        let expand = |args: &[String], dir: Option<(&Path, &Path)>| -> Result<Vec<String>> {
+        let expand = |args: &mut dyn Iterator<Item = &str>,
+                      dir: Option<(&Path, &Path)>|
+         -> Result<Vec<String>> {
             let mut expanded = Vec::new();
             for arg in args {
                 if arg == "{srcs}" {
@@ -384,7 +411,10 @@ impl Input {
                     v != "{srcs}",
                     "{{srcs}} can only expand in an argument list"
                 );
-                env.insert(k.clone(), expand(std::slice::from_ref(v), None)?.remove(0));
+                env.insert(
+                    k.clone(),
+                    expand(&mut std::iter::once(v.as_str()), None)?.remove(0),
+                );
             }
             Ok(env)
         };
@@ -400,7 +430,7 @@ impl Input {
             Kind::JsTask(script) => {
                 if script.task.persistent {
                     let mut args = script.args(&self.rule.name);
-                    if script.manager == "npm" {
+                    if script.manager == js::Manager::Npm {
                         args.push("--".into());
                     }
                     return Ok(Product {
@@ -436,12 +466,15 @@ impl Input {
                 if let Some(out) = out {
                     let temp = tempfile::tempdir_in(".anvix")?;
                     let dir = temp.path().canonicalize()?;
-                    let dest = dir.join(out);
+                    let dest = dir.join(out.as_ref());
                     fs::create_dir_all(dest.parent().unwrap())?;
-                    run(cmd.args(expand(args, Some((&dir, &dest)))?))?;
+                    run(cmd.args(expand(
+                        &mut args.iter().map(String::as_str),
+                        Some((&dir, &dest)),
+                    )?))?;
                     cache::snapshot(name, out, &dir)?
                 } else {
-                    run(cmd.args(expand(args, None)?))?;
+                    run(cmd.args(expand(&mut args.iter().map(String::as_str), None)?))?;
                     pkg.canonicalize()?
                 }
             }
@@ -456,7 +489,7 @@ impl Input {
                     args: toolchain::prefix(tool)
                         .iter()
                         .map(|s| s.to_string())
-                        .chain(expand(args, None)?)
+                        .chain(expand(&mut args.iter().map(String::as_str), None)?)
                         .collect(),
                     env: environment(env)?,
                 });
@@ -470,18 +503,20 @@ impl Input {
             } => {
                 if self.rule.kind.is_signing() {
                     progress::action(progress::Action::Run, name);
-                    return signing::build(run, args, &sources, &pkg, &self.exe, out)
+                    return signing::build(run, &args.strings(), &sources, &pkg, &self.exe, out)
                         .map(Product::file);
                 }
                 let mut input = self.clone();
                 // Changing the published subset does not change the tool invocation.
-                if let Kind::Genrule { publish, .. } = &mut input.rule.kind {
+                if !publish.is_empty()
+                    && let Kind::Genrule { publish, .. } = &mut Arc::make_mut(&mut input.rule).kind
+                {
                     publish.clear();
                 }
                 // A profile-independent SDK can be shared by debug and release.
                 if !args
                     .iter()
-                    .chain(env.values())
+                    .chain(env.values().map(String::as_str))
                     .any(|s| s.contains("{profile}") || s.contains("{configuration}"))
                 {
                     input.release = false;
@@ -516,12 +551,19 @@ impl Input {
                 )?;
                 cache::generated(name, &id, out, publish, self.remote.as_ref(), |dir| {
                     let dir = dir.canonicalize()?;
-                    let dest = dir.join(out);
-                    if tool == runtime_libs::TOOL {
-                        return runtime_libs::build(run, args, deps, &self.exe, &dest);
+                    let dest = dir.join(out.as_ref());
+                    if tool.as_ref() == runtime_libs::TOOL {
+                        return runtime_libs::build(run, &args.strings(), deps, &self.exe, &dest);
                     }
-                    if matches!(tool.as_str(), archive::TOOL | archive::BUNDLE) {
-                        return archive::build(run, args, &sources, &pkg, &self.exe, &dest);
+                    if matches!(tool.as_ref(), archive::TOOL | archive::BUNDLE) {
+                        return archive::build(
+                            run,
+                            &args.strings(),
+                            &sources,
+                            &pkg,
+                            &self.exe,
+                            &dest,
+                        );
                     }
                     if args.iter().any(|s| s.contains("{out}")) {
                         fs::create_dir_all(dest.parent().unwrap())?;
@@ -530,7 +572,7 @@ impl Input {
                         .current_dir(&pkg)
                         .args(toolchain::prefix(tool))
                         .envs(environment(env)?)
-                        .args(expand(args, Some((&dir, &dest)))?))
+                        .args(expand(&mut args.iter(), Some((&dir, &dest)))?))
                 })?
             }
             Kind::UvRun(opts) | Kind::UvTest(opts) | Kind::UvSync(opts) | Kind::UvWheel(opts) => {
@@ -603,28 +645,55 @@ impl Input {
     }
 }
 
-#[derive(Clone, Debug, Display, Eq, PartialEq, Hash, Allocative, Pagable)]
+// DICE keys live only as long as their engine. Never serialize these local
+// IDs into an action digest or use them as labels in diagnostics.
+#[derive(Default)]
+struct Labels(ThreadedRodeo);
+
+impl Labels {
+    fn id(&self, name: &str) -> u32 {
+        self.0.get_or_intern(name).into_usize() as u32
+    }
+
+    fn name(&self, id: u32) -> &str {
+        self.0
+            .resolve(&Spur::try_from_usize(id as usize).expect("valid label ID"))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Display, Eq, PartialEq, Hash, Allocative, Pagable)]
 #[pagable_typetag(DiceKeyDyn)]
-struct Definition(String);
+struct Definition(u32);
 
 impl InjectedKey for Definition {
-    type Value = Input;
-    fn equality_behavior() -> EqualityBehavior<Input> {
+    type Value = Arc<Input>;
+    fn equality_behavior() -> EqualityBehavior<Self::Value> {
         EqualityBehavior::Compare(PartialEq::eq)
     }
-    fn value_serialize() -> impl ValueSerialize<Value = Input> {
+    fn value_serialize() -> impl ValueSerialize<Value = Self::Value> {
         NoValueSerialize::new()
     }
 }
 
-#[derive(Clone, Debug, Display, Eq, PartialEq, Hash, Allocative, Pagable)]
+#[derive(Clone, Copy, Debug, Display, Eq, PartialEq, Hash, Allocative, Pagable)]
 #[pagable_typetag(DiceKeyDyn)]
-struct Build(String);
+struct Build(u32);
 
 pub async fn build_many(ctx: &mut DiceComputations<'_>, names: &[String]) -> Result<Vec<Product>> {
-    ctx.compute_join(names, async |ctx, name| {
-        let result = ctx.compute(&Build(name.clone())).await?;
-        result.clone().map_err(anyhow::Error::msg)
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let labels = ctx.global_data().get::<Arc<Labels>>()?;
+    let keys = names
+        .iter()
+        .map(|name| Build(labels.id(name)))
+        .collect::<Vec<_>>();
+    build_keys(ctx, &keys).await
+}
+
+async fn build_keys(ctx: &mut DiceComputations<'_>, keys: &[Build]) -> Result<Vec<Product>> {
+    ctx.compute_join(keys, async |ctx, key| {
+        ctx.compute(key).await?.clone().map_err(anyhow::Error::msg)
     })
     .await
     .into_iter()
@@ -632,15 +701,15 @@ pub async fn build_many(ctx: &mut DiceComputations<'_>, names: &[String]) -> Res
 }
 
 impl Build {
-    async fn build(&self, ctx: &mut DiceComputations<'_>) -> Result<Product> {
-        let input = ctx.compute(&Definition(self.0.clone())).await?.clone();
+    async fn build(&self, ctx: &mut DiceComputations<'_>, labels: Arc<Labels>) -> Result<Product> {
+        let input = ctx.compute(&Definition(self.0)).await?.clone();
         let deps = build_many(ctx, &input.rule.deps)
             .await?
             .into_iter()
             .map(|p| p.path)
             .collect::<Vec<_>>();
-        let name = self.0.clone();
-        scheduler::dispatch(move || input.execute(&name, &deps)).await
+        let id = self.0;
+        scheduler::dispatch(move || input.execute(labels.name(id), &deps)).await
     }
 }
 
@@ -648,9 +717,14 @@ impl Build {
 impl Key for Build {
     type Value = Result<Product, String>;
     async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        self.build(ctx)
+        let labels = ctx
+            .global_data()
+            .get::<Arc<Labels>>()
+            .expect("engine labels")
+            .clone();
+        self.build(ctx, labels.clone())
             .await
-            .map_err(|e| format!("{}: {e:#}", self.0))
+            .map_err(|e| format!("{}: {e:#}", labels.name(self.0)))
     }
     fn validity(value: &Self::Value) -> bool {
         value.is_ok()
@@ -663,18 +737,43 @@ impl Key for Build {
     }
 }
 
+// Only a successful build can supply roots for the next request. Keep the
+// exact injected values so equality includes non-serialized provider settings.
+struct Previous {
+    inputs: Vec<(Definition, Arc<Input>)>,
+    roots: Vec<Build>,
+    products: Vec<Product>,
+}
+
 pub struct Engine {
+    labels: Arc<Labels>,
+    largest_graph: usize,
+    previous: Option<Previous>,
     dice: Arc<Dice>,
     branch: BranchId,
 }
 
 impl Engine {
     pub async fn new() -> Self {
-        let dice = Dice::builder().build(DetectCycles::Enabled);
+        let labels = Arc::new(Labels::default());
+        let mut builder = Dice::builder();
+        builder.set(labels.clone());
+        let dice = builder.build(DetectCycles::Enabled);
         let branch = dice.new_root().await;
-        Self { dice, branch }
+        Self {
+            labels,
+            largest_graph: 0,
+            dice,
+            branch,
+            previous: None,
+        }
     }
-    pub async fn build(&self, graph: &Graph, release: bool, compdb: bool) -> Result<Vec<Product>> {
+    pub async fn build(
+        &mut self,
+        graph: &Graph,
+        release: bool,
+        compdb: bool,
+    ) -> Result<Vec<Product>> {
         graph.workspace.prepare(graph)?;
         let prepare = trace::span("phase", "inputs and invalidation");
         // Keep BTreeMap order for deterministic errors and DICE updates.
@@ -691,7 +790,7 @@ impl Engine {
                     .nodes
                     .values()
                     .filter(|r| !matches!(r.kind, Kind::Alias | Kind::Filegroup))
-                    .flat_map(Rule::artifact_deps),
+                    .flat_map(|r| r.artifact_deps()),
             ) {
                 let actual = graph.actual(name);
                 if matches!(graph.nodes[actual].kind, Kind::Filegroup) {
@@ -708,17 +807,77 @@ impl Engine {
                 _ => true,
             })
             .collect();
-        let inputs = nodes
-            .par_iter()
-            .with_min_len(32)
-            .map(|(name, _)| {
-                Input::read(name, graph, release).map(|input| (Definition((*name).clone()), input))
-            })
-            .collect::<Vec<_>>()
-            .into_iter()
-            .collect::<Result<Vec<_>>>()?;
+        // Label IDs cannot be evicted independently of DICE keys. Rotate
+        // both after sustained target churn, keeping at least two full
+        // graphs and allowing small workspaces to switch targets freely.
+        if self.labels.0.len() > self.largest_graph.saturating_mul(2).max(4096) {
+            *self = Self::new().await;
+        }
+        self.largest_graph = self.largest_graph.max(nodes.len());
+        // PATH and managed toolchains can change between requests. Only
+        // share resolution of package-independent tools within this build.
+        let tools = Tools::new(64);
+        let labels = &self.labels;
+        let roots: Vec<_> = graph
+            .roots
+            .iter()
+            .map(|name| Build(labels.id(graph.actual(name))))
+            .collect();
+        let previous = self.previous.take().filter(|prev| {
+            !compdb
+                && prev.roots == roots
+                && prev.inputs.len() == nodes.len()
+                && prev
+                    .inputs
+                    .iter()
+                    .zip(&nodes)
+                    .all(|((key, _), (name, _))| labels.name(key.0) == *name)
+        });
         let mut update = self.dice.updater(self.branch);
-        update.changed_to(inputs)?;
+        let mut dirty = Vec::new();
+        let (inputs, prior_products) = if let Some(mut prev) = previous {
+            // Reuse the Arc held by DICE for equal inputs. A failed update
+            // drops this snapshot, forcing a complete injection next time.
+            let changed = prev
+                .inputs
+                .par_iter_mut()
+                .zip(&nodes)
+                .with_min_len(32)
+                .map(|((def, value), (name, _))| -> Result<_> {
+                    let input = Input::read(name, graph, release, &tools)?;
+                    if **value == input {
+                        return Ok(None);
+                    }
+                    *value = Arc::new(input);
+                    Ok(Some((*def, value.clone())))
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .filter_map(Result::transpose)
+                .collect::<Result<Vec<_>>>()?;
+            dirty.extend(changed.iter().map(|(def, _)| graph.id(labels.name(def.0))));
+            update.changed_to(changed)?;
+            (prev.inputs, Some(prev.products))
+        } else {
+            let inputs = nodes
+                .par_iter()
+                .with_min_len(32)
+                .map(|(name, _)| {
+                    Input::read(name, graph, release, &tools)
+                        .map(|input| (Definition(labels.id(name)), Arc::new(input)))
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .collect::<Result<Vec<_>>>()?;
+            if incremental::epoch().is_some() && !compdb {
+                update.changed_to(inputs.clone())?;
+                (inputs, None)
+            } else {
+                update.changed_to(inputs)?;
+                (Vec::new(), None)
+            }
+        };
+
         // Dynamic actions must validate their own depfiles or invoke the
         // underlying tool, even if every declared input is unchanged.
         cache::begin_verification();
@@ -740,22 +899,53 @@ impl Engine {
                             | Kind::ToolBuild { .. }
                     )
             })
-            .map(|(n, _)| Build(n.clone()))
+            .map(|(n, _)| Build(labels.id(n)))
             .collect::<Vec<_>>();
+        let mut pending = Vec::new();
+        if prior_products.is_some() && (!dirty.is_empty() || !dynamic.is_empty()) {
+            dirty.extend(dynamic.iter().map(|b| graph.id(labels.name(b.0))));
+            let affected = graph.reachable(dirty.into_iter(), petgraph::Incoming);
+            pending.extend(graph.roots.iter().enumerate().filter_map(|(i, name)| {
+                affected[graph.id(graph.actual(name)).index()].then_some(i)
+            }));
+        }
         update.changed(dynamic)?;
         let tx = update.commit().await;
         drop(prepare);
-        let _execute = trace::span("phase", "execution");
+        let execute = trace::span("phase", "execution");
         if compdb {
             cc::database(graph, &tx, release).await?;
             return Ok(vec![]);
         }
-        let roots: Vec<_> = graph
-            .roots
-            .iter()
-            .map(|name| graph.actual(name).to_owned())
-            .collect();
-        build_many(&mut tx.ctx(), &roots).await
+        let products = if let Some(mut products) = prior_products {
+            execute.record(
+                "reason",
+                format!(
+                    "reused {} of {} roots",
+                    roots.len() - pending.len(),
+                    roots.len()
+                )
+                .as_str(),
+            );
+            if !pending.is_empty() {
+                let selected = pending.iter().map(|&i| roots[i]).collect::<Vec<_>>();
+                let rebuilt = build_keys(&mut tx.ctx(), &selected).await?;
+                for (i, product) in pending.into_iter().zip(rebuilt) {
+                    products[i] = product;
+                }
+            }
+            products
+        } else {
+            build_keys(&mut tx.ctx(), &roots).await?
+        };
+        if !inputs.is_empty() {
+            self.previous = Some(Previous {
+                inputs,
+                roots,
+                products: products.clone(),
+            });
+        }
+        Ok(products)
     }
 }
 

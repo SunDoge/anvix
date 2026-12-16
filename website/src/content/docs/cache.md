@@ -5,6 +5,7 @@ title: 工具版本与缓存
 - Anvix 本身使用 [固定的 nightly](https://github.com/SunDoge/anvix/blob/main/rust-toolchain.toml)，DICE 使用 [Cargo.toml](https://github.com/SunDoge/anvix/blob/main/crates/anvix/Cargo.toml) 中固定的 Buck2 Git 提交。提交 Cargo.lock 以便 CI 重现 Rust 依赖和 tsrs 版本。
 - 外部工具优先使用 [WORKSPACE.ts 声明的工具链](/toolchains/)，其余从 PATH 查找。可用团队的工具管理器或固定的 CI 镜像统一编译器、.NET 和 FFmpeg。缓存包含工具文件摘要。启动器背后的版本、系统 SDK、动态库、驱动和环境未完全追踪，切换这些环境时设置新的 `ANVIX_CACHE_SALT` 或在停止构建后清理项目的 `.anvix/cache`。
 - DICE 为每个标签维护输入和结果，复用共享依赖，并发计算独立目标。`watch` 使用 notify 订阅 Linux 文件事件，合并短时间内的连续变动，忽略 .git、.anvix、target 和 node_modules 下的事件。手动改动缓存或切换外部工具后请重新启动。
+- Linux daemon 保留上次成功构建的输入和根目标产物。目标及顺序相同时，引擎重新检查输入和生成产物，再沿反向依赖查找需要重新求值的根目标。Cargo 等动态动作仍执行各自的检查。可在 `anvix trace json` 的 execution 阶段查看复用的根目标数量。
 - 文件摘要和动作键使用 BLAKE3。SQLite 在项目的 `.anvix` 下记录设备号、inode、长度和纳秒级 mtime、ctime。只复用时间戳早于本轮构建且元数据一致的记录。daemon 使用 quick_cache 分片缓存约 16,384 条文件指纹。内存未命中时查询 SQLite，再未命中才重算。用 `ANVIX_STATS=1` 或 `anvix trace show` 查看内存和 SQLite 的命中次数，JSON 中的 `anvix.fingerprint_hits` 分别记录 memory 和 sqlite。对至少 512 个源文件的目标，daemon 并行核对元数据，只更新变动文件的摘要，最多保留 16 批。批次命中单独记入 trace。时间戳或文件通知不可靠时可用 `ANVIX_REHASH=1` 关闭这些快速路径，强制重算磁盘文件摘要。
 - 本地和共享动作清单、TypeScript 编译后的模块、命令行补全索引、Cargo dep-info 记录和 daemon 消息均使用 Postcard。动作键已更新，旧结果会失效，首次构建会自动填充缓存。CLI 的 JSON 输出和追踪导出格式保持不变。
 - `.anvix/cache/blake3-v1` 保存构建产物和对应的 `.postcard` 清单。Linux daemon 在内存中缓存已验证的目录树，并限制缓存规模。复用前逐项检查清单、目录和文件的元数据。任一项发生变化时，重新校验清单并扫描整个产物目录。使用 `ANVIX_REHASH=1` 可跳过元数据复用。缺失的产物会在校验 BLAKE3 摘要后恢复，并保留权限。无法恢复时，Anvix 尝试下一级缓存或重新执行动作。

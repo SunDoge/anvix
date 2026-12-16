@@ -143,6 +143,9 @@ fn incremental_types_recheck_consumers_and_preserve_unaffected_outputs() {
     edit("one");
     assert!(cli(d, &["query"], true).contains("//:oneend"));
     assert_eq!(status("rules/other.ts").as_deref(), Some("checked"));
+    assert_eq!(status("anvix/core.ts").as_deref(), Some("checked"));
+    assert_eq!(status("anvix/internal.ts").as_deref(), Some("checked"));
+    assert_eq!(status("anvix/cargo.ts"), None);
     edit("two");
     assert!(cli(d, &["build"], true).contains("//:twoend"));
     assert_eq!(status("rules/name.ts").as_deref(), Some("checked"));
@@ -2510,4 +2513,189 @@ genRule({name:"tree",tool:"sh",srcs:[],out:"ready",args:["-c","mkdir {dir}/lib &
     fs::write(stamp, data).unwrap();
     assert!(build().contains("RUN  //:tree"));
     cli(d, &["daemon", "stop"], true);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn daemon_reuses_only_unaffected_roots() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"import {genRule} from 'anvix/core';
+const base=genRule({name:"base",srcs:["data"],tool:"cp",args:["{src:0}","{out}"],out:"data"});
+genRule({name:"leaf",deps:[base],tool:"cp",args:["{dep:0}","{out}"],out:"result"});
+genRule({name:"other",srcs:["other"],tool:"cp",args:["{src:0}","{out}"],out:"result"});"#,
+    )
+    .unwrap();
+    fs::write(d.join("data"), "before").unwrap();
+    fs::write(d.join("other"), "stable").unwrap();
+    let build = || cli(d, &["build", "--daemon", ":leaf", ":other"], true);
+    let reuse = || {
+        let trace: serde_json::Value =
+            serde_json::from_str(&cli(d, &["trace", "json"], true)).unwrap();
+        trace["traceEvents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["cat"] == "phase" && e["name"] == "execution")
+            .unwrap()["args"]["reason"]
+            .clone()
+    };
+    let old = build();
+    build();
+    assert_eq!(reuse(), "reused 2 of 2 roots");
+    fs::write(d.join("data"), "after").unwrap();
+    let new = build();
+    assert_eq!(reuse(), "reused 1 of 2 roots");
+    assert_eq!(
+        fs::read_to_string(output_path(&new, "//:leaf")).unwrap(),
+        "after"
+    );
+    assert_eq!(output_path(&old, "//:other"), output_path(&new, "//:other"));
+    fs::remove_file(output_path(&new, "//:other")).unwrap();
+    let repaired = build();
+    assert_eq!(
+        fs::read_to_string(output_path(&repaired, "//:other")).unwrap(),
+        "stable"
+    );
+    cli(d, &["daemon", "stop"], true);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn label_ids_are_local_to_the_engine_and_never_enter_cache_keys() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"import {genRule} from "anvix/core";
+for (const name of ["first","second"]) {
+  genRule({name, srcs:[name], tool:"cp",args:["{src:0}","{out}"],out:"result"});
+}"#,
+    )
+    .unwrap();
+    for name in ["first", "second"] {
+        fs::write(d.join(name), name).unwrap();
+    }
+    let build = |name: &str| {
+        let log = cli(d, &["build", "--daemon", &format!(":{name}")], true);
+        let path = output_path(&log, &format!("//:{name}"));
+        assert_eq!(fs::read_to_string(path).unwrap(), name);
+        path.to_path_buf()
+    };
+    let first = build("first");
+    let second = build("second");
+    cli(d, &["daemon", "stop"], true);
+    assert_eq!(second, build("second"));
+    assert_eq!(first, build("first"));
+    cli(d, &["daemon", "stop"], true);
+}
+
+#[test]
+fn packed_commands_match_generic_rules_across_batch_boundaries() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(d.join("input"), "hello").unwrap();
+    let script = r#"import {genRule, alias} from "anvix/core";
+const args = ["{src:0}","{out}"];
+const first = genRule({name:"first",srcs:["input"],tool:"cp",args,out:"file"});
+args[0] = "changed";
+alias({name:"middle",actual:first});
+for(let i=0;i<1200;i++) {
+  genRule({name:"copy"+i,tool:"cp",deps:[first],args:["{dep:0}","{out}"],out:"file"});
+}
+genRule({name:"unicode",tool:"echo",args:["", "中文🦀", "a\u0000b", "e\u0301"],out:"file"});
+genRule({name:"exact",tool:"echo",args:Array<string>(8186).fill("界"),out:"file"});
+genRule({name:"wide",tool:"echo",args:Array<string>(8200).fill("中"),out:"file"});
+genRule({name:"last",tool:"cp",srcs:[first],args:["{src:0}","{out}"],out:"file"});"#;
+    let run = |script: &str| {
+        fs::write(d.join("BUILD.ts"), script).unwrap();
+        let plan = cli(d, &["plan"], true);
+        let built = cli(
+            d,
+            &["build", "--no-daemon", ":middle", ":last", ":copy1199"],
+            true,
+        );
+        let path = output_path(&built, "//:last");
+        assert_eq!(fs::read_to_string(path).unwrap(), "hello");
+        (plan, path.to_owned())
+    };
+    // An explicit empty environment uses the general provider path.
+    let packed = run(script);
+    let plain = run(&script.replace("genRule({", "genRule({env:{},"));
+    assert_eq!(packed.1, plain.1);
+    assert!(packed.0 == plain.0, "mixed and generic plans differ");
+}
+
+#[test]
+fn packed_providers_tools_and_nested_declarations_preserve_labels_and_order() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(d.join("input"), "hello").unwrap();
+    let script = r#"import {genRule, rule, alias, type Artifact} from "anvix/core";
+const copy = rule<{name:string},{file:Artifact}>({
+  implementation(ctx) {
+    const out=ctx.declareFile("o");
+    const file=ctx.actions.run({tool:"cp",srcs:["input"],args:["{src:0}",out],out});
+    return {file};
+  }
+});
+const first=copy({name:"first"});
+if (JSON.stringify(first.file) !== '{"label":":first"}') throw Error("private handle escaped");
+const second=genRule({name:"second",tool:"cp",args:[first,"{out}"],out:"o"});
+const foreign={...first.file};
+const nested={
+  get label() {
+    const intermediate=genRule({name:"inner",tool:"cp",args:[second,"{out}"],out:"o"});
+    return alias({name:"alias",actual:intermediate}).label;
+  }
+};
+genRule({name:"outer",tool:"cp",srcs:[foreign,nested],args:["{src:1}","{out}"],out:"o"});
+genRule({name:"uses_tool",tool:first.file,args:[second,"{out}"],deps:[foreign],out:"o"});
+"#;
+    let run = |source: &str| {
+        fs::write(d.join("BUILD.ts"), source).unwrap();
+        let plan = cli(d, &["plan"], true);
+        let built = cli(d, &["build", "--no-daemon", ":outer"], true);
+        let path = output_path(&built, "//:outer");
+        assert_eq!(fs::read_to_string(path).unwrap(), "hello");
+        (plan, path.to_owned())
+    };
+    let generic = script
+        .replace("genRule({", "genRule({env:{},")
+        .replace("actions.run({", "actions.run({env:{},");
+    let packed = run(script);
+    let plain = run(&generic);
+    assert_eq!(packed, plain);
+}
+
+#[test]
+fn sdk_tags_inline_without_rewriting_user_values() {
+    use anvix_runtime::sdk;
+    use anvix_typescript::{Modules, compile};
+    let mut config: serde_json::Value = serde_json::from_str(sdk::TEMPLATE).unwrap();
+    config["files"] = serde_json::json!(["BUILD.ts"]);
+    config["compilerOptions"]["paths"] = serde_json::json!({"anvix/*":["./anvix/*.ts"]});
+    config["compilerOptions"]["incremental"] = true.into();
+    config["compilerOptions"]["tsBuildInfoFile"] = "/src/anvix.tsbuildinfo".into();
+    config["compilerOptions"]["outDir"] = "/js".into();
+    let mut previous = None;
+    for name in ["first", "second"] {
+        let script = format!(
+            r#"import {{fileGroup,alias}} from "anvix/core";
+const TargetTag = {{ Alias: "{name}" }};
+alias({{name: TargetTag.Alias, actual: fileGroup({{name:"inputs",srcs:[]}})}});"#
+        );
+        let files = Modules::from([
+            ("BUILD.ts".into(), script),
+            ("tsconfig.json".into(), config.to_string()),
+        ]);
+        let snapshot = compile(files, sdk::MODULES, previous, |_, _| {}).unwrap();
+        let core = &snapshot.modules["anvix/core.js"];
+        assert!(core.contains("batchTarget(2147483648") && core.contains("batchTarget(2147483649"));
+        let user = &snapshot.modules["BUILD.js"];
+        assert!(user.contains("TargetTag.Alias") && user.contains(name));
+        previous = Some(snapshot);
+    }
 }

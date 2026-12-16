@@ -12,7 +12,10 @@ const send = __emit;
 let recording: object[] | undefined;
 export function emit(value: object) {
   if (recording) recording.push(value);
-  else send(value);
+  else {
+    flushCommands();
+    send(value);
+  }
 }
 export const globFiles = __glob;
 export const externalGlob = __externalGlob;
@@ -41,4 +44,104 @@ export function capture(triple: string | undefined, build: () => unknown) {
     config = previous.config;
     recording = undefined;
   }
+}
+
+// The index buffer is borrowed synchronously. Reset the dictionary after
+// each batch so the VM never retains strings from previous batches.
+declare const __commandBuffer: () => Uint32Array;
+const allocate = typeof __commandBuffer === "function" ? __commandBuffer : undefined;
+declare const __emitCommands:
+  | ((words: Uint32Array, used: number, strings: string[], ascii: boolean) => void)
+  | undefined;
+const sendCommands = typeof __emitCommands === "function" ? __emitCommands : undefined;
+let words: Uint32Array | undefined;
+let used = 0;
+let ascii = true;
+const nonAscii = /[\u0080-\uffff]/;
+const strings: string[] = [];
+const ids = new Map<string, number>();
+
+function intern(value: string): number {
+  const existing = ids.get(value);
+  if (existing !== undefined) return existing;
+  if (ascii && nonAscii.test(value)) ascii = false;
+  const id = strings.length;
+  ids.set(value, id);
+  strings.push(value);
+  return id;
+}
+
+export function flushCommands() {
+  if (!used || !words || !sendCommands) return;
+  sendCommands(words, used, strings, ascii);
+  ascii = true;
+  used = 0;
+  ids.clear();
+  strings.length = 0;
+}
+
+// The high bit distinguishes a native declaration slot from a dictionary ID.
+// Only packed commands occupy slots, including across intervening JSON rules.
+let nextHandle = 0x80000000;
+
+const headerWords = 6;
+const targetHeaderWords = 3;
+
+export function canBatchCommand(items: number, short = false): boolean {
+  if (recording || !sendCommands || !allocate) return false;
+  return (short ? targetHeaderWords : headerWords) + items <= (words ??= allocate()).length;
+}
+
+export function batchCommand(
+  name: string,
+  tool: string,
+  out: string,
+  args: readonly string[],
+  sources: number,
+  items: readonly (string | number)[],
+): number | undefined {
+  const buffer = words;
+  const size = headerWords + args.length + items.length;
+  if (!buffer || recording || size > buffer.length) return;
+  if (used + size > buffer.length) flushCommands();
+  let i = used;
+  buffer[i++] = intern(name);
+  buffer[i++] = intern(tool);
+  buffer[i++] = intern(out);
+  buffer[i++] = args.length;
+  buffer[i++] = sources;
+  buffer[i++] = items.length - sources;
+  for (let j = 0; j < args.length; j++) buffer[i++] = intern(args[j]!);
+  for (let j = 0; j < items.length; j++) {
+    const value = items[j]!;
+    buffer[i++] = typeof value === "number" ? value : intern(value);
+  }
+  used = i;
+  return nextHandle++;
+}
+
+// tsrs resolves these members at emit time. No runtime enum object or
+// string-to-code lookup crosses the SDK boundary.
+export const enum TargetTag {
+  Filegroup = 0x80000000,
+  Alias = 0x80000001,
+}
+
+export function batchTarget(
+  tag: TargetTag,
+  name: string,
+  refs: readonly (string | number)[],
+): number | undefined {
+  const buffer = words;
+  const size = targetHeaderWords + refs.length;
+  if (!buffer || recording || size > buffer.length) return;
+  if (used + size > buffer.length) flushCommands();
+  buffer[used++] = tag;
+  buffer[used++] = intern(name);
+  buffer[used++] = refs.length;
+  for (let i = 0; i < refs.length; i++) {
+    const ref = refs[i]!;
+    buffer[used++] = typeof ref === "number" ? ref : intern(ref);
+  }
+  return nextHandle++;
 }

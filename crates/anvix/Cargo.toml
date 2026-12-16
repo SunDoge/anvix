@@ -12,7 +12,7 @@ anvix-runtime = { path = "../anvix-runtime" }
 anvix-sources = { path = "../anvix-sources" }
 anvix-trace = { path = "../anvix-trace" }
 anvix-typescript = { path = "../anvix-typescript" }
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 postcard.workspace = true
 bytesize = "2.9"
 humantime = "2.4"
@@ -49,6 +49,7 @@ flate2.workspace = true
 zip.workspace = true
 petgraph = { version = "0.8.3", default-features = false, features = ["std"] }
 indexmap = { version = "2", features = ["serde"] }
+lasso = { workspace = true, features = ["multi-threaded"] }
 
 [dev-dependencies]
 rusqlite = "0.40"

@@ -613,9 +613,9 @@ fn execute_inner(
         if op == "watch" || tests.watch {
             let lock = workspace_lock()?;
             return scheduler::runtime()?.block_on(async {
-                let engine = engine::Engine::new().await;
+                let mut engine = engine::Engine::new().await;
                 watch(
-                    &engine,
+                    &mut engine,
                     &targets,
                     &lock,
                     release,
@@ -778,7 +778,7 @@ fn workspace_lock() -> Result<fs::File> {
 }
 
 async fn watch(
-    engine: &engine::Engine,
+    engine: &mut engine::Engine,
     targets: &[String],
     lock: &fs::File,
     release: bool,

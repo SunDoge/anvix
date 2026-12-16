@@ -42,7 +42,16 @@ fn lookup(path: &str) -> Option<&'static Library> {
     Some(&LIBRARIES[index])
 }
 
-pub struct WithLibraries<T>(pub T);
+pub struct WithLibraries<T>(pub T, pub &'static [(&'static str, &'static str)]);
+
+impl<T> WithLibraries<T> {
+    fn sdk(&self, path: &str) -> Option<&'static str> {
+        let file = path.strip_prefix("/src/anvix/")?;
+        self.1
+            .iter()
+            .find_map(|(name, text)| (*name == file).then_some(*text))
+    }
+}
 
 impl<T: FS> FS for WithLibraries<T> {
     fn use_case_sensitive_file_names(&self) -> bool {
@@ -60,7 +69,9 @@ impl<T: FS> FS for WithLibraries<T> {
         if path.starts_with("bundled:///") {
             return lookup(path).map(Library::read);
         }
-        self.0.read_file(path)
+        self.sdk(path)
+            .map(str::to_owned)
+            .or_else(|| self.0.read_file(path))
     }
 
     fn directory_exists(&self, path: &str) -> bool {
@@ -87,7 +98,11 @@ impl<T: FS> FS for WithLibraries<T> {
 
     fn stat(&self, path: &str) -> Option<FileInfo> {
         if !path.starts_with("bundled:///") {
-            return self.0.stat(path);
+            let mut info = self.0.stat(path)?;
+            if let Some(text) = self.sdk(path) {
+                info.size = text.len() as i64;
+            }
+            return Some(info);
         }
         let (name, size, mode) = if self.directory_exists(path) {
             (path.trim_start_matches("bundled:///"), 0, FileMode::Dir)

@@ -6,6 +6,8 @@ title: TypeScript 类型检查
 
 每个文件都需要显式导入使用的规则、类型和 provider。只依赖类型时使用 `import type`。CLI 不再向脚本注入全局规则。
 
+编译器按导入关系加载内置 SDK 模块，包括仅用于类型的导入和间接依赖。检查 `BUILD.ts` 时，包内 `rules/` 目录下的所有 TypeScript 文件仍会接受完整类型检查，包括未被导入的文件。
+
 ```ts
 import { binary, library } from "anvix/cc";
 import { binary as rustBinary } from "anvix/cargo";

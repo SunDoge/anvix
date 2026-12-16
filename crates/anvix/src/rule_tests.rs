@@ -140,7 +140,7 @@ fn file(graph: &Graph, label: &str, src: &str, release: bool, options: &Options)
         |_| bail!("external glob is unavailable during a rule test"),
         |_| bail!("use a local configSetting inside analyze()"),
     )?;
-    let report: Report = serde_json::from_str(&result)?;
+    let report: Report = serde_json::from_str(&result.json)?;
     if options.update_snapshots
         && !report.snapshots.is_empty()
         && !report

@@ -1,4 +1,11 @@
-import { emit, globFiles } from "anvix/internal";
+import {
+  TargetTag,
+  batchTarget,
+  batchCommand,
+  canBatchCommand,
+  emit,
+  globFiles,
+} from "anvix/internal";
 import { config } from "anvix/platform";
 
 export type Label = `:${string}` | `//${string}:${string}`;
@@ -57,14 +64,45 @@ export function reference(source: Source): string {
   return "//" + root + (label.startsWith("//:") ? "" : "/") + label.slice(2);
 }
 
+function canPackTarget(options: Pick<Target, "name" | "visibility">, field: "srcs" | "actual") {
+  if (
+    typeof options.name !== "string" ||
+    options.visibility !== undefined ||
+    defaultVisibility() !== undefined
+  )
+    return false;
+  const keys = Object.keys(options);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    if (key !== "name" && key !== field && key !== "visibility") return false;
+  }
+  return true;
+}
+
 export function fileGroup(options: Omit<Target, "deps"> & { srcs: readonly Source[] }): Artifact {
+  if (
+    canPackTarget(options, "srcs") &&
+    Array.isArray(options.srcs) &&
+    canBatchCommand(options.srcs.length, true)
+  ) {
+    const handle = batchTarget(
+      TargetTag.Filegroup,
+      options.name,
+      options.srcs.map(packedReference),
+    );
+    if (handle !== undefined) return artifactFor(options.name, handle);
+  }
   return emitTarget("filegroup", options);
 }
 
-export function alias({
-  actual,
-  ...target
-}: Pick<Target, "name" | "visibility"> & { actual: Dependency }): Artifact {
+export function alias(
+  options: Pick<Target, "name" | "visibility"> & { actual: Dependency },
+): Artifact {
+  if (canPackTarget(options, "actual") && canBatchCommand(1, true)) {
+    const handle = batchTarget(TargetTag.Alias, options.name, [packedReference(options.actual)]);
+    if (handle !== undefined) return artifactFor(options.name, handle);
+  }
+  const { actual, ...target } = options;
   return emitTarget("alias", { ...target, deps: [actual] });
 }
 
@@ -102,7 +140,85 @@ function command(kind: string, options: Omit<Action, "out"> & { out?: string | O
   };
   return emitTarget(kind, lowered);
 }
-export function genRule(options: Action & { publish?: readonly string[] }) {
+
+// Native handles are evaluation-local. Copies and foreign providers still
+// resolve through their public label. No handle is exposed on the artifact.
+const handles = new WeakMap<Artifact, number>();
+let scratch: { args: string[]; refs: (string | number)[] } | undefined;
+
+function packedReference(value: Source): string | number {
+  if (typeof value === "string") return value.startsWith("//") ? reference(value) : value;
+  return handles.get(value) ?? reference(value);
+}
+
+function appendArgument(items: (string | number)[], start: number, artifact: Artifact): string {
+  const index = items.length - start;
+  items.push(packedReference(artifact));
+  return `{dep:${index}}`;
+}
+
+function pack({ name, tool, out, args, srcs, deps }: Action): Artifact | undefined {
+  const path = typeof out === "string" ? out : out?.path;
+  if (typeof path !== "string") return;
+  // Snapshot getters before writing the shared buffer. A getter may itself
+  // emit a command, so only return the scratch arrays after submission.
+  const batch = scratch ?? { args: [], refs: [] };
+  scratch = undefined;
+  const refs = batch.refs;
+  const sources = srcs?.length ?? 0;
+  if (srcs) for (let i = 0; i < sources; i++) refs.push(packedReference(srcs[i]!));
+  if (deps) for (let i = 0; i < deps.length; i++) refs.push(packedReference(deps[i]!));
+  // Explicit deps precede implicit tool and argument deps, just as in command().
+  const executable = typeof tool === "string" ? tool : appendArgument(refs, sources, tool);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (typeof arg === "string") batch.args[i] = arg;
+    else if ("label" in arg) batch.args[i] = appendArgument(refs, sources, arg);
+    else if (arg === out) batch.args[i] = "{out}";
+    else throw Error("output must be declared by this action");
+  }
+  const handle = batchCommand(name, executable, path, batch.args, sources, refs);
+  batch.args.length = 0;
+  refs.length = 0;
+  scratch = batch;
+  if (handle === undefined) return;
+  return artifactFor(name, handle);
+}
+
+function artifactFor(name: string, handle: number): Artifact {
+  const artifact: Artifact = { label: `:${name}` };
+  handles.set(artifact, handle);
+  return artifact;
+}
+
+function simpleCommand(options: Action): boolean {
+  // Object spread in the generic path only forwards own enumerable keys.
+  const keys = Object.keys(options);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    if (
+      key !== "name" &&
+      key !== "tool" &&
+      key !== "out" &&
+      key !== "args" &&
+      key !== "srcs" &&
+      key !== "deps"
+    )
+      return false;
+  }
+  return (
+    typeof options.name === "string" &&
+    Array.isArray(options.args) &&
+    canBatchCommand(options.args.length + (options.srcs?.length ?? 0) + (options.deps?.length ?? 0))
+  );
+}
+
+export function genRule(options: Action & { publish?: readonly string[] }): Artifact {
+  // Extra fields and visibility require the full provider representation.
+  if (defaultVisibility() === undefined && simpleCommand(options)) {
+    const artifact = pack(options);
+    if (artifact) return artifact;
+  }
   return command("genrule", options);
 }
 export function commandTest(options: Omit<Action, "out"> & { manual?: boolean }) {
@@ -123,25 +239,29 @@ export function rule<
   implementation(ctx: RuleContext, options: Options): Info;
 }): (options: Options & Pick<Target, "visibility">) => Provider<Info> {
   return (options) => {
-    let primary = false;
+    let primary: Artifact | undefined;
     const info = definition.implementation(
       {
         declareFile: (path) => ({ path }),
         actions: {
           run: (action) => {
             const name = action.name ?? options.name;
-            if (name === options.name) primary = true;
-            if (name === options.name && options.visibility) {
-              return genRule({ ...action, name, visibility: options.visibility });
-            }
-            return genRule({ ...action, name });
+            const artifact =
+              name === options.name && options.visibility
+                ? genRule({ ...action, name, visibility: options.visibility })
+                : genRule({ ...action, name });
+            if (name === options.name) primary = artifact;
+            return artifact;
           },
         },
       },
       options,
     );
     if (!primary) throw Error(`rule ${options.name} must declare its primary action`);
-    return { ...info, label: `:${options.name}` as Label };
+    const provider = { ...info, label: `:${options.name}` as Label };
+    const handle = handles.get(primary);
+    if (handle !== undefined) handles.set(provider, handle);
+    return provider;
   };
 }
 

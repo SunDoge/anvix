@@ -5,12 +5,12 @@ use std::{cell::RefCell, rc::Rc};
 
 // Cache checked ESM. Evaluate BUILD.ts on each analysis so adding or removing
 // a glob match changes the graph without forcing another tsrs invocation.
-fn compile<T: serde::de::DeserializeOwned>(
+fn compile(
     package: &Path,
     entry: &str,
     generated: Option<String>,
     scripts: Option<&Rc<Scripts>>,
-) -> Result<Vec<T>> {
+) -> Result<anvix_runtime::Output> {
     let _ts = trace::span("frontend", entry);
     let graph = entry != "build.ts";
     let npm = scripts.map(|s| &s.npm).filter(|n| !n.entries.is_empty());
@@ -64,7 +64,6 @@ fn compile<T: serde::de::DeserializeOwned>(
     }
     if graph {
         config["compilerOptions"]["paths"] = serde_json::json!({"anvix/*":["./anvix/*.ts"]});
-        sources.extend(sdk::MODULES.iter().map(|(path, _)| format!("anvix/{path}")));
     } else {
         sources.extend(["anvix.d.ts".into(), "anvix/legacy.ts".into()]);
     }
@@ -81,12 +80,11 @@ fn compile<T: serde::de::DeserializeOwned>(
     // A different set of input paths starts cold so deleted modules can
     // never survive a rename or be imported by a different package.
     let series = key(
-        "strict-esm-v8",
+        "strict-esm-v9",
         (
             &script,
             toolchain::compiler_fingerprint()?,
             (!graph).then_some((sdk::CARGO_DECLARATIONS, sdk::LEGACY)),
-            graph.then_some(sdk::MODULES),
             config_digest(&config)?,
             npm.map(|n| &n.digest),
         ),
@@ -117,11 +115,7 @@ fn compile<T: serde::de::DeserializeOwned>(
                 let dest = rule_path(file)?;
                 src.insert(dest, text);
             }
-            if graph {
-                for &(path, body) in sdk::MODULES {
-                    src.insert(format!("anvix/{path}"), body.into());
-                }
-            } else {
+            if !graph {
                 src.insert("anvix.d.ts".into(), sdk::CARGO_DECLARATIONS.into());
                 src.insert("anvix/legacy.ts".into(), sdk::LEGACY.into());
             }
@@ -131,7 +125,8 @@ fn compile<T: serde::de::DeserializeOwned>(
             src.insert("tsconfig.json".into(), serde_json::to_string(&config)?);
             let previous = cache::previous(&series, typescript::MODULES_FILE)
                 .and_then(|dir| typescript::Snapshot::read(&dir).ok());
-            let snapshot = typescript::compile(src, previous, |relative, reused| {
+            let sdk = if graph { sdk::MODULES } else { &[] };
+            let snapshot = typescript::compile(src, sdk, previous, |relative, reused| {
                 trace::span("ts-check", &package.join(relative).to_string_lossy())
                     .record("outcome", if reused { "reused" } else { "checked" });
             })
@@ -204,7 +199,44 @@ fn compile<T: serde::de::DeserializeOwned>(
     {
         checked.borrow_mut().insert(package.to_owned(), modules);
     }
-    Ok(serde_json::from_str(&output)?)
+    Ok(output)
+}
+
+fn decode_rules(output: anvix_runtime::Output) -> Result<Vec<Rule>> {
+    let plain: Vec<Rule> = serde_json::from_str(&output.json)?;
+    let Some((commands, strings)) = output.into_commands() else {
+        return Ok(plain);
+    };
+    let mut rules = Vec::with_capacity(plain.len() + commands.len());
+    let mut plain = plain.into_iter();
+    let strings = std::sync::Arc::new(strings);
+    use anvix_runtime::CommandKind;
+    for (index, c) in commands {
+        rules.extend(plain.by_ref().take(index - rules.len()));
+        rules.push(Rule {
+            cross: None,
+            visibility: None,
+            name: c.name,
+            srcs: c.srcs,
+            deps: c.deps,
+            kind: match c.kind {
+                CommandKind::Filegroup => graph::Kind::Filegroup,
+                CommandKind::Alias => graph::Kind::Alias,
+                CommandKind::Genrule { tool, args, out } => graph::Kind::Genrule {
+                    tool,
+                    args: graph::Arguments::Packed {
+                        ids: args,
+                        strings: strings.clone(),
+                    },
+                    out,
+                    publish: vec![],
+                    env: BTreeMap::new(),
+                },
+            },
+        });
+    }
+    rules.extend(plain);
+    Ok(rules)
 }
 
 // A select may consult a different package before the normal target walk
@@ -252,9 +284,9 @@ impl Scripts {
             ensure!(active.len() < 8, "configSetting package nesting too deep");
             active.push(package.to_owned());
         }
-        let rules = compile::<Rule>(package, "BUILD.ts", generated, Some(self));
+        let rules = compile(package, "BUILD.ts", generated, Some(self));
         self.active.borrow_mut().pop();
-        let rules = rules?;
+        let rules = decode_rules(rules?)?;
         let mut settings = BTreeMap::new();
         let mut names = std::collections::BTreeSet::new();
         for rule in &rules {
@@ -323,11 +355,14 @@ impl Scripts {
 }
 
 pub fn plan() -> Result<Project> {
-    let mut calls = compile(Path::new(""), "build.ts", None, None)?;
+    let mut calls: Vec<Project> =
+        serde_json::from_str(&compile(Path::new(""), "build.ts", None, None)?.json)?;
     ensure!(calls.len() == 1, "build.ts must call build() once");
     Ok(calls.remove(0))
 }
 
 pub fn workspace() -> Result<Vec<workspace::Declaration>> {
-    compile(Path::new(""), "WORKSPACE.ts", None, None)
+    Ok(serde_json::from_str(
+        &compile(Path::new(""), "WORKSPACE.ts", None, None)?.json,
+    )?)
 }

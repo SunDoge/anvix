@@ -6,6 +6,8 @@ title: TypeScript type checking
 
 Import every rule, type and provider explicitly in each file. Use `import type` for type-only dependencies. The CLI provides no ambient Anvix rules.
 
+The compiler loads built-in SDK modules through imports, including type-only and transitive imports. It still checks every TypeScript file in the package’s `rules/` directory when checking `BUILD.ts`, even if no other file imports it.
+
 ```ts
 import { binary, library } from "anvix/cc";
 import { binary as rustBinary } from "anvix/cargo";

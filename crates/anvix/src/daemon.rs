@@ -199,7 +199,11 @@ struct Resident {
     graphs: std::collections::VecDeque<(Request, graph::Graph, incremental::Snapshot)>,
 }
 
-async fn build(engine: &engine::Engine, resident: &mut Resident, req: Request) -> Result<Outputs> {
+async fn build(
+    engine: &mut engine::Engine,
+    resident: &mut Resident,
+    req: Request,
+) -> Result<Outputs> {
     tracing::debug!(
         targets = req.targets.len(),
         release = req.release,
@@ -275,7 +279,7 @@ async fn build(engine: &engine::Engine, resident: &mut Resident, req: Request) -
 async fn handle(
     mut stream: UnixStream,
     id: &str,
-    engine: &engine::Engine,
+    engine: &mut engine::Engine,
     resident: &mut Resident,
 ) -> Result<Option<UnixStream>> {
     ensure!(
@@ -323,7 +327,7 @@ pub async fn serve() -> Result<()> {
     let listener = UnixListener::bind_addr(&address()?)?;
     let id = identity()?;
     fingerprint::enable_memory_index();
-    let engine = engine::Engine::new().await;
+    let mut engine = engine::Engine::new().await;
     let timeout = Timespec {
         tv_sec: 5,
         tv_nsec: 0,
@@ -342,7 +346,7 @@ pub async fn serve() -> Result<()> {
             continue;
         }
         let (stream, _) = listener.accept()?;
-        if let Ok(Some(mut stream)) = handle(stream, &id, &engine, &mut resident).await {
+        if let Ok(Some(mut stream)) = handle(stream, &id, &mut engine, &mut resident).await {
             drop(listener);
             stream.write_all(b"X")?;
             break;

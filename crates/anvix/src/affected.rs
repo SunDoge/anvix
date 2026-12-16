@@ -126,7 +126,10 @@ pub fn select(base: &str, graph: &mut Graph, rules: &BTreeMap<String, Rule>) -> 
             | Kind::ToolBuild { tool, .. }
                 if tool.contains('/') =>
             {
-                owners.entry(pkg.join(tool)).or_default().push(name);
+                owners
+                    .entry(pkg.join(tool.as_ref()))
+                    .or_default()
+                    .push(name);
             }
             _ => {}
         }

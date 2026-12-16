@@ -424,7 +424,7 @@ pub async fn database(graph: &Graph, tx: &dice::DiceTransaction, release: bool) 
             continue;
         }
         let mut rule = graph.action_rule(name);
-        let includes = resolve(&mut rule, graph)?;
+        let includes = resolve(Arc::make_mut(&mut rule), graph)?;
         let generated = rule
             .deps
             .iter()

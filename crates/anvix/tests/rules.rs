@@ -1208,7 +1208,7 @@ fn sdk_bindings_require_imports_in_every_module() {
         d,
         "rules/shared.ts",
         r#"
-        for (const key of ["__emit", "__glob", "__externalGlob", "__readSetting", "build", "genRule", "glob", "workspace", "configSetting", "ccBinary"]) {
+        for (const key of ["__emit", "__emitCommands", "__commandBuffer", "__glob", "__externalGlob", "__readSetting", "build", "genRule", "glob", "workspace", "configSetting", "ccBinary"]) {
           if (key in globalThis) throw Error("Unexpected global " + key);
         }
     "#,

@@ -6,12 +6,64 @@ use graph::{Kind, Rule};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+// Closed workspace choices stay textual at the SDK and cache boundaries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Allocative)]
+#[serde(rename_all = "lowercase")]
+pub enum Manager {
+    Npm,
+    Pnpm,
+    Bun,
+    Yarn,
+}
+
+impl Manager {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Npm => "npm",
+            Self::Pnpm => "pnpm",
+            Self::Bun => "bun",
+            Self::Yarn => "yarn",
+        }
+    }
+
+    fn detect(root: &Value) -> Result<Self> {
+        if let Some(value) = root["packageManager"].as_str() {
+            let name = value.split_once('@').map_or(value, |(name, _)| name);
+            return Self::deserialize(
+                serde::de::value::StrDeserializer::<serde::de::value::Error>::new(name),
+            )
+            .with_context(|| format!("unsupported workspace manager {name}"));
+        }
+        for (file, tool) in [
+            ("pnpm-workspace.yaml", Self::Pnpm),
+            ("pnpm-lock.yaml", Self::Pnpm),
+            ("bun.lock", Self::Bun),
+            ("bun.lockb", Self::Bun),
+            ("yarn.lock", Self::Yarn),
+        ] {
+            if Path::new(file).is_file() {
+                return Ok(tool);
+            }
+        }
+        Ok(Self::Npm)
+    }
+}
+
+impl Serialize for Manager {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Allocative)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Workspace {
     #[serde(default)]
     pub project: bool,
-    manager: Option<String>,
+    manager: Option<Manager>,
     packages: Option<Vec<String>>,
     #[serde(default)]
     global_inputs: Vec<String>,
@@ -34,7 +86,7 @@ pub struct Task {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Allocative)]
 pub struct Script {
     pub project: bool,
-    pub manager: String,
+    pub manager: Manager,
     pub package: String,
     pub dir: String,
     pub task: Task,
@@ -203,32 +255,10 @@ pub fn expand(config: Workspace, pkg: &str) -> Result<Vec<Rule>> {
     } else {
         Value::Null
     };
-    let manager = config
-        .manager
-        .clone()
-        .or_else(|| {
-            root["packageManager"]
-                .as_str()
-                .map(|s| s.split('@').next().unwrap().to_owned())
-        })
-        .unwrap_or_else(|| {
-            for (file, tool) in [
-                ("pnpm-workspace.yaml", "pnpm"),
-                ("pnpm-lock.yaml", "pnpm"),
-                ("bun.lock", "bun"),
-                ("bun.lockb", "bun"),
-                ("yarn.lock", "yarn"),
-            ] {
-                if Path::new(file).is_file() {
-                    return tool.to_owned();
-                }
-            }
-            "npm".to_owned()
-        });
-    ensure!(
-        matches!(manager.as_str(), "npm" | "pnpm" | "bun" | "yarn"),
-        "unsupported workspace manager {manager}"
-    );
+    let manager = match config.manager {
+        Some(manager) => manager,
+        None => Manager::detect(&root)?,
+    };
     let packages = members(&config, &root, pkg)?;
     let (mut inc, exc) = patterns(&config.global_inputs)?;
     inc.extend(
@@ -247,7 +277,7 @@ pub fn expand(config: Workspace, pkg: &str) -> Result<Vec<Rule>> {
         .map(String::from),
     );
     let global = if config.project {
-        ensure!(manager == "bun", "bun.project() requires Bun");
+        ensure!(manager == Manager::Bun, "bun.project() requires Bun");
         vec![]
     } else {
         files::glob(Path::new(""), inc, exc)?
@@ -338,7 +368,7 @@ pub fn expand(config: Workspace, pkg: &str) -> Result<Vec<Rule>> {
             }
             let script = Script {
                 project: config.project,
-                manager: manager.clone(),
+                manager,
                 package: member.name.clone(),
                 dir: member.dir.clone(),
                 task: task.clone(),
@@ -458,4 +488,25 @@ pub fn services(outputs: &[(String, engine::Product)], args: &[String]) -> Resul
             })
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_manager_keeps_string_config_and_cache_keys() {
+        for name in ["npm", "pnpm", "bun", "yarn"] {
+            let manager =
+                Manager::detect(&serde_json::json!({"packageManager":format!("{name}@1.2.3")}))
+                    .unwrap();
+            assert_eq!(manager.as_str(), name);
+            assert_eq!(serde_json::to_value(manager).unwrap(), name);
+            assert_eq!(
+                postcard::to_stdvec(&manager).unwrap(),
+                postcard::to_stdvec(name).unwrap()
+            );
+        }
+        assert!(Manager::detect(&serde_json::json!({"packageManager":"unknown@1"})).is_err());
+    }
 }

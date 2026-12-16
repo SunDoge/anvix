@@ -22,7 +22,7 @@ impl Driver {
     pub fn new() -> std::io::Result<Self> {
         Ok(Self {
             writer: Mutex::new(BufWriter::new(StdoutWriter::new())),
-            fs: Arc::new(WithLibraries(osvfs::fs())),
+            fs: Arc::new(WithLibraries(osvfs::fs(), &[])),
             libs: std::env::var("TSRS_LIB_PATH")
                 .ok()
                 .filter(|s| !s.is_empty())

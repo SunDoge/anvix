@@ -108,7 +108,7 @@ impl Graph {
         Ok(())
     }
 
-    fn reachable(
+    pub(crate) fn reachable(
         &self,
         seeds: impl Iterator<Item = NodeIndex>,
         direction: Direction,

@@ -250,7 +250,7 @@ impl Config {
 
     pub fn resolve_sources(
         &self,
-        nodes: &mut indexmap::IndexMap<String, Rule>,
+        nodes: &mut indexmap::IndexMap<String, std::sync::Arc<Rule>>,
         fetch: bool,
     ) -> Result<()> {
         let mut paths = BTreeMap::new();
@@ -286,6 +286,7 @@ impl Config {
                 *file = format!("{prefix}{root}/{path}");
                 Ok(())
             };
+            let rule = std::sync::Arc::make_mut(rule);
             rule.srcs.iter_mut().try_for_each(&mut resolve)?;
             if let Kind::CcBinary(cc)
             | Kind::CcLibrary(cc)

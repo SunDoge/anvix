@@ -61,6 +61,7 @@ impl Snapshot {
 
 pub fn compile(
     mut files: Modules,
+    sdk: &'static [(&'static str, &'static str)],
     previous: Option<Snapshot>,
     mut on_check: impl FnMut(&str, bool),
 ) -> Result<Snapshot> {
@@ -76,10 +77,16 @@ pub fn compile(
     let fs = vfstest::from_map(
         files
             .into_iter()
-            .map(|(name, body)| (format!("{ROOT}/{name}"), body)),
+            .map(|(name, body)| (format!("{ROOT}/{name}"), body))
+            // Mount names only. The overlay supplies source text if tsrs resolves
+            // an import, including type-only and transitive SDK dependencies.
+            .chain(
+                sdk.iter()
+                    .map(|(name, _)| (format!("{ROOT}/anvix/{name}"), String::new())),
+            ),
         true,
     );
-    let host = Host(Arc::new(libraries::WithLibraries(fs)));
+    let host = Host(Arc::new(libraries::WithLibraries(fs, sdk)));
     let format = diagnosticwriter::FormattingOptions {
         compare_paths_options: ComparePathsOptions {
             current_directory: ROOT.into(),
@@ -147,6 +154,9 @@ pub fn compile(
             &mut |ctx, file| current.get_bind_diagnostics(ctx, file),
             &mut |ctx, file| current.get_semantic_diagnostics(ctx, file),
         );
+        // The previous program may have emitted SDK modules that are no
+        // longer reachable. Never pass stale code to the runtime.
+        let mut live_sdk = std::collections::BTreeSet::new();
         // tsrs shares the exact diagnostics Arc for an unaffected file.
         // A fresh, empty diagnostics list still counts as a real check.
         for file in program.source_files() {
@@ -154,6 +164,12 @@ pub fn compile(
             let Some(relative) = path.as_str().strip_prefix("/src/") else {
                 continue;
             };
+            if let Some(name) = relative
+                .strip_prefix("anvix/")
+                .and_then(|s| s.strip_suffix(".ts"))
+            {
+                live_sdk.insert(format!("anvix/{name}.js"));
+            }
             let Some(now) = current.snapshot.semantic_diagnostics_per_file.load(path) else {
                 continue;
             };
@@ -163,6 +179,9 @@ pub fn compile(
             on_check(relative, reused);
         }
         report(errors)?;
+        saved
+            .modules
+            .retain(|name, _| !name.starts_with("anvix/") || live_sdk.contains(name));
         let output = Mutex::new(saved);
         let emit = current
             .emit(
@@ -222,7 +241,39 @@ mod tests {
             ("BUILD.ts".into(), "export {};".into()),
             ("rules/unused.ts".into(), "export const bad: number = 'bad';".into()),
         ]);
-        let error = compile(files, None, |_, _| {}).err().expect("type error");
+        let error = compile(files, &[], None, |_, _| {})
+            .err()
+            .expect("type error");
         assert!(error.to_string().contains("TS2322"), "{error}");
+    }
+
+    #[test]
+    fn sdk_follows_imports_across_incremental_edits() {
+        let sdk: &[(&str, &str)] = &[
+            ("first.ts", "export { n } from './helper';"),
+            ("helper.ts", "export const n = 1;"),
+            ("second.ts", "export type N = number;"),
+            ("unused.ts", "const bad: number = 'bad';"),
+        ];
+        let check = |script: &str, previous| {
+            let files = Modules::from([
+                ("tsconfig.json".into(),r#"{"compilerOptions":{"module":"esnext","moduleResolution":"bundler","strict":true,"incremental":true,"tsBuildInfoFile":"/src/anvix.tsbuildinfo","outDir":"/js","paths":{"anvix/*":["./anvix/*.ts"]}},"files":["BUILD.ts"]}"#.into()),
+                ("BUILD.ts".into(),script.to_owned()),
+            ]);
+            compile(files, sdk, previous, |_, _| {}).unwrap()
+        };
+        let first = "import {n} from 'anvix/first';export const a = n;";
+        let snapshot = check(first, None);
+        assert!(snapshot.modules.contains_key("anvix/helper.js"));
+        assert!(!snapshot.modules.contains_key("anvix/second.js"));
+        let snapshot = check(
+            "import type {N} from 'anvix/second';export const x:N=1;",
+            Some(snapshot),
+        );
+        assert!(!snapshot.modules.contains_key("anvix/first.js"));
+        assert!(!snapshot.modules.contains_key("anvix/helper.js"));
+        let snapshot = check(first, Some(snapshot));
+        assert!(snapshot.modules.contains_key("anvix/first.js"));
+        assert!(snapshot.modules.contains_key("anvix/helper.js"));
     }
 }

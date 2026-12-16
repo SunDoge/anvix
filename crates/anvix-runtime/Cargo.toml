@@ -7,6 +7,9 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
+lasso.workspace = true
+relative-path = "2"
 anvix-platform = { path = "../anvix-platform" }
 rquickjs = { version = "=0.15.0", features = ["loader"] }
 target-lexicon = "0.13.6"
+bytemuck = "1"

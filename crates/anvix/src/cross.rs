@@ -126,11 +126,11 @@ impl Cross {
                 out,
                 executable,
                 ..
-            } if matches!(tool.as_str(), "go" | "lis")
+            } if matches!(tool.as_ref(), "go" | "lis")
                 && args.first().is_some_and(|a| a == "build") =>
             {
                 let go_env = self.go_env()?;
-                if tool == "lis" {
+                if tool.as_ref() == "lis" {
                     let [(_, os), (_, arch), _] = go_env;
                     let target = format!("{os}/{arch}");
                     if let Some(index) = args.iter().position(|arg| arg == "--target") {
@@ -140,7 +140,7 @@ impl Cross {
                             self.target
                         );
                     } else {
-                        args.extend(["--target".into(), target]);
+                        std::sync::Arc::make_mut(args).extend(["--target".into(), target]);
                     }
                 }
                 if *executable
@@ -148,7 +148,7 @@ impl Cross {
                     && let Some(file) = out
                     && !file.ends_with(".exe")
                 {
-                    file.push_str(".exe");
+                    *file = format!("{file}.exe").into();
                 }
                 for (k, v) in go_env {
                     ensure!(
@@ -159,7 +159,7 @@ impl Cross {
                 }
             }
             Kind::ToolBuild { tool, args, .. }
-                if tool == "zig"
+                if tool.as_ref() == "zig"
                     && args
                         .first()
                         .is_some_and(|a| a == "build-exe" || a == "build") =>
@@ -171,9 +171,9 @@ impl Cross {
                     "{name}: duplicate Zig target"
                 );
                 if args[0] == "build" {
-                    args.push(format!("-Dtarget={}", self.zig_target()));
+                    std::sync::Arc::make_mut(args).push(format!("-Dtarget={}", self.zig_target()));
                 } else {
-                    args.extend(["-target".into(), self.zig_target()]);
+                    std::sync::Arc::make_mut(args).extend(["-target".into(), self.zig_target()]);
                 }
             }
             Kind::ToolBuild { args, env, .. } => {

@@ -94,10 +94,21 @@ impl Rule {
 impl Graph {
     // Keep the logical graph intact for query, plan and affected. Actions
     // consume concrete files, with generated files bound after DICE builds them.
-    pub fn action_rule(&self, name: &str) -> Rule {
-        let mut rule = self.nodes[name].clone();
+    pub fn action_rule(&self, name: &str) -> Arc<Rule> {
+        let mut shared = self.nodes[name].clone();
+        let rule = &*shared;
         let explicit = rule.artifact_deps().len();
         let has_sources = explicit != rule.deps.len();
+        if !has_sources
+            && !matches!(rule.kind, Kind::Filegroup)
+            && !rule
+                .deps
+                .iter()
+                .any(|dep| matches!(self.nodes[dep].kind, Kind::Alias))
+        {
+            return shared;
+        }
+        let rule = Arc::make_mut(&mut shared);
         rule.deps.truncate(explicit);
         for dep in &mut rule.deps {
             if matches!(self.nodes[dep.as_str()].kind, Kind::Alias) {
@@ -109,7 +120,7 @@ impl Graph {
                 let mut seen = BTreeSet::new();
                 rule.srcs.retain(|file| seen.insert(file.clone()));
             }
-            return rule;
+            return shared;
         }
         // Package destinations are positional. One source can be installed twice.
         let positional = rule.kind.is_package() || rule.kind.is_bundle();
@@ -137,7 +148,7 @@ impl Graph {
         if let Some(cc) = rule.kind.cc_mut() {
             expand(&mut cc.hdrs)
         }
-        rule
+        shared
     }
 
     fn collect_inputs<'a>(
@@ -181,5 +192,32 @@ impl Graph {
                 ));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concrete_actions_share_rules_and_alias_expansion_is_private() {
+        let mut graph = Graph::default();
+        for input in [
+            r#"{"name":"file","kind":"genrule","tool":"touch","args":["{out}"],"out":"file"}"#,
+            r#"{"name":"link","kind":"alias","deps":["//:file"]}"#,
+            r#"{"name":"use","kind":"genrule","tool":"cp","args":["{dep:0}","{out}"],"out":"copy","deps":["//:link"]}"#,
+        ] {
+            let rule: Rule = serde_json::from_str(input).unwrap();
+            graph
+                .nodes
+                .insert(format!("//:{}", rule.name), Arc::new(rule));
+        }
+        graph.index_dependencies().unwrap();
+        assert!(Arc::ptr_eq(
+            &graph.nodes["//:file"],
+            &graph.action_rule("//:file")
+        ));
+        assert_eq!(graph.action_rule("//:use").deps, ["//:file"]);
+        assert_eq!(graph.nodes["//:use"].deps, ["//:link"]);
     }
 }

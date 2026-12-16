@@ -1,10 +1,16 @@
 use super::*;
 use allocative::Allocative;
+mod arguments;
+pub use arguments::Arguments;
 mod rules;
 mod topology;
 use indexmap::IndexMap;
+use lasso::{Key as _, Rodeo};
 use petgraph::graph::{DiGraph, NodeIndex};
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeSet, HashSet},
+    sync::Arc,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Allocative)]
 pub struct Rule {
@@ -51,9 +57,9 @@ pub enum Kind {
         matches: bool,
     },
     Genrule {
-        tool: String,
-        args: Vec<String>,
-        out: String,
+        tool: Arc<str>,
+        args: Arguments,
+        out: Arc<str>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         publish: Vec<String>,
         #[serde(default)]
@@ -66,15 +72,15 @@ pub enum Kind {
     CommandTest {
         #[serde(default)]
         manual: bool,
-        tool: String,
-        args: Vec<String>,
+        tool: Arc<str>,
+        args: Arc<Vec<String>>,
         #[serde(default)]
         env: BTreeMap<String, String>,
     },
     ToolBuild {
-        tool: String,
-        args: Vec<String>,
-        out: Option<String>,
+        tool: Arc<str>,
+        args: Arc<Vec<String>>,
+        out: Option<Arc<str>>,
         #[serde(default)]
         executable: bool,
         #[serde(default)]
@@ -83,8 +89,8 @@ pub enum Kind {
         env: BTreeMap<String, String>,
     },
     CommandRun {
-        tool: String,
-        args: Vec<String>,
+        tool: Arc<str>,
+        args: Arc<Vec<String>>,
         #[serde(default)]
         env: BTreeMap<String, String>,
     },
@@ -108,16 +114,16 @@ pub enum Kind {
 
 impl Kind {
     pub fn is_app(&self) -> bool {
-        matches!(self, Self::Genrule {tool, ..} if tool == runtime_libs::TOOL)
+        matches!(self, Self::Genrule {tool, ..} if tool.as_ref() == runtime_libs::TOOL)
     }
     pub fn is_bundle(&self) -> bool {
-        matches!(self, Self::Genrule {tool, ..} if matches!(tool.as_str(), archive::BUNDLE | signing::BUNDLE))
+        matches!(self, Self::Genrule {tool, ..} if matches!(tool.as_ref(), archive::BUNDLE | signing::BUNDLE))
     }
     pub fn is_signing(&self) -> bool {
-        matches!(self, Self::Genrule {tool, ..} if matches!(tool.as_str(), signing::FILE | signing::BUNDLE))
+        matches!(self, Self::Genrule {tool, ..} if matches!(tool.as_ref(), signing::FILE | signing::BUNDLE))
     }
     pub fn is_package(&self) -> bool {
-        matches!(self, Self::Genrule {tool, ..} if matches!(tool.as_str(), archive::TOOL | signing::FILE))
+        matches!(self, Self::Genrule {tool, ..} if matches!(tool.as_ref(), archive::TOOL | signing::FILE))
     }
 
     pub fn tag(&self) -> &'static str {
@@ -234,14 +240,60 @@ pub struct Graph {
     // Capture each query operand before merging overlapping root selections.
     #[serde(skip)]
     pub query_roots: BTreeMap<String, Vec<String>>,
-    pub nodes: IndexMap<String, Rule>,
+    pub nodes: IndexMap<String, Arc<Rule>>,
     #[serde(skip)]
     pub edges: DiGraph<(), ()>,
     #[serde(skip)]
     actuals: Vec<NodeIndex>,
 }
 
+// Many rules expand from one command template. Intern the complete argument
+// list so an action clone needs only one reference count update for all args.
+// The lookup tables die with the loader. Only reachable rules keep the data.
+#[derive(Default)]
+struct StringPool {
+    ids: Rodeo,
+    // Rules outlive the loader and must own the original text for hashing.
+    strings: Vec<Arc<str>>,
+    arguments: HashSet<Arc<Vec<String>>>,
+}
+
+impl StringPool {
+    fn share(&mut self, kind: &mut Kind) {
+        let (tool, args, out) = match kind {
+            Kind::Genrule {
+                tool,
+                args: Arguments::Plain(args),
+                out,
+                ..
+            } => (tool, args, Some(out)),
+            Kind::ToolBuild {
+                tool, args, out, ..
+            } => (tool, args, out.as_mut()),
+            Kind::CommandRun { tool, args, .. } | Kind::CommandTest { tool, args, .. } => {
+                (tool, args, None)
+            }
+            _ => return,
+        };
+        for value in std::iter::once(tool).chain(out) {
+            let index = self.ids.get_or_intern(value.as_ref()).into_usize();
+            if let Some(text) = self.strings.get(index) {
+                *value = text.clone();
+            } else {
+                debug_assert_eq!(index, self.strings.len());
+                self.strings.push(value.clone());
+            }
+        }
+        if let Some(existing) = self.arguments.get(args) {
+            *args = existing.clone();
+        } else {
+            self.arguments.insert(args.clone());
+        }
+    }
+}
+
 struct Loader<'a> {
+    pool: StringPool,
     scripts: std::rc::Rc<frontend::Scripts>,
     fetch_sources: bool,
     defer_cargo: bool,
@@ -337,26 +389,28 @@ impl Loader<'_> {
                     );
                 }
             }
+            self.pool.share(&mut rule.kind);
             rule.prepare_edges(&name)?;
             if let Kind::Genrule {
                 tool, args, out, ..
             } = &rule.kind
-                && tool == runtime_libs::TOOL
+                && tool.as_ref() == runtime_libs::TOOL
             {
-                runtime_libs::validate(args, out, rule.deps.len())
+                runtime_libs::validate(&args.strings(), out, rule.deps.len())
                     .with_context(|| format!("app {name}"))?;
             }
             if let Kind::Genrule { tool, args, .. } = &rule.kind
-                && matches!(tool.as_str(), archive::TOOL | archive::BUNDLE)
+                && matches!(tool.as_ref(), archive::TOOL | archive::BUNDLE)
             {
-                archive::validate(args, &rule.srcs).with_context(|| format!("package {name}"))?;
+                archive::validate(&args.strings(), &rule.srcs)
+                    .with_context(|| format!("package {name}"))?;
             }
             if let Kind::Genrule {
                 tool, args, out, ..
             } = &rule.kind
                 && rule.kind.is_signing()
             {
-                signing::validate(tool, args, out, &rule.srcs)
+                signing::validate(tool, &args.strings(), out, &rule.srcs)
                     .with_context(|| format!("signing {name}"))?;
             }
             if let Some(cc) = rule.kind.cc() {
@@ -419,7 +473,8 @@ impl Loader<'_> {
                 &affected::Scope::default(),
                 self.release,
             )?;
-            for (name, mut rule) in host.nodes {
+            for (name, mut shared) in host.nodes {
+                let rule = Arc::make_mut(&mut shared);
                 for dep in &mut rule.deps {
                     dep.push_str("[host]");
                 }
@@ -432,7 +487,7 @@ impl Loader<'_> {
                 {
                     file.push_str("[host]");
                 }
-                self.graph.nodes.insert(format!("{name}[host]"), rule);
+                self.graph.nodes.insert(format!("{name}[host]"), shared);
             }
             self.graph.cargo_packages.extend(host.cargo_packages);
             self.graph.uv_packages.extend(host.uv_packages);
@@ -523,7 +578,7 @@ impl Loader<'_> {
                 }
             }
             pending.extend(rule.deps.iter().rev().cloned());
-            self.graph.nodes.insert(label, rule);
+            self.graph.nodes.insert(label, Arc::new(rule));
         }
         self.graph.nodes.sort_keys();
         self.graph.index_dependencies()
@@ -580,7 +635,7 @@ impl Graph {
             "--cargo-native requires one Cargo target"
         );
         let name = self.actual(&self.roots[0]).to_owned();
-        let root = self.nodes.get_mut(&name).unwrap();
+        let root = Arc::make_mut(self.nodes.get_mut(&name).unwrap());
         match &mut root.kind {
             Kind::CargoBinary(opts) | Kind::CargoLibrary(opts) => opts.direct = true,
             _ => bail!("--cargo-native requires a Cargo binary or library"),
@@ -603,6 +658,7 @@ impl Graph {
         let tests = op == "test";
         let workspace = workspace::load()?;
         let mut loader = Loader {
+            pool: StringPool::default(),
             scripts: frontend::Scripts::new(cross, release, &workspace, tests),
             release,
             defer_cargo: matches!(op, "build" | "run" | "package" | "inspect")
@@ -895,5 +951,51 @@ impl Graph {
         }
         trace::roots(&loader.graph.roots);
         Ok(loader.graph)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pooled_commands_are_isolated_when_cross_compiling() {
+        let command = || -> Rule {
+            serde_json::from_str(r#"{"name":"demo","kind":"tool_build","tool":"lis","args":["build"],"out":"demo","executable":true}"#).unwrap()
+        };
+        let mut host = command();
+        let mut target = command();
+        let mut pool = StringPool::default();
+        pool.share(&mut host.kind);
+        pool.share(&mut target.kind);
+        drop(pool);
+        let Kind::ToolBuild {
+            tool, args, out, ..
+        } = &host.kind
+        else {
+            unreachable!()
+        };
+        let Kind::ToolBuild {
+            tool: t,
+            args: a,
+            out: o,
+            ..
+        } = &target.kind
+        else {
+            unreachable!()
+        };
+        assert!(Arc::ptr_eq(tool, t) && Arc::ptr_eq(args, a));
+        assert!(Arc::ptr_eq(out.as_ref().unwrap(), o.as_ref().unwrap()));
+        assert_eq!(Arc::strong_count(args), 2);
+        Cross::new("x86_64-pc-windows-msvc", false, None)
+            .unwrap()
+            .configure("//:demo", &mut target)
+            .unwrap();
+        assert_eq!(host, command());
+        let Kind::ToolBuild { args, out, .. } = &target.kind else {
+            unreachable!()
+        };
+        assert_eq!(args.as_slice(), ["build", "--target", "windows/amd64"]);
+        assert_eq!(out.as_deref(), Some("demo.exe"));
     }
 }

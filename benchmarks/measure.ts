@@ -118,8 +118,8 @@ function measure(binary: string, count: number) {
 const [candidate, baseline] = process.argv.slice(2).map((p) => resolve(p));
 if (!candidate) throw Error("Usage: anvix run //benchmarks:bench -- CANDIDATE [BASE]");
 const rows = [
-  "| Targets | Scenario | Base ms | Wall ms | Change | Engine ms | Peak MiB | Queue ms (sum) | Runs | Restores |",
-  "|---:|:---|---:|---:|---:|---:|---:|---:|---:|---:|",
+  "| Targets | Scenario | Base ms | Wall ms | Change | Engine ms | Base peak MiB | Peak MiB | Queue ms (sum) | Runs | Restores |",
+  "|---:|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
 ];
 for (const n of [100, 1000, 10000]) {
   const base = baseline ? measure(baseline, n) : undefined;
@@ -127,7 +127,7 @@ for (const n of [100, 1000, 10000]) {
     const before = base?.[i]?.wall;
     const delta = before ? ((m.wall / before - 1) * 100).toFixed(1) + "%" : "-";
     rows.push(
-      `| ${n} | ${m.scenario} | ${before?.toFixed(2) ?? "-"} | ${m.wall.toFixed(2)} | ${delta} | ${m.engine.toFixed(2)} | ${m.peak.toFixed(1)} | ${m.queue.toFixed(2)} | ${m.runs} | ${m.restores} |`,
+      `| ${n} | ${m.scenario} | ${before?.toFixed(2) ?? "-"} | ${m.wall.toFixed(2)} | ${delta} | ${m.engine.toFixed(2)} | ${base?.[i]?.peak.toFixed(1) ?? "-"} | ${m.peak.toFixed(1)} | ${m.queue.toFixed(2)} | ${m.runs} | ${m.restores} |`,
     );
   }
 }
