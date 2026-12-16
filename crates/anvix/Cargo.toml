@@ -22,7 +22,7 @@ anyhow.workspace = true
 cargo_metadata = "0.23.1"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 blake3.workspace = true
-notify = { version = "8.2", default-features = false, features = ["macos_kqueue"] }
+notify = { version = "9.0", default-features = false, features = ["macos_kqueue"] }
 rayon.workspace = true
 tempfile.workspace = true
 dice = { git = "https://github.com/facebook/buck2", rev = "7e13feff11289c4564c0d6b23649c09227af1bd0" }
