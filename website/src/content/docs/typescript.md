@@ -21,7 +21,7 @@ rustBinary({ name: "cli", package: "cli" });
 
 | 模块                                                  | 导出的规则                                  |
 | ----------------------------------------------------- | ------------------------------------------- |
-| `anvix/core` | `genRule`, `glob`, `fileGroup`, `alias`, `packageDefaults`, `rule`, `toolBuild`, `commandRun`, `commandTest`, `Artifact`, `Provider`, `Label` |
+| `anvix/core` | `genRule`, `glob`, `fileGroup`, `alias`, `packageDefaults`, `rule`, `toolBuild`, `commandRun`, `commandTest`, `Artifact`, `Executable`, `Provider`, `Label` |
 | `anvix/npm` | `npm` |
 | `anvix/test` | `ruleTest`, `test`, `it`, `describe`, `expect`, `mock`, `spyOn` |
 | `anvix/testing` | `analyze` |
@@ -29,15 +29,41 @@ rustBinary({ name: "cli", package: "cli" });
 | `anvix/platform` | `host`, `target`, `config` |
 | `anvix/workspace` | `workspace`, `jsWorkspace`, `packageScript`, `cache` |
 | `anvix/scripts` | `scriptRun`, `scriptTest` |
+| `anvix/native` | `native`、`library`、`sysroot` |
 | `anvix/cc`                                            | `binary`、`library`、`shared`、`test`       |
+| `anvix/docker`                                        | `docker.file`, `build`, `save`, `archive`    |
 | `anvix/cargo`                                         | `workspace`、`binary`、`library`、`test`    |
 | `anvix/uv`                                            | `workspace`、`sync`、`wheel`、`run`、`test` |
 | `anvix/lisette` | `binary`, `library`, `check`, `test` |
-| `anvix/go`、`anvix/zig`、`anvix/dart`、`anvix/dotnet` | `binary`、`test`                            |
+| `anvix/zig` | `zig`、`toolchain`、`binary`、`test` |
+| `anvix/go`、`anvix/dart`、`anvix/dotnet` | `binary`、`test`                            |
 | `anvix/java`                                          | `binary`                                    |
 | `anvix/proto`                                         | `descriptor`                                |
 
 旧脚本可以用别名保留调用方式，例如 `import { binary as ccBinary } from "anvix/cc"`。在 `rules/*.ts` 内用 `import type { Artifact, Provider } from "anvix/core"` 导入类型。小写 `build.ts` 从 `anvix/legacy` 导入 `build`。升级后运行 `anvix tsconfig` 刷新编辑器配置。
+
+## 把二进制产物用作工具
+
+Rust、C/C++、Go、Zig、Dart、Lisette、Java 和 .NET 的二进制规则都返回 `Executable`。它在 `Artifact` 上增加两个方法，同一个函数可以接收不同语言构建的程序。自定义 `toolBuild` 需声明输出并设置 `executable: true`。
+
+```ts title="BUILD.ts"
+import { type Executable } from "anvix/core";
+import { binary } from "anvix/go";
+
+function schemaTasks(generator: Executable) {
+  generator.run({ name: "verify", args: ["verify"] });
+  return generator.generate({
+    name: "schema",
+    srcs: ["schema.toml"],
+    args: ["generate", "{src:0}", "--output", "{out}"],
+    out: "schema.json",
+  });
+}
+
+const schema = schemaTasks(binary({ name: "codegen", pkg: "./cmd/codegen" }));
+```
+
+用 `anvix run :verify` 显式执行命令。用 `anvix build :schema` 生成文件，其他规则可以直接使用返回的 Artifact。要正确复用缓存，需声明生成器读取的所有输入。Anvix 会使用 Java 和 .NET 规则声明的启动器，交叉编译时为宿主机构建生成工具。Rust 用法见 [Cargo 与 xtask](/cargo/)。
 
 ## 在构建规则中使用 npm 包
 

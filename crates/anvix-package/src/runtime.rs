@@ -30,6 +30,8 @@ struct Policy {
     exclude: Vec<String>,
     strict: bool,
     pinned: bool,
+    #[serde(rename = "maxGlibc")]
+    max_glibc: Option<String>,
 }
 
 fn parse(args: &[String]) -> Result<Policy> {
@@ -55,6 +57,10 @@ pub fn validate(args: &[String], out: &str, count: usize) -> Result<()> {
 
 fn validated(args: &[String], count: usize) -> Result<Policy> {
     let p = parse(args)?;
+    if let Some(version) = &p.max_glibc {
+        ensure!(p.os == "linux", "maxGlibc requires Linux");
+        glibc_limit(version)?;
+    }
     ensure!(
         count == 1 + p.groups.len() + usize::from(p.pinned),
         "invalid app output or dependencies"
@@ -106,16 +112,80 @@ struct Binary {
     imports: Vec<String>,
     paths: Vec<String>,
 }
-fn read(path: &Path) -> Result<Binary> {
+fn glibc_limit(version: &str) -> Result<u16> {
+    version
+        .strip_prefix("2.")
+        .and_then(|v| v.parse::<u16>().ok())
+        .filter(|minor| version == format!("2.{minor}"))
+        .with_context(|| format!("invalid maxGlibc {version}, expected 2.MINOR"))
+}
+
+// Inspect version *requirements*, not definitions exported by the library.
+fn check_glibc(elf: &goblin::elf::Elf<'_>, limit: u16, path: &Path) -> Result<()> {
+    use goblin::elf::symver::VER_FLG_WEAK;
+    let mut count = 0;
+    for need in elf.verneed.iter().flat_map(|section| section.iter()) {
+        count += 1;
+        let mut entries = 0;
+        for aux in need.iter() {
+            entries += 1;
+            if aux.vna_flags & VER_FLG_WEAK != 0 {
+                continue;
+            }
+            let name = elf
+                .dynstrtab
+                .get_at(aux.vna_name)
+                .context("invalid ELF version name")?;
+            let Some(version) = name.strip_prefix("GLIBC_") else {
+                continue;
+            };
+            let required = match version {
+                "ABI_DT_RELR" => (36, 0),
+                _ => {
+                    let v = version.strip_prefix("2.").with_context(|| {
+                        format!("{}: unsupported requirement {name}", path.display())
+                    })?;
+                    let (minor, patch) = v.split_once('.').unwrap_or((v, "0"));
+                    (minor.parse::<u16>()?, patch.parse::<u16>()?)
+                }
+            };
+            ensure!(
+                required <= (limit, 0),
+                "{} requires {name}, exceeds maxGlibc 2.{limit}",
+                path.display()
+            );
+        }
+        ensure!(
+            entries == need.vn_cnt,
+            "incomplete ELF version requirements in {}",
+            path.display()
+        );
+    }
+    if let Some(dynamic) = &elf.dynamic {
+        ensure!(
+            count == dynamic.info.verneednum,
+            "missing ELF version requirements in {}",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+fn read(path: &Path, limit: Option<u16>) -> Result<Binary> {
     use goblin::{Object, mach::Mach};
     let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
     let (abi, imports, paths) =
         match Object::parse(&bytes).with_context(|| format!("parse {}", path.display()))? {
-            Object::Elf(e) => (
-                Abi("linux", e.header.e_machine.into(), e.is_64, e.little_endian),
-                e.libraries,
-                [e.rpaths, e.runpaths].concat(),
-            ),
+            Object::Elf(e) => {
+                if let Some(limit) = limit {
+                    check_glibc(&e, limit, path)?;
+                }
+                (
+                    Abi("linux", e.header.e_machine.into(), e.is_64, e.little_endian),
+                    e.libraries,
+                    [e.rpaths, e.runpaths].concat(),
+                )
+            }
             Object::PE(p) => (
                 Abi(
                     "windows",
@@ -257,6 +327,7 @@ fn sdk_file(marker: &Path, dir: &str, name: &str, windows: bool) -> Result<PathB
 }
 pub fn build(run: Run, args: &[String], deps: &[PathBuf], tool: &Path, dest: &Path) -> Result<()> {
     let p = validated(args, deps.len())?;
+    let limit = p.max_glibc.as_deref().map(glibc_limit).transpose()?;
     let classifier = Classifier::new(&p)?;
     let root = dest.parent().context("missing app output directory")?;
     let windows = p.os == "windows";
@@ -275,7 +346,7 @@ pub fn build(run: Run, args: &[String], deps: &[PathBuf], tool: &Path, dest: &Pa
     while let Some(relative) = queue.pop_front() {
         let main = relative == binary;
         let path = root.join(&relative);
-        let object = read(&path)?;
+        let object = read(&path, limit)?;
         ensure!(
             object.abi.0 == p.os && abi.as_ref().is_none_or(|a| a == &object.abi),
             "incompatible binary {relative}"
@@ -342,7 +413,7 @@ pub fn build(run: Run, args: &[String], deps: &[PathBuf], tool: &Path, dest: &Pa
                 cmd.arg("-change").arg(from).arg(to);
             }
             run(cmd.arg(&path))?;
-            let staged = read(&path)?;
+            let staged = read(&path, limit)?;
             ensure!(
                 changes.iter().all(|(_, to)| staged.imports.contains(to)),
                 "invalid install names in {relative}"
@@ -350,7 +421,7 @@ pub fn build(run: Run, args: &[String], deps: &[PathBuf], tool: &Path, dest: &Pa
         } else if p.os == "linux" && (!p.groups.is_empty() || p.pinned) {
             let rpath = if main { "$ORIGIN/../lib" } else { "$ORIGIN" };
             run(Command::new(patch).args(["--set-rpath", rpath]).arg(&path))?;
-            let staged = read(&path)?;
+            let staged = read(&path, limit)?;
             ensure!(
                 staged.paths == [rpath] && staged.imports == object.imports,
                 "invalid relocated ELF {relative}"
@@ -387,7 +458,7 @@ pub fn inspect(path: &Path, staged: bool) -> Result<Report> {
         serde_json::from_slice(&fs::read(path.with_file_name("libraries.json"))?)?
     } else {
         let binary = path.file_name().unwrap().to_string_lossy().into_owned();
-        let libraries = read(path)?
+        let libraries = read(path, None)?
             .imports
             .into_iter()
             .map(|name| Library {

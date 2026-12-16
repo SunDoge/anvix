@@ -1,3 +1,4 @@
+import type { NativeInputs } from "./native.ts";
 import {
   TargetTag,
   batchTarget,
@@ -12,6 +13,24 @@ export type Label = `:${string}` | `//${string}:${string}`;
 export interface Artifact {
   readonly label: Label;
 }
+/** Binary artifact usable directly as a command or a cached generator. */
+export interface Executable extends Artifact {
+  run(options: Omit<ToolCommand, "tool">): void;
+  generate(options: Omit<GenRuleOptions, "tool">): Artifact;
+}
+
+function executable(binary: Artifact): Executable {
+  return {
+    ...binary,
+    run(action) {
+      commandRun({ ...action, tool: binary });
+    },
+    generate(action) {
+      return genRule({ ...action, tool: binary });
+    },
+  };
+}
+
 export type Dependency = Label | Artifact;
 export type Provider<T extends object> = Artifact & Readonly<T>;
 
@@ -31,7 +50,17 @@ export interface Target {
 export interface OutputFile {
   readonly path: string;
 }
+/** A successful, output-free build step. Cannot be passed as a file. */
+export interface BuildStep {
+  readonly step: Label;
+}
+export type Prerequisite = Label | BuildStep;
+export function prerequisite(dep: Prerequisite) {
+  return reference(typeof dep === "string" ? dep : dep.step);
+}
 export interface Action extends Target {
+  after?: readonly Prerequisite[];
+  native?: NativeInputs;
   tool: string | Artifact;
   args: readonly (string | Artifact | OutputFile)[];
   out: string | OutputFile;
@@ -106,7 +135,13 @@ export function alias(
   return emitTarget("alias", { ...target, deps: [actual] });
 }
 
-export function emitTarget(kind: string, target: Target & { hdrs?: readonly Source[] }): Artifact {
+type TargetDeclaration = Target & { hdrs?: readonly Source[] };
+export function emitTarget(
+  kind: "cargo_binary" | "cc_binary",
+  target: TargetDeclaration,
+): Executable;
+export function emitTarget(kind: string, target: TargetDeclaration): Artifact;
+export function emitTarget(kind: string, target: TargetDeclaration): Artifact {
   const deps = (target.deps ?? []).map(reference);
   emit({
     ...target,
@@ -116,7 +151,8 @@ export function emitTarget(kind: string, target: Target & { hdrs?: readonly Sour
     srcs: target.srcs?.map(reference),
     hdrs: target.hdrs?.map(reference),
   });
-  return { label: `:${target.name}` };
+  const artifact: Artifact = { label: `:${target.name}` };
+  return kind === "cargo_binary" || kind === "cc_binary" ? executable(artifact) : artifact;
 }
 
 function command(kind: string, options: Omit<Action, "out"> & { out?: string | OutputFile }) {
@@ -128,6 +164,7 @@ function command(kind: string, options: Omit<Action, "out"> & { out?: string | O
   };
   const lowered = {
     ...rest,
+    after: options.after?.map(prerequisite),
     tool: typeof tool === "string" ? tool : reference(tool),
     args: args.map((arg) => {
       if (typeof arg === "string") return arg;
@@ -274,23 +311,19 @@ export function rule<
 // Native tools own their incremental state. A declared output is snapshotted
 // with its siblings, so a .NET assembly retains its runtime configuration.
 export type ToolCommand = Omit<Action, "out">;
-export function toolBuild(
-  options: ToolCommand & {
-    out: string;
-    executable?: boolean;
-    launcher?: readonly [string, ...string[]];
-  },
-): Artifact;
-export function toolBuild(options: ToolCommand): void;
-export function toolBuild(
-  options: ToolCommand & {
-    out?: string;
-    executable?: boolean;
-    launcher?: readonly [string, ...string[]];
-  },
-): Artifact | void {
+type ToolOutput = ToolCommand & {
+  package?: boolean;
+  out: string;
+  executable?: boolean;
+  launcher?: readonly [string, ...string[]];
+};
+export function toolBuild(options: ToolOutput & { executable: true }): Executable;
+export function toolBuild(options: ToolOutput): Artifact;
+export function toolBuild(options: ToolCommand): BuildStep;
+export function toolBuild(options: ToolOutput | ToolCommand): Artifact | BuildStep {
   const result = command("tool_build", options);
-  if (options.out !== undefined) return result;
+  if ("out" in options) return options.executable ? executable(result) : result;
+  return { step: result.label };
 }
 export function commandRun(options: ToolCommand): void {
   command("command_run", options);

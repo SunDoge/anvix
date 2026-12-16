@@ -15,6 +15,42 @@ anvix test :all             # All members
 
 Binaries use `:bin` or `:package.bin` on conflicts. Packages have `:package.test` and libraries also have `:package.lib`. With no root label, build and test honor `default-members` and run uses `default-run` to select a unique program. Find labels with query. Release is the default. Pass `--debug` for dev.
 
+## Run xtask or another Cargo tool
+
+Use `binary` from `anvix/cargo` or `rust.binary` from `anvix/rust`. This example assumes a standalone project with its own lockfile and two subcommands. For a workspace member, point to the workspace manifest and set `package`. Use `bin` to disambiguate binaries.
+
+```ts title="BUILD.ts"
+import { binary } from "anvix/cargo";
+
+const xtask = binary({
+  name: "xtask",
+  manifest: "xtask/Cargo.toml",
+  locked: true,
+});
+
+xtask.run({
+  name: "bindings",
+  args: ["bindings"],
+});
+
+const schema = xtask.generate({
+  name: "schema",
+  srcs: ["schema.toml"],
+  args: ["schema", "{src:0}", "--output", "{out}"],
+  out: "schema.rs",
+});
+```
+
+```sh
+anvix run :bindings
+anvix run :xtask -- bindings
+anvix build :schema
+```
+
+- `run` declares an explicit command for in-place updates. The first two commands above are alternatives. The first runs with the declaring package as its working directory. Pass extra arguments after `--`. Anvix runs the program on every invocation, even when its binary is cached.
+- `generate` returns an Artifact you can pass to another rule. The tool must write to `{out}`. Declare all inputs including transitive headers, SDK dependencies and relevant environment variables. Anvix can then reuse the result when the binary and declared inputs are unchanged.
+- The binary implements the shared `Executable` interface and is an Artifact accepted by `genRule` and `commandRun`. Set build-time `env` and `deps` on the tool, and runtime ones on the action. When cross-compiling a generated target, Anvix builds its tool for the host. Pass the desired output platform to your generator explicitly if needed.
+
 ## Local iteration
 
 ```sh

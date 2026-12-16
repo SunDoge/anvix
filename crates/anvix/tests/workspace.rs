@@ -756,3 +756,237 @@ echo go version go1.26.7"#,
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn imported_scripts_preserve_arguments_order_and_cache_inputs() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    tool(d, "bin/bun", r#"echo "$*" >> "$ROOT/runner""#);
+    tool(
+        d,
+        "node_modules/.bin/record",
+        r#"
+printf '[%s]' "$@" >> log
+test "$1" != fail
+mkdir -p dist
+echo "$1" >dist/result"#,
+    );
+    let build = r#"import {jsWorkspace} from "anvix/workspace";
+import {toolBuild} from "anvix/core";
+const ws=jsWorkspace({manager:"bun"});
+const prepare=toolBuild({name:"prepare",tool:"sh",args:["-c","echo prep >> steps"]});
+ws.task("build-crypto",{script:"build:crypto",parse:true,inputs:["package.json"],outputs:["dist/**"],after:[prepare]});
+ws.task("original",{script:"build:crypto",cache:false});
+ws.service("preview",{script:"serve:crypto"});
+"#;
+    fs::write(d.join("BUILD.ts"), build).unwrap();
+    let manifest = |nested: &str| {
+        fs::write(
+            d.join("package.json"),
+            serde_json::json!({"scripts":{
+                "build:crypto":r#"bun run i18n&&record "A && B" 'x y' "" && record end"#,
+                "serve:crypto":"vite dev",
+                "i18n":"bun run 'locale:gen'",
+                "locale:gen":nested,
+            }})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    manifest("record first");
+    let plan = cli(d, &["plan", ":build-crypto"], true);
+    assert!(plan.contains("A && B") && plan.contains("first"), "{plan}");
+    assert!(!d.join("steps").exists() && !d.join("log").exists() && !d.join("runner").exists());
+    let build = |ok| cli(d, &["build", ":build-crypto"], ok);
+    build(true);
+    fs::remove_file(d.join("dist/result")).unwrap();
+    build(true);
+    assert_eq!(fs::read_to_string(d.join("steps")).unwrap(), "prep\nprep\n");
+    assert_eq!(fs::read_to_string(d.join("dist/result")).unwrap(), "end\n");
+    let log = || fs::read_to_string(d.join("log")).unwrap();
+    assert_eq!(log(), "[first][A && B][x y][][end]");
+    manifest("record changed");
+    build(true);
+    assert!(log().ends_with("[changed][A && B][x y][][end]"));
+    manifest("record fail");
+    build(false);
+    assert!(log().ends_with("[fail]"));
+    cli(d, &["build", ":original"], true);
+    assert_eq!(
+        fs::read_to_string(d.join("runner")).unwrap(),
+        "run build:crypto\n"
+    );
+    cli(d, &["run", ":preview", "--", "--port", "4321"], true);
+    assert!(
+        fs::read_to_string(d.join("runner"))
+            .unwrap()
+            .ends_with("run serve:crypto --port 4321\n")
+    );
+    for (nested, expected) in [
+        ("bun run build:crypto", "script cycle"),
+        ("bun run unknown", "missing package.json script unknown"),
+        ("record prefix | cat", "unsupported shell syntax"),
+        ("record $HOME", "unsupported shell expansion"),
+        ("record 'abc", "unterminated quote"),
+        ("record ok &&", "empty command"),
+    ] {
+        manifest(nested);
+        let diag = cli(d, &["plan", ":build-crypto"], false);
+        assert!(diag.contains(expected), "{diag}");
+    }
+    fs::write(
+        d.join("package.json"),
+        r#"{"scripts":{"serve:crypto":"vite dev"}}"#,
+    )
+    .unwrap();
+    assert!(cli(d, &["check"], false).contains("missing package.json script build:crypto"));
+    #[cfg(target_os = "linux")]
+    cli(d, &["daemon", "stop"], true);
+}
+
+#[test]
+fn output_free_steps_gate_commands_without_taking_artifact_slots() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let body = r#"import {toolBuild,genRule,commandRun} from "anvix/core";
+const i18n=toolBuild({name:"i18n",tool:"sh",args:["-c","echo i18n >> log; test ! -e fail"]});
+const check=toolBuild({name:"check",tool:"sh",args:["-c","echo check >> log"],after:[i18n]});
+const file=genRule({name:"data",tool:"touch",args:["{out}"],out:"data"});
+commandRun({name:"app",tool:"sh",args:["-c",'test -f "$1" && echo app >> log',"app","{dep:0}"],deps:[file],after:[check]});"#;
+    fs::write(d.join("BUILD.ts"), body).unwrap();
+    cli(d, &["run", ":app"], true);
+    fs::write(d.join("fail"), "").unwrap();
+    cli(d, &["run", ":app"], false);
+    assert_eq!(
+        fs::read_to_string(d.join("log")).unwrap(),
+        "i18n\ncheck\napp\ni18n\n"
+    );
+    fs::write(
+        d.join("BUILD.ts"),
+        body.replace("name:\"i18n\"", "name:\"i18n\",after:[\":check\"]"),
+    )
+    .unwrap();
+    assert!(cli(d, &["plan", ":app"], false).contains("cycle"));
+    #[cfg(target_os = "linux")]
+    cli(d, &["daemon", "stop"], true);
+}
+
+#[test]
+fn docker_buildx_load_and_export_are_distinct() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    tool(
+        d,
+        "bin/docker",
+        r#"
+printf '%s\n' "$@" >> "$ROOT/log"
+test "$1" = buildx && test "$2" = build
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --file) shift; grep -q 'FROM scratch' "$1" ;;
+    --build-context) shift; test -f "${1#app=}/hello" ;;
+    --output) shift; printf '%s' "${1%,dest=*}" > "${1#*,dest=}" ;;
+  esac
+  shift
+done"#,
+    );
+    fs::create_dir(d.join("image")).unwrap();
+    fs::write(d.join("BUILD.ts"), r#"import { docker } from "anvix/docker";
+import { genRule, toolBuild } from "anvix/core";
+const hello = genRule({name:"hello", tool:"anvix:write-file", args:["hello"], out:"hello"});
+const dockerfile = docker.file({name:"recipe", content:"FROM scratch\nCOPY --from=app /hello /hello\n"});
+const config = { tag:"demo:test", context:"image", dockerfile, contexts:{app:{directoryOf:hello}},
+  buildArgs:{GREETING:"hello world; $(touch injected)"}, labels:{"org.example":"demo"}, target:"final", platform:"linux/amd64" } as const;
+const image = docker.build({...config,name:"image",pull:true,noCache:true});
+toolBuild({name:"verify",after:[image],tool:"test",args:["-s","log"]});
+docker.archive({...config,name:"export",out:"demo.tar",format:"docker"});
+docker.archive({...config,name:"oci",out:"oci.tar",format:"oci",builder:"remote"});"#).unwrap();
+    cli(d, &["check"], true);
+    assert!(!d.join("log").exists());
+    for _ in 0..2 {
+        cli(d, &["build", ":verify"], true);
+    }
+    let log = fs::read_to_string(d.join("log")).unwrap();
+    assert_eq!(log.matches("--load\n").count(), 2);
+    assert!(log.contains("--tag\ndemo:test\n--target\nfinal\n--platform\nlinux/amd64\n"));
+    assert!(log.contains("--pull\n--no-cache\n--build-arg\nGREETING=hello world; $(touch injected)\n--label\norg.example=demo\n"));
+    assert!(log.ends_with("\nimage\n"));
+    assert!(!d.join("injected").exists());
+    cli(
+        d,
+        &[
+            "package",
+            "--out-dir",
+            "release",
+            "--checksums",
+            "sha256,blake3",
+        ],
+        true,
+    );
+    for (file, format) in [("demo", "docker"), ("oci", "oci")] {
+        let path = format!("release/{file}.tar");
+        assert_eq!(
+            fs::read_to_string(d.join(&path)).unwrap(),
+            format!("type={format}")
+        );
+        for ext in ["sha256", "blake3"] {
+            assert!(d.join(format!("{path}.{ext}")).is_file());
+        }
+    }
+    assert_eq!(
+        fs::read_to_string(d.join("log"))
+            .unwrap()
+            .matches("--load\n")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn docker_rejects_invalid_output_modes_before_execution() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    for rule in [
+        r#"docker.build({name:"x",tag:"demo",out:"demo.tar"})"#,
+        r#"docker.archive({name:"x",tag:"demo",format:"registry",out:"demo.tar"})"#,
+    ] {
+        fs::write(
+            d.join("BUILD.ts"),
+            format!(r#"import {{docker}} from "anvix/docker"; {rule};"#),
+        )
+        .unwrap();
+        assert!(cli(d, &["check"], false).contains("TS"));
+    }
+}
+
+#[test]
+fn docker_save_builds_the_local_image_before_packaging() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    tool(
+        d,
+        "bin/docker",
+        r#"
+case "$1" in
+  buildx)
+    test "$*" = "buildx build --load --tag demo:local --file image/Customfile image"
+    touch loaded ;;
+  image)
+    test -f loaded
+    test "$2" = save && test "$3" = --output && test "$5" = demo:local
+    echo demo > "$4" ;;
+  *) exit 1 ;;
+esac"#,
+    );
+    fs::create_dir(d.join("image")).unwrap();
+    fs::write(d.join("image/Customfile"), "FROM scratch\n").unwrap();
+    fs::write(d.join("BUILD.ts"),r#"import {docker} from "anvix/docker";
+const image = docker.build({name:"image",tag:"demo:local",context:"image",dockerfile:"image/Customfile"});
+docker.save({name:"tar",image,out:"image.tar"});"#).unwrap();
+    cli(d, &["package", ":tar"], true);
+    assert_eq!(
+        fs::read_to_string(d.join("dist/image.tar")).unwrap(),
+        "demo\n"
+    );
+    assert!(d.join("dist/image.tar.sha256").is_file());
+}

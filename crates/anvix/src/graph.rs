@@ -14,6 +14,10 @@ use std::{
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Allocative)]
 pub struct Rule {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<Box<native::Spec>>,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub cross: Option<Cross>,
     pub name: String,
@@ -29,7 +33,16 @@ pub struct Rule {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Allocative)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ZigCc {
+    pub target: String,
+    pub glibc: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Allocative)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Cc {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zig: Option<ZigCc>,
     #[serde(default)]
     pub flags: Vec<String>,
     #[serde(default)]
@@ -83,6 +96,8 @@ pub enum Kind {
         tool: Arc<str>,
         args: Arc<Vec<String>>,
         out: Option<Arc<str>>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        package: bool,
         #[serde(default)]
         executable: bool,
         #[serde(default)]
@@ -128,7 +143,16 @@ impl Kind {
         matches!(self, Self::Genrule {tool, ..} if tool.as_ref() == deploy::TOOL)
     }
     pub fn is_package(&self) -> bool {
-        self.is_builtin_package() || matches!(self, Self::Genrule { package: true, .. })
+        self.is_builtin_package()
+            || matches!(
+                self,
+                Self::Genrule { package: true, .. }
+                    | Self::ToolBuild {
+                        package: true,
+                        out: Some(_),
+                        ..
+                    }
+            )
     }
     // Only built-in packagers have positional inputs and emit a checksum themselves.
     pub fn is_builtin_package(&self) -> bool {
@@ -450,11 +474,13 @@ impl Loader<'_> {
             }
             if let Kind::ToolBuild {
                 out,
+                package,
                 executable,
                 launcher,
                 ..
             } = &rule.kind
             {
+                ensure!(!package || out.is_some(), "{name} needs a package output");
                 ensure!(
                     !executable || out.is_some(),
                     "{name} needs an executable output"
@@ -487,7 +513,12 @@ impl Loader<'_> {
             )?;
             for (name, mut shared) in host.nodes {
                 let rule = Arc::make_mut(&mut shared);
-                for dep in &mut rule.deps {
+                if let Some(inputs) = &mut rule.native {
+                    for sdk in inputs.labels() {
+                        sdk.push_str("[host]");
+                    }
+                }
+                for dep in rule.deps.iter_mut().chain(&mut rule.after) {
                     dep.push_str("[host]");
                 }
                 let headers = rule.kind.cc_mut().into_iter().flat_map(|cc| &mut cc.hdrs);
@@ -551,26 +582,37 @@ impl Loader<'_> {
                 .get(name)
                 .with_context(|| format!("unknown target {name}"))?
                 .clone();
-            if let Some(opts) = rule.kind.cargo()
-                && let Some(cargo::Builder::Zigbuild { glibc }) = &opts.builder
-            {
+            let zig = if let Some(cc) = rule.kind.cc() {
+                cc.zig
+                    .as_ref()
+                    .map(|z| (Some(z.target.as_str()), Some(z.glibc.as_str())))
+            } else {
+                rule.kind
+                    .cargo()
+                    .and_then(|opts| match opts.builder.as_ref()? {
+                        cargo::Builder::Zigbuild { glibc } => {
+                            Some((opts.target.as_deref(), glibc.as_deref()))
+                        }
+                    })
+            };
+            if let Some((declared, glibc)) = zig {
                 let target = self
                     .cross
                     .map(|c| c.target.as_str())
-                    .or(opts.target.as_deref())
+                    .or(declared)
                     .context("zigbuild requires a target in BUILD.ts or --target")?;
-                let requested = self.cross.and_then(|c| c.glibc.as_ref());
+                ensure!(
+                    declared.is_none_or(|t| t == target),
+                    "{name}: declared target conflicts with --target {target}"
+                );
+                let requested = self.cross.and_then(|c| c.glibc.as_deref());
                 if let (Some(cli), Some(version)) = (requested, glibc) {
                     ensure!(
                         cli == version,
                         "{name}: glibc {version} conflicts with requested {cli}"
                     );
                 }
-                let cross = Cross::new(
-                    target,
-                    true,
-                    glibc.as_ref().or(requested).map(String::as_str),
-                )?;
+                let cross = Cross::new(target, true, glibc.or(requested))?;
                 cross.validate("build")?;
                 cross.configure(name, &mut rule)?;
             } else if let Some(cross) = self.cross {
@@ -589,7 +631,7 @@ impl Loader<'_> {
                     *dep = self.host_tool(dep)?;
                 }
             }
-            pending.extend(rule.deps.iter().rev().cloned());
+            pending.extend(rule.deps.iter().chain(&rule.after).rev().cloned());
             self.graph.nodes.insert(label, Arc::new(rule));
         }
         self.graph.nodes.sort_keys();

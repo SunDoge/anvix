@@ -12,6 +12,7 @@ mod frontend;
 mod graph;
 mod incremental;
 mod js;
+mod native;
 mod packaging;
 mod projects;
 mod query;

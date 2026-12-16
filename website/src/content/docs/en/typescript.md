@@ -21,7 +21,7 @@ rustBinary({ name: "cli", package: "cli" });
 
 | Module                                                | Exported rules                              |
 | ----------------------------------------------------- | ------------------------------------------- |
-| `anvix/core` | `genRule`, `glob`, `fileGroup`, `alias`, `packageDefaults`, `rule`, `toolBuild`, `commandRun`, `commandTest`, `Artifact`, `Provider`, `Label` |
+| `anvix/core` | `genRule`, `glob`, `fileGroup`, `alias`, `packageDefaults`, `rule`, `toolBuild`, `commandRun`, `commandTest`, `Artifact`, `Executable`, `Provider`, `Label` |
 | `anvix/npm` | `npm` |
 | `anvix/test` | `ruleTest`, `test`, `it`, `describe`, `expect`, `mock`, `spyOn` |
 | `anvix/testing` | `analyze` |
@@ -29,15 +29,41 @@ rustBinary({ name: "cli", package: "cli" });
 | `anvix/platform` | `host`, `target`, `config` |
 | `anvix/workspace` | `workspace`, `jsWorkspace`, `packageScript`, `cache` |
 | `anvix/scripts` | `scriptRun`, `scriptTest` |
+| `anvix/native` | `native`, `library`, `sysroot` |
 | `anvix/cc`                                            | `binary`, `library`, `shared`, `test`       |
+| `anvix/docker`                                        | `docker.file`, `build`, `save`, `archive`    |
 | `anvix/cargo`                                         | `workspace`, `binary`, `library`, `test`    |
 | `anvix/uv`                                            | `workspace`, `sync`, `wheel`, `run`, `test` |
 | `anvix/lisette` | `binary`, `library`, `check`, `test` |
-| `anvix/go`, `anvix/zig`, `anvix/dart`, `anvix/dotnet` | `binary`, `test`                            |
+| `anvix/zig` | `zig`, `toolchain`, `binary`, `test` |
+| `anvix/go`, `anvix/dart`, `anvix/dotnet` | `binary`, `test`                            |
 | `anvix/java`                                          | `binary`                                    |
 | `anvix/proto`                                         | `descriptor`                                |
 
 To migrate an existing name, use an alias such as `import { binary as ccBinary } from "anvix/cc"`. Inside `rules/*.ts`, import types with `import type { Artifact, Provider } from "anvix/core"`. Lowercase `build.ts` imports `build` from `anvix/legacy`. Run `anvix tsconfig` to refresh editor settings.
+
+## Use a binary as a tool
+
+The binary rules for Rust, C/C++, Go, Zig, Dart, Lisette, Java and .NET return an `Executable`. This extends `Artifact` with two methods, so a helper can accept a program built in any of these languages. For a custom tool build, declare an output and set `executable: true`.
+
+```ts title="BUILD.ts"
+import { type Executable } from "anvix/core";
+import { binary } from "anvix/go";
+
+function schemaTasks(generator: Executable) {
+  generator.run({ name: "verify", args: ["verify"] });
+  return generator.generate({
+    name: "schema",
+    srcs: ["schema.toml"],
+    args: ["generate", "{src:0}", "--output", "{out}"],
+    out: "schema.json",
+  });
+}
+
+const schema = schemaTasks(binary({ name: "codegen", pkg: "./cmd/codegen" }));
+```
+
+Use `anvix run :verify` for an explicit invocation. Use `anvix build :schema` to generate a file and pass the returned Artifact to other rules. Declare all generator inputs for correct caching. Anvix uses the declared launcher for Java and .NET and builds generator dependencies for the host during cross-compilation. See [Cargo and xtask](/en/cargo/) for a Rust example.
 
 ## Use npm packages in build rules
 

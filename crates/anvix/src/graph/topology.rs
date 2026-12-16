@@ -22,15 +22,20 @@ impl Graph {
     // Rebuild after pruning, which can change those positions.
     pub(super) fn index_dependencies(&mut self) -> Result<()> {
         let count = self.nodes.len();
-        let mut edges =
-            DiGraph::with_capacity(count, self.nodes.values().map(|r| r.deps.len()).sum());
+        let mut edges = DiGraph::with_capacity(
+            count,
+            self.nodes
+                .values()
+                .map(|r| r.deps.len() + r.after.len())
+                .sum(),
+        );
         for _ in 0..count {
             edges.add_node(());
         }
         // petgraph prepends edges. Reverse both loops so outgoing neighbors
         // follow declaration order and incoming neighbors follow label order.
         for (i, rule) in self.nodes.values().enumerate().rev() {
-            for dep in rule.deps.iter().rev() {
+            for dep in rule.deps.iter().chain(&rule.after).rev() {
                 edges.add_edge(NodeIndex::new(i), self.id(dep), ());
             }
         }
@@ -69,6 +74,17 @@ impl Graph {
                     !matches!(actual, Kind::ConfigSetting { .. }),
                     "{dep} is a configuration condition, not an artifact"
                 );
+                if rule.after.iter().any(|label| label == dep) {
+                    ensure!(
+                        !rule.deps.iter().any(|label| label == dep),
+                        "{name}: {dep} cannot be both an artifact and an order-only prerequisite"
+                    );
+                    ensure!(
+                        matches!(actual, Kind::ToolBuild { out: None, .. }),
+                        "{name}: after requires a toolBuild without out, got {dep}"
+                    );
+                    continue;
+                }
                 // Each destination in a package maps to one file. Expanding a
                 // group here would silently shift the remaining destinations.
                 if rule.kind.is_builtin_package()
@@ -100,7 +116,7 @@ impl Graph {
                             | Kind::CommandRun { .. }
                             | Kind::ToolBuild { out: None, .. }
                     ),
-                    "command {dep} does not produce a dependency artifact"
+                    "command {dep} does not produce a dependency artifact (use after for a toolBuild without out)"
                 );
             }
 

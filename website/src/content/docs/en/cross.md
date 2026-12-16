@@ -19,7 +19,70 @@ anvix build --debug --cargo-native --target aarch64-unknown-linux-gnu --zig :app
 
 ## Linux glibc baseline
 
-Set the glibc baseline for a Rust binary or library in `BUILD.ts`. Select a Linux GNU target in the rule or via `--target`. Select cargo-zigbuild explicitly. Only its builder options accept `glibc`.
+### Share a target across C, C++ and Rust
+
+Pass the same provider to each participating rule. The example assumes a Cargo binary that calls a C ABI exported by the native library.
+
+```ts title="BUILD.ts"
+import { zig } from "anvix/zig";
+import * as cc from "anvix/cc";
+import { rust } from "anvix/rust";
+
+const linux = zig.toolchain({
+  target: "x86_64-unknown-linux-gnu",
+  glibc: "2.28",
+});
+
+const native = cc.library({
+  name: "native",
+  toolchain: linux,
+  srcs: ["number.c", "answer.cpp"],
+});
+
+const player = rust.binary({
+  name: "player",
+  toolchain: linux,
+  deps: [native],
+});
+```
+
+Run `anvix build :player`. The provider selects Zig CC/C++ and cargo-zigbuild. Native link inputs use `cargo-zigbuild rustc`. The example was tested with Zig 0.17.1 and cargo-zigbuild 0.24.1. Install both tools and the Rust standard library for the target. Supported triples use `x86_64`, `aarch64`, `i686` or `riscv64gc` with `-unknown-linux-gnu`.
+
+The provider applies to each rule that receives it. It leaves host tools and unrelated dependencies alone. Omit `clang` on C/C++ rules and omit separate `target` and `builder` settings on Rust rules. When linking C++ from Rust, export a C ABI and use compatible C++ runtimes. For shared libraries, declare the libraries to bundle in [app packaging](/en/packaging/).
+
+### Configure an external build
+
+Reuse `linux` from above. Choose the invocation for your project. The files are ordinary Artifacts. The Autotools environment sets `CC`, `CXX`, `AR` and `RANLIB`.
+
+```ts
+import { commandRun } from "anvix/core";
+
+const cmake = linux.cmake({ name: "cmake-toolchain" });
+const meson = linux.meson({ name: "meson-cross" });
+
+commandRun({
+  name: "configure-cmake",
+  tool: "cmake",
+  args: ["-S", ".", "-B", "build-cmake", "--toolchain", cmake],
+});
+commandRun({
+  name: "configure-meson",
+  tool: "meson",
+  args: ["setup", "build-meson", "--cross-file", meson],
+});
+commandRun({
+  name: "configure-autotools",
+  tool: "./configure",
+  env: linux.autotools,
+  args: ["--host", linux.target],
+});
+```
+
+Run the selected command, for example `anvix run :configure-cmake`. Use a fresh build directory when changing the target. These configurations use Zig from PATH. Pass [native libraries and a sysroot](/en/cpp/) to the consuming action to set up compiler and pkg-config search paths.
+
+### Rust-only builds
+
+For a single Rust binary or library you can also select cargo-zigbuild directly. Set the target on the rule or pass `--target`.
 
 ```ts
 import { zigbuild } from "anvix/cargo";
@@ -39,7 +102,7 @@ For one-off builds use `anvix build --target x86_64-unknown-linux-gnu --zig --gl
 | Rule  | Behavior                                                                                                                                                                                                                                                          |
 | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Cargo | Passes `--target` to Cargo and rejects conflicting rule targets. `--zig` uses cargo-zigbuild and still locates artifacts via Cargo JSON.                                                                                                                          |
-| C/C++ | Uses Clang `--target` for preprocessing and compilation, ar for archives and LLD for linking. Supply target headers and libraries via a sysroot in `flags` and `linkFlags`. `--zig` switches to zig cc, zig c++ and zig ar. Shared libraries follow Linux naming. |
+| C/C++ | Uses Clang `--target` for preprocessing and compilation, ar for archives and LLD for linking. Supply target headers and libraries using `native.sysroot`. `--zig` switches to zig cc, zig c++ and zig ar. Shared libraries follow Linux naming. |
 | Lisette | Maps the triple to `lis build --target GOOS/GOARCH` using the Go mapping below. Disables CGO and rejects conflicting rule targets. |
 | Go    | `goBinary` and discovered projects set GOOS, GOARCH and CGO_ENABLED=0 from the triple. Only pure Go cross-builds work.                                                                                                                                            |
 | Zig   | `zigBinary` passes `-target` and build.zig projects receive `-Dtarget`. For example, aarch64-unknown-linux-gnu maps to aarch64-linux-gnu.                                                                                                                         |

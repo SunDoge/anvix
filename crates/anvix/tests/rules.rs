@@ -1683,3 +1683,454 @@ genRule({name:"other",package:true,tool:"cp",srcs:["data"],args:["{src:0}","{out
         "example"
     );
 }
+
+#[test]
+fn cargo_binary_runs_standalone_xtask_and_caches_host_generation() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "xtask/Cargo.toml",
+        "[package]\nname='task-driver'\nversion='0.1.0'\nedition='2021'\n[workspace]\n",
+    );
+    let main = r#"use std::{env,fs};
+fn main() {
+    let args:Vec<_>=env::args().skip(1).collect();
+    match args[0].as_str() {
+        "print" => println!("{} {}", env::var("MODE").unwrap(),args[1]),
+        "generate" => {
+            assert_eq!(env::var("MODE").unwrap(),"gen");
+            assert!(!std::path::Path::new("forbid-generation").exists());
+            let body=fs::read_to_string(&args[1]).unwrap();
+            fs::write(&args[2],format!("v1 {body}")).unwrap();
+        }
+        _ => panic!(),
+    }
+}"#;
+    write(d, "xtask/src/main.rs", main);
+    write(d, "input", "one");
+    let script = r#"import {rust} from "anvix/rust";
+import {commandRun} from "anvix/core";
+const task=rust.binary({name:"tools",manifest:"xtask/Cargo.toml"});
+task.run({name:"print",args:["print"],env:{MODE:"run"}});
+const data=task.generate({name:"generate",srcs:["input"],args:["generate","{src:0}","{out}"],env:{MODE:"gen"},out:"data.txt"});
+commandRun({name:"read",tool:task,args:["print",data],env:{MODE:"path"}});
+"#;
+    write(d, "BUILD.ts", script);
+    let invoke = || {
+        run(
+            d,
+            &["run", "--no-daemon", ":print", "--", "with spaces"],
+            true,
+        )
+    };
+    assert!(invoke().contains("run with spaces"));
+    assert!(invoke().contains("run with spaces"));
+    let generate = || {
+        let out = run(d, &["run", "--no-daemon", ":read"], true);
+        let file = out.lines().find_map(|s| s.strip_prefix("path ")).unwrap();
+        (fs::read_to_string(file).unwrap(), file.to_string())
+    };
+    let first = generate();
+    assert_eq!(first.0, "v1 one");
+    write(d, "forbid-generation", "");
+    assert_eq!(generate(), first);
+    fs::remove_file(d.join("forbid-generation")).unwrap();
+    write(d, "input", "two");
+    assert_eq!(generate().0, "v1 two");
+    write(d, "xtask/src/main.rs", &main.replace("v1", "v2"));
+    assert_eq!(generate().0, "v2 two");
+    let plan = run(
+        d,
+        &["plan", "--target", "aarch64-unknown-linux-gnu", ":generate"],
+        true,
+    );
+    let graph: serde_json::Value = serde_json::from_str(&plan).unwrap();
+    let nodes = &graph["nodes"];
+    assert_eq!(nodes["//:generate"]["deps"][0], "//:tools[host]");
+    assert_eq!(nodes["//:tools[host]"]["bin"], "task-driver");
+    assert!(nodes["//:tools[host]"]["target"].is_null());
+    run(
+        d,
+        &[
+            "build",
+            "--no-daemon",
+            "--target",
+            "aarch64-unknown-linux-gnu",
+            ":generate",
+        ],
+        true,
+    );
+}
+
+#[test]
+fn binary_providers_share_executable_methods_only_on_programs() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let script = r#"import { type Executable, toolBuild } from "anvix/core";
+import * as cc from "anvix/cc";
+import * as go from "anvix/go";
+import * as zig from "anvix/zig";
+import * as java from "anvix/java";
+import * as dotnet from "anvix/dotnet";
+import * as dart from "anvix/dart";
+import * as lisette from "anvix/lisette";
+const programs: Executable[] = [
+  cc.binary({name:"cpp",srcs:["main.cpp"]}),
+  go.binary({name:"golang"}),
+  zig.binary({name:"ziglang",entry:"main.zig"}),
+  dart.binary({name:"dartlang",entry:"main.dart"}),
+  java.binary({name:"jvm",mainClass:"app.Main",srcs:["Main.java"]}),
+  dotnet.binary({name:"clr",project:"demo.csproj"}),
+  lisette.binary({name:"lis"}),
+];
+for (const [i, program] of programs.entries()) {
+  program.run({name:"execute" + i,args:[]});
+  program.generate({name:"generated" + i,args:["{out}"],out:"output"});
+}
+"#;
+    for path in ["main.cpp", "Main.java", "lisette.toml"] {
+        write(d, path, "");
+    }
+    write(d, "BUILD.ts", script);
+    run(d, &["check"], true);
+    for artifact in [
+        r#"cc.library({name:"notRunnable",srcs:["main.cpp"]})"#,
+        r#"toolBuild({name:"data",tool:"cp",args:["main.cpp","{out}"],out:"data"})"#,
+    ] {
+        write(
+            d,
+            "BUILD.ts",
+            &format!("{script}\n{artifact}.run({{name:'bad',args:[]}});"),
+        );
+        let err = run(d, &["check"], false);
+        assert!(err.contains("TS2339"), "{err}");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn executable_launcher_resolves_snapshot_and_invalidates_cached_actions() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "program",
+        r#"set -eu
+test -f "$1/nested/program"
+if test "$3" = print; then echo "$2 $4"; else echo "$2" > "$3"; fi
+"#,
+    );
+    let script = r#"import {toolBuild,commandRun} from "anvix/core";
+const executable=toolBuild({name:"driver",tool:"cp",args:["program","{out}"],
+  out:"nested/program",executable:true,launcher:["sh","{out}","{dir}","first"]});
+executable.run({name:"show",args:["print"]});
+const data=executable.generate({name:"write",args:["{out}"],out:"message"});
+commandRun({name:"read",tool:"cat",args:[data]});
+"#;
+    write(d, "BUILD.ts", script);
+    assert!(
+        run(d, &["run", "--no-daemon", ":show", "--", "argument"], true).contains("first argument")
+    );
+    assert_eq!(
+        run(d, &["run", "--no-daemon", ":read"], true).trim(),
+        "first"
+    );
+    write(d, "BUILD.ts", &script.replace("first", "second"));
+    assert_eq!(
+        run(d, &["run", "--no-daemon", ":read"], true).trim(),
+        "second"
+    );
+}
+
+#[test]
+fn shared_zig_provider_is_explicit_and_checks_conflicts() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "Cargo.toml",
+        "[package]\nname='demo'\nversion='0.1.0'\nedition='2021'\n",
+    );
+    write(d, "src/main.rs", "fn main() {}");
+    write(d, "a.c", "int f(void) {return 0;}");
+    let provider = r#"import {zig} from "anvix/zig";
+import {rust} from "anvix/rust";
+import * as cc from "anvix/cc";
+import {commandRun} from "anvix/core";
+const linux=zig.toolchain({target:"aarch64-unknown-linux-gnu",glibc:"2.28"});
+"#;
+    let build = r#"const native=cc.library({name:"native",srcs:["a.c"],toolchain:linux});
+rust.binary({name:"demo",toolchain:linux,deps:[native]});
+linux.cmake({name:"cmake"});
+linux.meson({name:"meson"});
+commandRun({name:"autotools",tool:"configure",args:[],env:linux.autotools});
+"#;
+    write(d, "BUILD.ts", &format!("{provider}{build}"));
+    let plan = run(d, &["plan", ":demo", ":autotools"], true);
+    let value: serde_json::Value = serde_json::from_str(&plan).unwrap();
+    let nodes = &value["nodes"];
+    assert_eq!(nodes["//:demo"]["target"], "aarch64-unknown-linux-gnu.2.28");
+    assert_eq!(nodes["//:native"]["cross"]["glibc"], "2.28");
+    assert_eq!(nodes["//:native"]["cross"]["zig"], true);
+    assert_eq!(
+        nodes["//:autotools"]["env"]["CXX"],
+        "zig c++ -target aarch64-linux-gnu.2.28"
+    );
+    let files = run(d, &["build", "--no-daemon", ":meson", ":cmake"], true);
+    for label in ["//:meson ", "//:cmake "] {
+        let path = files.lines().find_map(|s| s.strip_prefix(label)).unwrap();
+        assert!(
+            fs::read_to_string(path)
+                .unwrap()
+                .contains("aarch64-linux-gnu.2.28")
+        );
+    }
+    for (target, version) in [
+        ("aarch64-unknown-linux-gnu", "2.35"),
+        ("x86_64-unknown-linux-gnu", "2.28"),
+    ] {
+        let error = run(
+            d,
+            &[
+                "plan", "--target", target, "--zig", "--glibc", version, ":native",
+            ],
+            false,
+        );
+        assert!(error.contains("conflicts"), "{error}");
+    }
+    for invalid in [
+        r#"cc.binary({name:"bad",srcs:["a.c"],toolchain:linux,clang:true});"#,
+        r#"rust.binary({name:"bad",toolchain:linux,target:"x86_64-unknown-linux-gnu"});"#,
+        r#"rust.binary({name:"bad",toolchain:linux,builder:{kind:"zigbuild"}});"#,
+        r#"zig.toolchain({target:"aarch64-unknown-linux-musl",glibc:"2.28"});"#,
+    ] {
+        write(d, "BUILD.ts", &format!("{provider}{invalid}"));
+        let error = run(d, &["check"], false);
+        assert!(error.contains("TS2"), "{error}");
+    }
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn app_max_glibc_rejects_newer_elf_without_changing_compilers() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "main.c",
+        "#include <stdio.h>\nint main(void){puts(\"ok\");}",
+    );
+    let script = r#"import {binary} from "anvix/cc";
+import {app} from "anvix/package";
+const exe=binary({name:"demo",srcs:["main.c"]});
+app({name:"runtime",binary:exe,executable:"demo",linux:{maxGlibc:"2.99",libraries:{strict:false}}});"#;
+    write(d, "BUILD.ts", script);
+    run(d, &["build", "--no-daemon", ":runtime"], true);
+    write(d, "BUILD.ts", &script.replace("2.99", "2.0"));
+    let error = run(d, &["build", "--no-daemon", ":runtime"], false);
+    assert!(
+        error.contains("requires GLIBC_") && error.contains("exceeds maxGlibc 2.0"),
+        "{error}"
+    );
+    write(d, "BUILD.ts", &script.replace("2.99", "2.65536"));
+    assert!(run(d, &["check"], false).contains("maxGlibc"));
+}
+
+#[test]
+fn native_provider_rejects_invalid_combinations_and_paths() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    for invalid in [
+        r#"native.library({sdk:":sdk",linkage:"static",files:["lib/a.so"]});"#,
+        r#"native.library({sdk:":sdk",linkage:"shared",files:["lib/a.a"]});"#,
+        r#"native.library({sdk:":sdk",linkage:"headers",includes:["include"],files:["lib/a.a"]});"#,
+        r#"native.library({sdk:":sdk",linkage:"static",files:[]});"#,
+        r#"native.sysroot({sdk:":sdk",glibc:"2.28"});"#,
+    ] {
+        write(
+            d,
+            "BUILD.ts",
+            &format!("import {{native}} from 'anvix/native';\n{invalid}"),
+        );
+        let err = run(d, &["check"], false);
+        assert!(err.contains("error TS"), "{invalid} {err}");
+    }
+    for path in ["../dir", "/usr/lib", "lib/../../etc"] {
+        write(
+            d,
+            "BUILD.ts",
+            &format!(
+                r#"import {{native}} from "anvix/native";
+import {{commandRun}} from "anvix/core";
+commandRun({{name:"app",tool:"true",args:[],native:{{sysroot:native.sysroot({{sdk:":sdk",directory:"{path}"}})}}}});"#
+            ),
+        );
+        let err = run(d, &["plan", ":app"], false);
+        assert!(err.contains("project-relative"), "{err}");
+    }
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn native_fixture(d: &Path) {
+    write(
+        d,
+        "sdk.sh",
+        r#"set -eu
+mkdir -p "$1"/{include,lib,sys/usr/include,sys/usr/lib/pkgconfig}
+echo '#define OFFSET 2' > "$1/sys/usr/include/target.h"
+echo 'int value(void);' > "$1/include/api.h"
+echo 'int leaf(void); int value(void){return leaf();}' | gcc -x c - -c -o "$1/value.o"
+gcc -c leaf.c -o "$1/leaf.o"
+ar rcs "$1/lib/libvalue.a" "$1/value.o"
+ar rcs "$1/sys/usr/lib/libleaf.a" "$1/leaf.o"
+echo 'int value(void){return 99;}' | gcc -shared -fPIC -Wl,-soname,libvalue.so.1 -x c - -o "$1/lib/libvalue.so.1"
+echo 'Name: sysfixture
+Description: isolated target
+Version: 1.0
+Libs: -L/usr/lib -lleaf' > "$1/sys/usr/lib/pkgconfig/sysfixture.pc"
+touch "$1/ready"
+"#,
+    );
+    write(d, "leaf.c", "int leaf(void){return 40;}");
+    write(
+        d,
+        "wrapper.c",
+        "#include <target.h>\n#include <api.h>\nint answer(void){return value()+OFFSET;}",
+    );
+    write(
+        d,
+        "main.c",
+        "int answer(void);int main(){return answer()!=42;}",
+    );
+    write(
+        d,
+        "direct.c",
+        "#include <api.h>\nint main(){return value()!=40;}",
+    );
+    write(
+        d,
+        "BUILD.ts",
+        r#"import {alias,genRule,commandRun} from "anvix/core";
+import {native} from "anvix/native";
+import * as cc from "anvix/cc";
+import {rust} from "anvix/rust";
+const tree=genRule({name:"tree",tool:"bash",srcs:["sdk.sh","leaf.c"],args:["sdk.sh","{dir}"],out:"ready"});
+const sdk=alias({name:"sdk",actual:tree});
+const sysroot=native.sysroot({sdk,directory:"sys",includeDirs:["usr/include"],libraryDirs:["usr/lib"]});
+const headers=native.library({sdk,linkage:"headers",includes:["include"]});
+const leaf=native.library({sdk,linkage:"static",files:["sys/usr/lib/libleaf.a"],linkFlags:["-pthread"]});
+const value=native.library({sdk,linkage:"static",files:["lib/libvalue.a"],deps:[headers,leaf]});
+const shared=native.library({sdk,linkage:"shared",files:["lib/libvalue.so.1"]});
+const inputs={sysroot,libraries:[value]};
+const wrapper=cc.library({name:"wrapper",srcs:["wrapper.c"],native:inputs});
+cc.binary({name:"app",srcs:["main.c"],deps:[wrapper],native:{sysroot}});
+cc.binary({name:"dyn",srcs:["direct.c"],native:{libraries:[shared,headers]}});
+cc.binary({name:"missing",srcs:["direct.c"],native:{libraries:[
+  native.library({sdk,linkage:"static",files:["lib/not-there.a"]})
+]}});
+rust.binary({name:"demo",deps:[wrapper],native:{sysroot}});
+genRule({name:"external",tool:"gcc",native:inputs,srcs:["direct.c"],
+args:["{native:cflags}","direct.c","{native:ldflags}","{native:libs}","-o","{out}"],out:"external"});
+commandRun({name:"probe",tool:"bash",native:inputs,env:{CFLAGS:"-O1"},args:["-ec",
+'test "$PKG_CONFIG_SYSROOT_DIR" = "$1";test -z "$PKG_CONFIG_PATH";pkg-config --exists sysfixture;[[ "$CFLAGS" == -O1* ]];[[ "$CXXFLAGS" == *--sysroot=* ]];[[ "$LIBS" == *libvalue.a*libleaf.a*-pthread ]];[[ "$LDFLAGS" == *--sysroot=* ]]',"probe","{sysroot}"]});
+"#,
+    );
+    write(
+        d,
+        "Cargo.toml",
+        "[package]\nname='demo'\nversion='0.1.0'\nedition='2024'\n",
+    );
+    write(
+        d,
+        "src/main.rs",
+        r#"unsafe extern "C" {fn answer()->i32;} fn main(){println!("{}",unsafe{answer()});}"#,
+    );
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn native_provider_builds_with_sysroot_and_tracks_sdk_revisions() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    native_fixture(d);
+    let plan = run(d, &["plan", ":app"], true);
+    let nodes = &serde_json::from_str::<serde_json::Value>(&plan).unwrap()["nodes"];
+    assert!(nodes["//:app"]["cross"].is_null());
+    assert_eq!(nodes["//:wrapper"]["deps"], serde_json::json!(["//:sdk"]));
+    run(d, &["run", "--no-daemon", ":probe"], true);
+    run(d, &["compdb", ":app"], true);
+    let db = fs::read_to_string(d.join("compile_commands.json")).unwrap();
+    assert!(
+        db.contains("--sysroot=") && db.contains("sys/usr/include"),
+        "{db}"
+    );
+    run(d, &["run", "--no-daemon", ":app"], true);
+    let log = run(
+        d,
+        &["build", "--no-daemon", ":dyn", ":external", ":tree"],
+        true,
+    );
+    let path = |label: &str| {
+        Path::new(
+            log.lines()
+                .find_map(|line| line.strip_prefix(label))
+                .unwrap(),
+        )
+    };
+    assert!(
+        Command::new(path("//:external "))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let lib = path("//:tree ").parent().unwrap().join("lib");
+    assert_eq!(
+        Command::new(path("//:dyn "))
+            .env("LD_LIBRARY_PATH", lib)
+            .status()
+            .unwrap()
+            .code(),
+        Some(1)
+    );
+    let err = run(d, &["build", "--no-daemon", ":missing"], false);
+    assert!(err.contains("lib/not-there.a"), "{err}");
+    let rust = || run(d, &["run", "--no-daemon", ":demo"], true);
+    assert_eq!(rust().trim(), "42");
+    let build = fs::read_to_string(d.join("BUILD.ts")).unwrap();
+    write(
+        d,
+        "BUILD.ts",
+        &build.replace("-pthread", "-lmissing_anvix_link_flag"),
+    );
+    let diag = run(d, &["build", "--no-daemon", ":app"], false);
+    assert!(diag.contains("missing_anvix_link_flag"), "{diag}");
+    write(d, "BUILD.ts", &build);
+    write(d, "leaf.c", "int leaf(void){return 41;}");
+    assert_eq!(rust().trim(), "43");
+    run(d, &["run", "--no-daemon", ":app"], false);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[ignore = "requires Zig"]
+fn native_provider_zig_sysroot_library_search() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    native_fixture(d);
+    let build = fs::read_to_string(d.join("BUILD.ts")).unwrap();
+    write(
+        d,
+        "BUILD.ts",
+        &(build
+            + r#"
+import {zig} from "anvix/zig";
+cc.binary({name:"zig",srcs:["direct.c"],linkFlags:["-lleaf"],
+  toolchain:zig.toolchain({target:"x86_64-unknown-linux-gnu",glibc:"2.28"}),
+  native:{sysroot,libraries:[headers,native.library({sdk,linkage:"static",files:["lib/libvalue.a"]})]}});
+"#),
+    );
+    let log = run(d, &["build", "--no-daemon", ":zig"], true);
+    let exe = log.lines().find_map(|s| s.strip_prefix("//:zig ")).unwrap();
+    assert!(Command::new(exe).status().unwrap().success());
+}

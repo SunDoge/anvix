@@ -1,3 +1,4 @@
+import type { GlibcVersion } from "./zig.ts";
 import type { NativeService } from "anvix/windows";
 import { genRule, type Artifact, type Visibility, type Source, type Dependency } from "anvix/core";
 import { target } from "anvix/platform";
@@ -133,7 +134,7 @@ export interface AppOptions {
   readonly binary: Dependency;
   readonly executable: string;
   readonly visibility?: readonly Visibility[];
-  readonly linux?: { libraries: LibraryPolicy; patchelf?: Dependency };
+  readonly linux?: { maxGlibc?: GlibcVersion; libraries: LibraryPolicy; patchelf?: Dependency };
   readonly macos?: { libraries: LibraryPolicy; installNameTool?: Dependency };
   readonly windows?: { libraries: LibraryPolicy };
 }
@@ -179,6 +180,17 @@ export function app(options: AppOptions) {
     ...(visibility && { visibility }),
     tool: "anvix:app",
     out: "app/.ready",
-    args: [JSON.stringify({ os, executable, groups, system, exclude, strict, pinned: !!patch })],
+    args: [
+      JSON.stringify({
+        os,
+        executable,
+        groups,
+        system,
+        exclude,
+        strict,
+        pinned: !!patch,
+        maxGlibc: os === "linux" ? options.linux?.maxGlibc : undefined,
+      }),
+    ],
   });
 }

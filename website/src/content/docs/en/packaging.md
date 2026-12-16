@@ -4,6 +4,62 @@ title: Application packaging
 
 `anvix package` builds selected packages and exports each file with a matching `.sha256` checksum to `dist/`. Set `--out-dir` to change the directory. Repeated exports replace matching names and leave unrelated files intact. Use `anvix build :portable` for just the cache path. A bare `anvix build` skips package targets.
 
+## Docker images
+
+With Docker and Buildx installed, place your Dockerfile and its context in `image/` next to `BUILD.ts`. The first target loads the image into the local Docker store. The second runs `docker image save` after the build. Neither pushes to a registry.
+
+```ts title="BUILD.ts"
+import { docker } from "anvix/docker";
+
+const image = docker.build({
+  name: "image",
+  context: "image",
+  tag: "demo:local",
+  buildArgs: { VERSION: "1.0" },
+});
+docker.save({ name: "image-tar", image, out: "demo.tar" });
+```
+
+```sh
+anvix build :image
+anvix package :image-tar --out-dir release --checksums sha256,blake3
+docker load -i release/demo.tar
+```
+
+Each invocation runs Buildx so BuildKit can check the context and reuse layers. Use distinct tags for concurrent builds sharing a daemon. Both `context` (default `.`) and an explicit `dockerfile` path are relative to the package. By default Docker reads `Dockerfile` from the context. Exclude secrets, `.anvix/`, `.git/` and exported files with `.dockerignore`. Keep credentials out of `buildArgs`.
+
+Use `target` to select a stage, `platform` for a Docker platform such as `linux/arm64`, and `builder` to select a Buildx builder. You can also set `labels`, `pull` and `noCache`. To export directly without loading a local tag, select a builder that supports the requested exporter. Some default Docker drivers reject direct tar exports.
+
+```ts
+docker.archive({
+  name: "oci",
+  context: "image",
+  tag: "demo:local",
+  builder: "my-builder",
+  format: "oci", // "oci" | "docker"
+  out: "demo.oci.tar",
+});
+```
+
+To compose a Dockerfile in TypeScript, pass the artifact from `docker.file` to `docker.build`. Here `server` is an existing Anvix artifact whose output file is named `server`. The named context exposes its **entire parent directory**, including sibling files, to the builder.
+
+```ts
+const recipe = docker.file({
+  name: "recipe",
+  content: `FROM scratch
+COPY --from=app /server /server
+ENTRYPOINT ["/server"]
+`,
+});
+docker.build({
+  name: "server-image",
+  context: "image",
+  dockerfile: recipe,
+  contexts: { app: { directoryOf: server } },
+  tag: "server:local",
+});
+```
+
 ## Release checksums
 
 The default is SHA-256 only. Pass `--checksums sha256,blake3` to export both `.sha256` and `.blake3`, or `--checksums blake3` for BLAKE3 alone. This works for built-in packages and custom rules with `package: true`. Changing the selection affects export only. Anvix writes the selected checksums even on build cache hits.
@@ -131,6 +187,7 @@ const runtime = app({
   binary: player,
   executable: "player",
   linux: {
+    maxGlibc: "2.35",
     libraries: {
       bundle: {
         codec: { sdk: codecSdk, patterns: ["libcodec.so.*"], required: true },
@@ -150,6 +207,12 @@ Anvix matches import basenames against globs and recursively copies libraries ma
 - `windows` matches DLLs case-insensitively and places them beside the EXE.
 
 `anvix inspect :player --libs --json` builds the unique associated app in the same package and prints the packaged `libraries.json` manifest, including sources and importers. Select `:runtime` explicitly when several policies exist. Without a policy, inspection lists direct imports only. Add dynamically loaded plugins such as those opened by `dlopen` explicitly via `files`. Test the result on the target OS before release.
+
+### Check the Linux glibc baseline
+
+`linux.maxGlibc` checks the executable and every shared library staged by `app()` for strong ELF version requirements. It ignores weak requirements. A violation names the file, required version and configured limit. Reuse `linux.glibc` from the [Zig toolchain](/en/cross/) or set a limit independently. This check never changes the compiler.
+
+The check excludes system libraries and extra files added later, such as plugins. Verify C++ ABI compatibility and distribution package dependencies separately. Test on the oldest supported system.
 
 ## Signing artifacts
 

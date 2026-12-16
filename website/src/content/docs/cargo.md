@@ -15,6 +15,42 @@ anvix test :all             # 所有成员
 
 二进制使用 `:bin名`，重名时使用 `:包名.bin名`。每个包有 `:包名.test`，包含库时还有 `:包名.lib`。在工作区根目录省略目标时，build 和 test 遵循 default-members，run 结合 default-run 选择唯一程序。可以用 query 查找具体标签。默认使用 release，传入 `--debug` 选择 dev。
 
+## 运行 xtask 或其他 Rust 工具
+
+从 `anvix/cargo` 导入 `binary`，也可以使用 `anvix/rust` 的 `rust.binary`。下面假设 xtask 是带独立锁文件的 Cargo 项目，提供两个子命令。如果工具是工作区成员，可指定工作区清单和 `package`。有多个二进制时用 `bin` 选择。
+
+```ts title="BUILD.ts"
+import { binary } from "anvix/cargo";
+
+const xtask = binary({
+  name: "xtask",
+  manifest: "xtask/Cargo.toml",
+  locked: true,
+});
+
+xtask.run({
+  name: "bindings",
+  args: ["bindings"],
+});
+
+const schema = xtask.generate({
+  name: "schema",
+  srcs: ["schema.toml"],
+  args: ["schema", "{src:0}", "--output", "{out}"],
+  out: "schema.rs",
+});
+```
+
+```sh
+anvix run :bindings
+anvix run :xtask -- bindings
+anvix build :schema
+```
+
+- `run` 声明显式执行的命令，适合原地更新源码。上面前两条命令任选其一。第一条在声明命令的包目录运行，额外参数放在 `--` 后。即使工具二进制命中缓存，每次调用也会执行程序。
+- `generate` 返回可供其他规则使用的 Artifact。工具必须写入 `{out}`。用 `srcs`、`deps` 和 `env` 声明完整输入，包括间接引用的头文件、SDK 依赖和相关环境变量。工具二进制和声明的输入都不变时可以复用生成结果。
+- 二进制产物实现共享的 `Executable` 接口，本身也是 Artifact，可传给 `genRule` 或 `commandRun`。编译工具所需的 `env` 和 `deps` 写在工具上，运行所需的写在动作上。交叉编译生成目标时，Anvix 为宿主机构建工具。如果生成内容与目标平台有关，请显式传给生成器。
+
 ## 本地增量开发
 
 ```sh

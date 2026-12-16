@@ -42,6 +42,8 @@ pub fn discover() -> Rule {
 fn rule(name: String, kind: Kind) -> Rule {
     Rule {
         cross: None,
+        native: None,
+        after: vec![],
         visibility: None,
         name,
         kind,

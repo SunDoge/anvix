@@ -299,3 +299,125 @@ const ws = jsWorkspace();
     assert!(cli(d, &["run", "dev"]).contains("both-started"));
     cli(d, &["daemon", "stop"]);
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[ignore = "requires Zig, cargo-zigbuild and readelf"]
+fn zig_glibc_target_is_shared_by_c_cpp_and_rust() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::create_dir(d.join("src")).unwrap();
+    fs::write(
+        d.join("Cargo.toml"),
+        "[package]\nname='rsprobe'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    fs::write(d.join("src/main.rs"), r#"fn main(){println!("42");}"#).unwrap();
+    fs::write(
+        d.join("probe.c"),
+        "#include <stdio.h>\nint main(void){puts(\"42\");}",
+    )
+    .unwrap();
+    fs::write(
+        d.join("probe.cpp"),
+        "#include <iostream>\nint main(){std::cout << 42;}",
+    )
+    .unwrap();
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"import {binary} from "anvix/cc";
+import {rust} from "anvix/rust";
+binary({ name: "cprobe", srcs: ["probe.c"] });
+binary({ name: "cppprobe", srcs: ["probe.cpp"] });
+rust.binary({ name: "rsprobe" });"#,
+    )
+    .unwrap();
+    let log = cli(
+        d,
+        &[
+            "build",
+            "--no-daemon",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "--zig",
+            "--glibc",
+            "2.28",
+            ":cprobe",
+            ":cppprobe",
+            ":rsprobe",
+        ],
+    );
+    for label in ["//:cprobe ", "//:cppprobe ", "//:rsprobe "] {
+        let file = log
+            .lines()
+            .find_map(|s| s.strip_prefix(label))
+            .unwrap_or_else(|| panic!("{log}"));
+        let elf = Command::new("readelf")
+            .env("LC_ALL", "C")
+            .args(["--version-info", file])
+            .output()
+            .unwrap();
+        assert!(elf.status.success());
+        let versions = String::from_utf8(elf.stdout).unwrap();
+        let max = versions
+            .lines()
+            .filter(|s| !s.contains("Flags: WEAK"))
+            .filter_map(|s| s.split_once("Name: GLIBC_2."))
+            .filter_map(|(_, v)| v.split([' ', '.']).next()?.parse::<u32>().ok())
+            .max()
+            .unwrap();
+        assert!(max <= 28, "{label} requires glibc 2.{max}");
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[ignore = "requires Zig, cargo-zigbuild and patchelf"]
+fn zig_provider_links_and_stages_mixed_language_libraries() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::create_dir(d.join("src")).unwrap();
+    fs::write(
+        d.join("Cargo.toml"),
+        "[package]\nname='mixed'\nversion='0.1.0'\nedition='2024'\n",
+    )
+    .unwrap();
+    fs::write(
+        d.join("src/main.rs"),
+        r#"unsafe extern "C" {fn answer()->i32;}
+fn main(){println!("{}",unsafe{answer()});}"#,
+    )
+    .unwrap();
+    fs::write(d.join("number.c"), "int number(void){return 42;}").unwrap();
+    fs::write(
+        d.join("answer.cpp"),
+        r#"#include <string>
+extern "C" int number();
+extern "C" int answer(){return std::stoi(std::to_string(number()));}"#,
+    )
+    .unwrap();
+    let script = r#"import {zig} from "anvix/zig";
+import * as cc from "anvix/cc";
+import {rust} from "anvix/rust";
+import {app} from "anvix/package";
+const linux=zig.toolchain({target:"x86_64-unknown-linux-gnu",glibc:"2.28"});
+const lib=cc.shared({name:"native",srcs:["number.c","answer.cpp"],toolchain:linux});
+const binary=rust.binary({name:"mixed",toolchain:linux,deps:[lib]});
+app({name:"package",binary,executable:"mixed",linux:{maxGlibc:linux.glibc,
+  libraries:{strict:false,bundle:{native:{sdk:lib,directory:".",patterns:["libnative.so"],required:true}}}
+}});"#;
+    fs::write(d.join("BUILD.ts"), script).unwrap();
+    let log = cli(d, &["build", "--no-daemon", ":package"]);
+    let marker = log
+        .lines()
+        .find_map(|s| s.strip_prefix("//:package "))
+        .unwrap();
+    let root = Path::new(marker).parent().unwrap();
+    assert!(root.join("lib/libnative.so").is_file());
+    let out = Command::new(root.join("bin/mixed"))
+        .env_remove("LD_LIBRARY_PATH")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"42\n");
+}

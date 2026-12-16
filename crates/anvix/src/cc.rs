@@ -54,7 +54,17 @@ pub fn resolve(rule: &mut Rule, graph: &Graph) -> Result<Vec<PathBuf>> {
         visit(dep, graph, &mut seen, &mut ordered);
     }
     ordered.reverse();
-    rule.deps = ordered;
+    if rule.kind.cc().is_some() {
+        rule.deps = ordered;
+    } else {
+        // Preserve positional Cargo env placeholders and ANVIX_DEP_n.
+        for label in ordered {
+            if !rule.deps.contains(&label) {
+                rule.deps.push(label);
+            }
+        }
+    }
+    native::resolve(rule, graph)?;
     let mut includes = vec![];
     for dep in &rule.deps {
         if let Some(cc) = graph.nodes[dep].kind.cc() {
@@ -120,6 +130,7 @@ fn units(
     rule: &Rule,
     includes: &[PathBuf],
     deps: &[PathBuf],
+    native: &native::Bound,
     release: bool,
 ) -> Result<Vec<Unit>> {
     let cfg = rule.kind.cc().unwrap();
@@ -149,6 +160,7 @@ fn units(
             flags.push(format!("-I{}", path.parent().unwrap().display()));
         }
     }
+    flags.extend_from_slice(&native.compile);
     flags.extend(cfg.flags.clone());
     let mut units = vec![];
     for file in rule
@@ -181,6 +193,20 @@ struct Object {
     structure: u64,
     inputs: incremental::Snapshot,
     id: String,
+}
+
+// Zig forwards .i/.ii files to Clang. The Zig target x86_64-linux-gnu.2.35
+// is invalid in Clang's driver, which spells the ABI suffix gnu2.35.
+// Keep Zig's versioned sysroot for preprocessing and final linking.
+fn preprocessed_target(flags: &[String]) -> Option<String> {
+    let [driver, option, target, ..] = flags else {
+        return None;
+    };
+    if !matches!(driver.as_str(), "cc" | "c++") || option != "-target" {
+        return None;
+    }
+    let (arch, version) = target.split_once("-linux-gnu.")?;
+    Some(format!("{arch}-linux-gnu{version}"))
 }
 
 impl Unit {
@@ -285,8 +311,13 @@ impl Unit {
         );
         drop(slot);
         drop(preprocess);
+        let clang_target = preprocessed_target(flags);
         let id = key(
-            "object-v2",
+            if clang_target.is_some() {
+                "object-zig-glibc-v1"
+            } else {
+                "object-v2"
+            },
             (
                 name,
                 &self.file,
@@ -317,9 +348,14 @@ impl Unit {
                 "unit.ii"
             });
             fs::write(&src, pp.stdout)?;
-            run(Command::new(exe)
+            let mut cmd = Command::new(exe);
+            if let Some(target) = clang_target {
+                cmd.args(["clang", "-target", &target]).args(&flags[3..]);
+            } else {
+                cmd.args(flags);
+            }
+            run(cmd
                 .current_dir(&self.directory)
-                .args(flags)
                 .arg("-c")
                 .arg(&src)
                 .arg("-o")
@@ -338,7 +374,8 @@ pub fn build(
     release: bool,
 ) -> Result<PathBuf> {
     let cfg = rule.kind.cc().unwrap();
-    let units = units(name, rule, includes, deps, release)?;
+    let native = native::Bound::bind(rule, &rule.deps, deps)?;
+    let units = units(name, rule, includes, deps, &native, release)?;
     let objects = units
         .par_iter()
         .map(|unit| unit.compile(name))
@@ -359,30 +396,37 @@ pub fn build(
         if rule.cross.as_ref().is_some_and(|c| !c.zig) {
             args.push("-fuse-ld=lld".into());
         }
+        args.extend_from_slice(&native.link);
         let out = if matches!(rule.kind, Kind::CcShared(_)) {
-            format!("lib{}.so", rule.name)
+            let soname = format!("lib{}.so", rule.name);
+            // Consumers link by absolute CAS path. Keep that path out of DT_NEEDED.
+            if rule
+                .cross
+                .as_ref()
+                .is_some_and(|c| c.zig && c.target.contains("-linux-"))
+                && !cfg
+                    .link_flags
+                    .iter()
+                    .any(|flag| flag.contains("soname") || flag.starts_with("-Wl,-h,"))
+            {
+                args.push(format!("-Wl,-soname,{soname}"));
+            }
+            soname
         } else {
             rule.name.clone()
         };
         (exe, args, out)
     };
-    let libraries = deps
-        .iter()
-        .filter(|p| {
-            matches!(
-                p.extension().and_then(|e| e.to_str()),
-                Some("a" | "so" | "o")
-            )
-        })
-        .collect::<Vec<_>>();
+    let libraries = native.link_inputs(deps).files;
     let root = env::current_dir()?;
     let inputs = objects
         .iter()
         .chain(libraries.iter().copied())
+        .chain(&native.markers)
         .map(|p| cache::dependency(&root, p))
         .collect::<Result<Vec<_>>>()?;
     let id = key(
-        "link-v3",
+        "link-v4",
         (
             &rule.cross,
             &prefix,
@@ -390,6 +434,7 @@ pub fn build(
             &out,
             objects.len(),
             inputs,
+            &native.trailing,
             &cfg.link_flags,
             hash(&exe)?,
         ),
@@ -408,6 +453,7 @@ pub fn build(
             }
             cmd.args(objects)
                 .args(libraries)
+                .args(&native.trailing)
                 .args(&cfg.link_flags)
                 .arg("-o")
                 .arg(dest);
@@ -436,7 +482,8 @@ pub async fn database(graph: &Graph, tx: &dice::DiceTransaction, release: bool) 
             .into_iter()
             .map(|p| p.path)
             .collect::<Vec<_>>();
-        commands.extend(units(name, &rule, &includes, &deps, release)?);
+        let native = native::Bound::bind(&rule, &generated, &deps)?;
+        commands.extend(units(name, &rule, &includes, &deps, &native, release)?);
     }
     ensure!(!commands.is_empty(), "no C/C++ targets");
     let mut temp = tempfile::NamedTempFile::new_in(".")?;

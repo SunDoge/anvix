@@ -1,4 +1,6 @@
+import type { NativeInputs } from "./native.ts";
 import { emitTarget, type Target } from "anvix/core";
+import type { ZigToolchain } from "./zig.ts";
 import type { Exact } from "./toolchain.ts";
 
 export interface CargoOptions {
@@ -14,29 +16,40 @@ export interface CargoOptions {
   profile?: string;
   target?: string;
 }
-export interface CargoBuildOptions extends CargoOptions {
-  builder?: { readonly kind: "zigbuild"; readonly glibc?: `2.${bigint}` };
+export type CargoBuildOptions = Omit<CargoOptions, "target"> & {
   glibc?: never;
-}
-export interface CargoBinary extends Target, CargoBuildOptions {
-  bin?: string;
-  /** Opt in only when Cargo dep-info, declared deps and env cover all build-script inputs. */
-  freshness?: "cargo" | "depInfo";
-}
+  native?: NativeInputs;
+} & (
+    | { toolchain: ZigToolchain; target?: never; builder?: never }
+    | { toolchain?: never; target?: string; builder?: ReturnType<typeof zigbuild> }
+  );
+export type CargoBinary = Target &
+  CargoBuildOptions & {
+    bin?: string;
+    /** Opt in only when Cargo dep-info, declared deps and env cover all build-script inputs. */
+    freshness?: "cargo" | "depInfo";
+  };
 
 function cargoWorkspace(
   options: Omit<CargoOptions, "package"> & Pick<Target, "visibility"> = {},
 ): void {
   emitTarget("cargo_workspace", { ...options, name: "__cargo" });
 }
+function buildOptions(options: Target & CargoBuildOptions) {
+  const { toolchain, ...rest } = options;
+  if (!toolchain) return rest;
+  if (toolchain.kind !== "zig" || rest.target !== undefined || rest.builder !== undefined)
+    throw Error("conflicting Cargo toolchain");
+  return { ...rest, target: toolchain.target, builder: zigbuild({ glibc: toolchain.glibc }) };
+}
 function cargoLibrary(options: Target & CargoBuildOptions) {
-  return emitTarget("cargo_library", options);
+  return emitTarget("cargo_library", buildOptions(options));
 }
 function cargoTest(options: Target & CargoOptions & { test?: string }): void {
   emitTarget("cargo_test", options);
 }
 function cargoBinary(options: CargoBinary) {
-  return emitTarget("cargo_binary", options);
+  return emitTarget("cargo_binary", buildOptions(options));
 }
 
 export type ZigbuildOptions = { readonly glibc?: `2.${bigint}` };

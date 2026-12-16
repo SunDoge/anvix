@@ -1,6 +1,7 @@
 //! Expand package scripts into ordinary DICE targets. Package names belong
 //! to the package manager; Anvix labels always use workspace-relative paths.
 use super::*;
+mod scripts;
 use allocative::Allocative;
 use graph::{Kind, Rule};
 use serde_json::Value;
@@ -74,6 +75,11 @@ pub struct Workspace {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Task {
     #[serde(skip_serializing_if = "Option::is_none")]
+    script: Option<String>,
+    parse: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    after: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     visibility: Option<Vec<String>>,
     depends_on: Vec<String>,
     inputs: Vec<String>,
@@ -85,6 +91,8 @@ pub struct Task {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Allocative)]
 pub struct Script {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    commands: Option<Vec<Vec<String>>>,
     pub project: bool,
     pub manager: Manager,
     pub package: String,
@@ -97,7 +105,7 @@ pub struct Script {
 struct Member {
     name: String,
     dir: String,
-    scripts: BTreeSet<String>,
+    scripts: BTreeMap<String, String>,
     deps: BTreeSet<String>,
 }
 
@@ -196,7 +204,8 @@ fn members(config: &Workspace, root: &Value, pkg: &str) -> Result<BTreeMap<Strin
         let scripts = data["scripts"]
             .as_object()
             .into_iter()
-            .flat_map(|s| s.keys().cloned())
+            .flat_map(|s| s.iter())
+            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
             .collect();
         let deps = [
             "dependencies",
@@ -227,9 +236,16 @@ fn members(config: &Workspace, root: &Value, pkg: &str) -> Result<BTreeMap<Strin
     Ok(packages)
 }
 
+impl Task {
+    fn script_name<'a>(&'a self, name: &'a str) -> &'a str {
+        self.script.as_deref().unwrap_or(name)
+    }
+}
+
 fn upstream(
     package: &Member,
     task: &str,
+    script: &str,
     packages: &BTreeMap<String, Member>,
     seen: &mut BTreeSet<String>,
     deps: &mut BTreeSet<String>,
@@ -238,10 +254,10 @@ fn upstream(
         if let Some(other) = packages.get(name)
             && seen.insert(name.clone())
         {
-            if other.scripts.contains(task) {
+            if other.scripts.contains_key(script) {
                 deps.insert(graph::label(&other.dir, &format!(":{task}"))?);
             } else {
-                upstream(other, task, packages, seen, deps)?;
+                upstream(other, task, script, packages, seen, deps)?;
             }
         }
     }
@@ -298,6 +314,23 @@ pub fn expand(config: Workspace, pkg: &str) -> Result<Vec<Rule>> {
                 .all(|k| !k.is_empty() && !k.contains(['=', '\0'])),
             "invalid environment key"
         );
+        let script = task.script_name(name);
+        ensure!(
+            !script.is_empty() && !script.starts_with('-') && !script.contains(['\0', '\n', '\r']),
+            "{name}: invalid package.json script key"
+        );
+        ensure!(
+            !task.parse || !task.persistent,
+            "{name}: services require the original script runner"
+        );
+        if task.script.is_some() || task.parse {
+            ensure!(
+                packages
+                    .values()
+                    .any(|member| member.scripts.contains_key(script)),
+                "{name}: missing package.json script {script}"
+            );
+        }
         let (out, _) = patterns(&task.outputs)?;
         for pattern in &out {
             let first = pattern.split('/').next().unwrap();
@@ -320,10 +353,11 @@ pub fn expand(config: Workspace, pkg: &str) -> Result<Vec<Rule>> {
     let mut result = vec![];
     for member in packages.values() {
         for (name, task) in &config.tasks {
-            if !member.scripts.contains(name) {
+            let original = task.script_name(name);
+            if !member.scripts.contains_key(original) {
                 ensure!(
                     !config.project,
-                    "{}: missing package.json script {name}",
+                    "{}: missing package.json script {original}",
                     member.name
                 );
                 continue;
@@ -331,12 +365,21 @@ pub fn expand(config: Workspace, pkg: &str) -> Result<Vec<Rule>> {
             let mut deps = BTreeSet::new();
             for dep in &task.depends_on {
                 if let Some(script) = dep.strip_prefix('^') {
-                    upstream(member, script, &packages, &mut BTreeSet::new(), &mut deps)?;
+                    upstream(
+                        member,
+                        script,
+                        config.tasks[script].script_name(script),
+                        &packages,
+                        &mut BTreeSet::new(),
+                        &mut deps,
+                    )?;
                 } else if dep.starts_with("//") || dep.starts_with(':') {
                     deps.insert(graph::label(pkg, dep)?);
                 } else {
                     ensure!(
-                        member.scripts.contains(dep),
+                        member
+                            .scripts
+                            .contains_key(config.tasks[dep].script_name(dep)),
                         "{}: missing script {dep}",
                         member.name
                     );
@@ -366,7 +409,19 @@ pub fn expand(config: Workspace, pkg: &str) -> Result<Vec<Rule>> {
                     }
                 }
             }
+            let commands = task
+                .parse
+                .then(|| {
+                    scripts::parse(&member.scripts, original).with_context(|| {
+                        format!(
+                            "{}: cannot import {original}; omit parse to use the package runner",
+                            member.name
+                        )
+                    })
+                })
+                .transpose()?;
             let script = Script {
+                commands,
                 project: config.project,
                 manager,
                 package: member.name.clone(),
@@ -381,6 +436,12 @@ pub fn expand(config: Workspace, pkg: &str) -> Result<Vec<Rule>> {
             };
             result.push(Rule {
                 cross: None,
+                native: None,
+                after: task
+                    .after
+                    .iter()
+                    .map(|s| graph::label(pkg, s))
+                    .collect::<Result<_>>()?,
                 visibility: task.visibility.clone(),
                 name: name.clone(),
                 srcs,
@@ -431,7 +492,7 @@ impl Script {
         if self.project {
             args.push("--bun".into());
         }
-        args.extend(["run".to_owned(), script.to_owned()]);
+        args.extend(["run".to_owned(), self.task.script_name(script).to_owned()]);
         args
     }
 
@@ -445,16 +506,22 @@ impl Script {
     ) -> Result<PathBuf> {
         let pkg = Path::new(".").join(&self.dir);
         let script = name.split_once(':').unwrap().1;
-        let mut cmd = Command::new(exe);
-        cmd.current_dir(&pkg).args(self.args(script));
-        if self.project {
-            cmd.env("PATH", workspace::tool_path(exe)?);
-        }
+        let execute = || -> Result<()> {
+            if let Some(commands) = &self.commands {
+                return scripts::execute(commands, &pkg, exe, self.manager);
+            }
+            let mut cmd = Command::new(exe);
+            cmd.current_dir(&pkg).args(self.args(script));
+            if self.project {
+                cmd.env("PATH", workspace::tool_path(exe)?);
+            }
+            run(&mut cmd)
+        };
         let mut tokens = vec![];
         for dep in deps {
             if dep.is_dir() {
                 // A non-cacheable dependency can have arbitrary side effects.
-                run(&mut cmd)?;
+                execute()?;
                 return Ok(pkg.canonicalize()?);
             }
             tokens.push((
@@ -466,12 +533,12 @@ impl Script {
             ));
         }
         if self.task.cache == Some(false) {
-            run(&mut cmd)?;
+            execute()?;
             return Ok(pkg.canonicalize()?);
         }
         let id = key("js-script-v2", (name, recipe, tokens))?;
         let (inc, exc) = patterns(&self.task.outputs)?;
-        cache::script(name, &id, &pkg, &inc, &exc, remote, || run(&mut cmd))
+        cache::script(name, &id, &pkg, &inc, &exc, remote, execute)
     }
 }
 

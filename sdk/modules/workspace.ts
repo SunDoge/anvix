@@ -4,6 +4,8 @@ import {
   commandTest,
   toolBuild,
   defaultVisibility,
+  prerequisite,
+  type Prerequisite,
   type Dependency,
   type Target,
 } from "anvix/core";
@@ -48,6 +50,11 @@ export interface WorkspaceTask extends WorkspaceService {
 }
 
 export interface WorkspaceTaskOptions extends Pick<Target, "visibility"> {
+  /** Original package.json key. Defaults to the Anvix task name. */
+  script?: string;
+  /** Import simple commands and && chains without invoking a shell. */
+  parse?: boolean;
+  after?: readonly Prerequisite[];
   deps?: readonly WorkspaceDependency[];
   topological?: boolean;
   inputs?: readonly string[];
@@ -59,7 +66,7 @@ export interface JsWorkspace {
   task(name: string, options?: WorkspaceTaskOptions): WorkspaceTask;
   service(
     name: string,
-    options?: Pick<WorkspaceTaskOptions, "deps" | "visibility">,
+    options?: Pick<WorkspaceTaskOptions, "deps" | "visibility" | "script" | "after">,
   ): WorkspaceService;
 }
 
@@ -91,10 +98,10 @@ export function createWorkspace(options: JsWorkspaceOptions, project: boolean): 
 
   function declare(name: string, config: WorkspaceTaskOptions, persistent: boolean) {
     if (tasks.has(name)) throw Error("duplicate workspace task " + name);
-    const { deps = [], topological, ...rest } = config;
+    const { deps = [], after, topological, ...rest } = config;
     const dependsOn = deps.map(resolve);
     if (topological) dependsOn.push("^" + name);
-    tasks.set(name, { ...rest, dependsOn, persistent });
+    tasks.set(name, { ...rest, after: after?.map(prerequisite), dependsOn, persistent });
     return {
       name,
       dependsOn<T>(this: T, ...extra: WorkspaceDependency[]): T {

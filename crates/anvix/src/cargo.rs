@@ -328,6 +328,8 @@ fn import_workspace(
         let mut add = |name: String, kind: Kind| {
             out.push(Rule {
                 cross: None,
+                native: None,
+                after: vec![],
                 visibility: None,
                 name,
                 kind,
@@ -369,6 +371,8 @@ pub fn implicit(dir: &Path) -> bool {
 pub fn discover() -> Rule {
     Rule {
         cross: None,
+        native: None,
+        after: vec![],
         visibility: None,
         name: String::new(),
         srcs: vec![],
@@ -549,7 +553,7 @@ pub fn build(
     opts: &Options,
     release: bool,
     mut cmd: Command,
-    links: &[&PathBuf],
+    links: native::Links<'_>,
     fingerprint: &str,
     zig: bool,
 ) -> Result<PathBuf> {
@@ -558,11 +562,8 @@ pub fn build(
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     drop(waiting);
-    let native = !links.is_empty();
-    ensure!(
-        !(native && zig),
-        "{name}: cargo-zigbuild does not support direct native link inputs"
-    );
+    let native = !links.files.is_empty() || !links.flags.is_empty() || !links.trailing.is_empty();
+    // Both cargo and cargo-zigbuild expose rustc for final-target link arguments.
     cmd.args(opts.args(
         if native {
             "rustc"
@@ -579,10 +580,25 @@ pub fn build(
     }
     if native {
         cmd.arg("--");
-        for lib in links {
+        for flag in links.flags {
+            cmd.arg("-C").arg(format!("link-arg={flag}"));
+        }
+        for lib in links.files {
             cmd.arg("-C").arg(format!("link-arg={}", lib.display()));
         }
-        cmd.args(["-C", "link-arg=-lstdc++"]);
+        for flag in links.trailing {
+            cmd.arg("-C").arg(format!("link-arg={flag}"));
+        }
+        if links.legacy {
+            cmd.args([
+                "-C",
+                if zig {
+                    "link-arg=-lc++"
+                } else {
+                    "link-arg=-lstdc++"
+                },
+            ]);
+        }
     }
     static ARTIFACTS: LazyLock<quick_cache::sync::Cache<String, Arc<Artifact>>> =
         LazyLock::new(|| quick_cache::sync::Cache::new(128));
@@ -592,6 +608,7 @@ pub fn build(
         && opts.external_sources.is_empty()
         && !opts.manifests.is_empty()
         && !native
+        && !links.has_sdk
         && !zig
         && opts.target.is_none()
         && (explicit

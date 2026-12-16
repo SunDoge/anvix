@@ -43,18 +43,7 @@ impl Product {
         } = kind
             && let Some((tool, params)) = launcher.split_first()
         {
-            let dir = self
-                .path
-                .ancestors()
-                .nth(Path::new(out.as_ref()).components().count())
-                .context("missing artifact root")?;
-            self.args = params
-                .iter()
-                .map(|s| {
-                    s.replace("{dir}", &dir.to_string_lossy())
-                        .replace("{out}", &self.path.to_string_lossy())
-                })
-                .collect();
+            self.args = launcher_args(&self.path, out, params)?;
             self.path = tool.into();
             self.in_package = true;
         }
@@ -76,10 +65,34 @@ impl Product {
     }
 }
 
+fn launcher_args(path: &Path, out: &str, params: &[String]) -> Result<Vec<String>> {
+    // {dir} is the snapshot root, including for nested Java package paths.
+    let dir = path
+        .ancestors()
+        .nth(Path::new(out).components().count())
+        .context("missing artifact root")?;
+    Ok(params
+        .iter()
+        .map(|s| {
+            s.replace("{dir}", &dir.to_string_lossy())
+                .replace("{out}", &path.to_string_lossy())
+        })
+        .collect())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Allocative, Serialize)]
+struct Launcher {
+    index: usize,
+    out: Arc<str>,
+    params: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Allocative, Serialize)]
 struct Input {
     rule: Arc<Rule>,
     exe: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    launcher: Option<Box<Launcher>>,
     fingerprint: String,
     // Already part of the fingerprint. Keep it to recheck source inputs
     // before publishing a newly generated cache entry.
@@ -284,8 +297,16 @@ impl Input {
         let pkg = Path::new(package(name));
         let mut rule = graph.action_rule(name);
         let mut includes = vec![];
-        if rule.kind.cc().is_some() {
+        if rule.kind.cc().is_some()
+            || (matches!(rule.kind, Kind::CargoBinary(_) | Kind::CargoLibrary(_))
+                && rule
+                    .deps
+                    .iter()
+                    .any(|dep| matches!(graph.nodes[dep].kind, Kind::CcLibrary(_))))
+        {
             includes = cc::resolve(Arc::make_mut(&mut rule), graph)?;
+        } else if rule.native.is_some() {
+            native::resolve(Arc::make_mut(&mut rule), graph)?;
         }
         let tool = match &rule.kind {
             Kind::Filegroup => "",
@@ -306,12 +327,40 @@ impl Input {
             _ if rule.kind.cc().is_some_and(|c| c.clang) => "clang++",
             _ => "g++",
         };
+        let resolve = |tool: &str| {
+            if tool.contains('/') {
+                resolve_tool(pkg, tool, graph)
+            } else {
+                tools.get_or_insert_with(tool, || resolve_tool(pkg, tool, graph))
+            }
+        };
+        let mut launcher = None;
         let mut managed = BTreeMap::new();
         let (exe, tool_hash) = if matches!(rule.kind, Kind::Filegroup) {
             (PathBuf::new(), String::new())
         } else if let Some(idx) = tool_index(tool) {
-            ensure!(idx < rule.deps.len(), "invalid tool reference for {name}");
-            (PathBuf::new(), String::new())
+            let dep = rule
+                .deps
+                .get(idx)
+                .with_context(|| format!("invalid tool reference for {name}"))?;
+            if let Kind::ToolBuild {
+                out: Some(out),
+                launcher: command,
+                ..
+            } = &graph.nodes[graph.actual(dep)].kind
+                && let Some((program, params)) = command.split_first()
+            {
+                let resolved = resolve(program)?;
+                managed = resolved.env;
+                launcher = Some(Box::new(Launcher {
+                    index: idx,
+                    out: out.clone(),
+                    params: params.to_vec(),
+                }));
+                (resolved.path, resolved.digest)
+            } else {
+                (PathBuf::new(), String::new())
+            }
         } else if let Kind::Genrule { tool, args, .. } = &rule.kind
             && matches!(tool.as_ref(), archive::TOOL | archive::BUNDLE)
         {
@@ -329,11 +378,7 @@ impl Input {
         } else if tool == "tsrs" {
             (env::current_exe()?, toolchain::compiler_fingerprint()?)
         } else {
-            let resolved = if tool.contains('/') {
-                resolve_tool(pkg, tool, graph)?
-            } else {
-                tools.get_or_insert_with(tool, || resolve_tool(pkg, tool, graph))?
-            };
+            let resolved = resolve(tool)?;
             managed = resolved.env;
             (resolved.path, resolved.digest)
         };
@@ -358,6 +403,7 @@ impl Input {
         };
         Ok(Self {
             remote,
+            launcher,
             rule,
             exe,
             fingerprint,
@@ -385,6 +431,11 @@ impl Input {
                 sources.to_mut()[slot] = deps[index].to_string_lossy().into_owned();
             }
         }
+        let native = if self.rule.kind.cc().is_none() {
+            native::Bound::bind(&self.rule, &self.rule.deps, deps)?
+        } else {
+            native::Bound::default()
+        };
         let expand = |args: &mut dyn Iterator<Item = &str>,
                       dir: Option<(&Path, &Path)>|
          -> Result<Vec<String>> {
@@ -394,12 +445,22 @@ impl Input {
                     expanded.extend(sources.iter().cloned());
                     continue;
                 }
+                if self.rule.native.is_some() && native.expand(arg, &mut expanded) {
+                    continue;
+                }
                 let mut value = arg
                     .replace(
                         "{configuration}",
                         if self.release { "Release" } else { "Debug" },
                     )
                     .replace("{profile}", if self.release { "release" } else { "dev" });
+                if self.rule.native.is_some() && value.contains("{sysroot}") {
+                    let root = native
+                        .root
+                        .as_ref()
+                        .context("{sysroot} requires native.sysroot")?;
+                    value = value.replace("{sysroot}", &root.to_string_lossy());
+                }
                 if let Some(cross) = &self.rule.cross {
                     value = value.replace("{target}", &cross.target);
                 }
@@ -437,17 +498,37 @@ impl Input {
             let mut env = self.managed.clone();
             for (k, v) in values {
                 ensure!(
-                    v != "{srcs}",
-                    "{{srcs}} can only expand in an argument list"
+                    !matches!(
+                        v.as_str(),
+                        "{srcs}" | "{native:libs}" | "{native:cflags}" | "{native:ldflags}"
+                    ),
+                    "{v} can only expand in an argument list"
                 );
                 env.insert(
                     k.clone(),
                     expand(&mut std::iter::once(v.as_str()), None)?.remove(0),
                 );
             }
+            native.environment(
+                &mut env,
+                matches!(self.rule.kind, Kind::CargoBinary(_) | Kind::CargoLibrary(_)),
+            )?;
             Ok(env)
         };
-        let tool_path = |tool: &str| tool_index(tool).map_or(&self.exe, |idx| &deps[idx]);
+        let tool_path = |tool: &str| match (&self.launcher, tool_index(tool)) {
+            (None, Some(idx)) => &deps[idx],
+            _ => &self.exe,
+        };
+        let prefix = |tool: &str| -> Result<Vec<String>> {
+            if let Some(launcher) = &self.launcher {
+                launcher_args(&deps[launcher.index], &launcher.out, &launcher.params)
+            } else {
+                Ok(toolchain::prefix(tool)
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect())
+            }
+        };
         let path = match &self.rule.kind {
             Kind::Filegroup => {
                 let id = key("filegroup-v1", (name, &self.fingerprint, &sources))?;
@@ -489,7 +570,7 @@ impl Input {
                 ..
             } => {
                 let mut cmd = Command::new(tool_path(tool));
-                cmd.args(toolchain::prefix(tool))
+                cmd.args(prefix(tool)?)
                     .current_dir(&pkg)
                     .envs(environment(env)?);
                 if let Some(out) = out {
@@ -503,6 +584,7 @@ impl Input {
                     )?))?;
                     cache::snapshot(name, out, &dir)?
                 } else {
+                    progress::action(progress::Action::Run, name);
                     run(cmd.args(expand(&mut args.iter().map(String::as_str), None)?))?;
                     pkg.canonicalize()?
                 }
@@ -515,9 +597,8 @@ impl Input {
                     in_package: true,
                     service: false,
                     path: tool_path(tool).clone(),
-                    args: toolchain::prefix(tool)
-                        .iter()
-                        .map(|s| s.to_string())
+                    args: prefix(tool)?
+                        .into_iter()
                         .chain(expand(&mut args.iter().map(String::as_str), None)?)
                         .collect(),
                     env: environment(env)?,
@@ -606,7 +687,7 @@ impl Input {
                         }
                         run(Command::new(tool_path(tool))
                             .current_dir(&pkg)
-                            .args(toolchain::prefix(tool))
+                            .args(prefix(tool)?)
                             .envs(environment(env)?)
                             .args(expand(&mut args.iter(), Some((&dir, &dest)))?))?;
                     }
@@ -673,21 +754,13 @@ impl Input {
                 for (i, dep) in deps.iter().enumerate() {
                     cmd.env(format!("ANVIX_DEP_{i}"), dep);
                 }
-                let links = deps
-                    .iter()
-                    .filter(|p| {
-                        matches!(
-                            p.extension().and_then(|e| e.to_str()),
-                            Some("a" | "so" | "o")
-                        )
-                    })
-                    .collect::<Vec<_>>();
+                let links = native.link_inputs(deps);
                 cargo::build(
                     name,
                     opts,
                     self.release,
                     cmd,
-                    &links,
+                    links,
                     &self.fingerprint,
                     self.rule.cross.as_ref().is_some_and(|c| c.zig),
                 )?
@@ -756,6 +829,11 @@ async fn build_keys(ctx: &mut DiceComputations<'_>, keys: &[Build]) -> Result<Ve
 impl Build {
     async fn build(&self, ctx: &mut DiceComputations<'_>, labels: Arc<Labels>) -> Result<Product> {
         let input = ctx.compute(&Definition(self.0)).await?.clone();
+        // Wait for successful, output-free steps without inventing an
+        // artifact, changing positional arguments, or hashing a directory.
+        if !input.rule.after.is_empty() {
+            build_many(ctx, &input.rule.after).await?;
+        }
         let deps = build_many(ctx, &input.rule.deps)
             .await?
             .into_iter()
@@ -939,7 +1017,8 @@ impl Engine {
         let dynamic = nodes
             .into_par_iter()
             .filter(|(name, r)| {
-                r.kind.is_signing()
+                !r.after.is_empty()
+                    || r.kind.is_signing()
                     || matches!(&r.kind, Kind::Genrule {out,..} if cache::dirty(name,out))
                     || matches!(r.kind, Kind::Filegroup)
                     || r.kind.cc().is_some()

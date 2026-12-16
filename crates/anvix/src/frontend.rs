@@ -230,6 +230,8 @@ fn decode_rules(output: anvix_runtime::Output) -> Result<Vec<Rule>> {
         rules.extend(plain.by_ref().take(index - rules.len()));
         rules.push(Rule {
             cross: None,
+            native: None,
+            after: vec![],
             visibility: None,
             name: c.name,
             srcs: c.srcs,

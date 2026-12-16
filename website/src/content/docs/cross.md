@@ -19,7 +19,70 @@ anvix build --debug --cargo-native --target aarch64-unknown-linux-gnu --zig :app
 
 ## Linux glibc 版本
 
-在 `BUILD.ts` 为 Rust 二进制或库声明 glibc 基线。可在规则中指定 Linux GNU 目标，也可用 `--target` 传入。显式选择 cargo-zigbuild，`glibc` 只能写在它的选项中。
+### C、C++ 和 Rust 共用一个目标
+
+将同一个工具链传给参与构建的规则。示例假设 Cargo 二进制通过 C ABI 调用原生库。
+
+```ts title="BUILD.ts"
+import { zig } from "anvix/zig";
+import * as cc from "anvix/cc";
+import { rust } from "anvix/rust";
+
+const linux = zig.toolchain({
+  target: "x86_64-unknown-linux-gnu",
+  glibc: "2.28",
+});
+
+const native = cc.library({
+  name: "native",
+  toolchain: linux,
+  srcs: ["number.c", "answer.cpp"],
+});
+
+const player = rust.binary({
+  name: "player",
+  toolchain: linux,
+  deps: [native],
+});
+```
+
+运行 `anvix build :player`。这个 provider 显式选择 Zig CC/C++ 和 cargo-zigbuild。Rust 直接链接原生库时使用 `cargo-zigbuild rustc`。示例已用 Zig 0.17.1 和 cargo-zigbuild 0.24.1 验证。请安装这两个工具和目标平台的 Rust 标准库。支持 `x86_64`、`aarch64`、`i686`、`riscv64gc` 搭配 `-unknown-linux-gnu`。
+
+配置只作用于显式接收它的规则。宿主工具和其他依赖保留各自的配置。C/C++ 规则不要同时指定 `clang`，Rust 规则不要重复设置 `target` 或 `builder`。Rust 调用 C++ 时需导出 C ABI，并确保 C++ 运行库兼容。使用动态库时，在[应用打包](/packaging/)中声明随包分发的库。
+
+### 配置外部构建
+
+沿用上面的 `linux`，按项目选择需要的调用。生成的配置文件是普通 Artifact。Autotools 环境包含 `CC`、`CXX`、`AR` 和 `RANLIB`。
+
+```ts
+import { commandRun } from "anvix/core";
+
+const cmake = linux.cmake({ name: "cmake-toolchain" });
+const meson = linux.meson({ name: "meson-cross" });
+
+commandRun({
+  name: "configure-cmake",
+  tool: "cmake",
+  args: ["-S", ".", "-B", "build-cmake", "--toolchain", cmake],
+});
+commandRun({
+  name: "configure-meson",
+  tool: "meson",
+  args: ["setup", "build-meson", "--cross-file", meson],
+});
+commandRun({
+  name: "configure-autotools",
+  tool: "./configure",
+  env: linux.autotools,
+  args: ["--host", linux.target],
+});
+```
+
+运行选定的命令，例如 `anvix run :configure-cmake`。切换目标时请使用新的构建目录。这些配置通过 PATH 调用 Zig，可向使用它们的命令传入[原生库和 sysroot](/cpp/) 配置编译器和 pkg-config 搜索路径。
+
+### 仅配置 Rust
+
+单个 Rust 二进制或库也可以直接选择 cargo-zigbuild。在规则中指定 Linux GNU 目标，或用 `--target` 传入。
 
 ```ts
 import { zigbuild } from "anvix/cargo";
@@ -39,7 +102,7 @@ rust.binary({
 | 规则  | 行为                                                                                                                                                                                                                  |
 | ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Cargo | 给 Cargo 传递 `--target`。已有规则的 target 若与命令行冲突会报错。加 `--zig` 时使用 cargo-zigbuild，仍按 Cargo JSON 消息定位产物。                                                                                    |
-| C/C++ | 默认通过 Clang 的 `--target` 预处理和编译，使用 ar 归档、LLD 链接。目标系统的头文件和库需要另行提供，可通过 flags 和 linkFlags 指定 sysroot。加 `--zig` 时改用 zig cc、zig c++ 和 zig ar。动态库命名沿用 Linux 约定。 |
+| C/C++ | 默认通过 Clang 的 `--target` 预处理和编译，使用 ar 归档、LLD 链接。目标系统的头文件和库需要另行提供，可通过 `native.sysroot` 指定 sysroot。加 `--zig` 时改用 zig cc、zig c++ 和 zig ar。动态库命名沿用 Linux 约定。 |
 | Lisette | 按 Go 的映射规则将三元组转换为 `lis build --target GOOS/GOARCH`，关闭 CGO。规则与命令行目标不一致时会报错。 |
 | Go    | goBinary 及自动发现的 Go 项目按三元组设置 GOOS、GOARCH 和 CGO_ENABLED=0，仅支持纯 Go 交叉构建。                                                                                                                       |
 | Zig   | zigBinary 传入 `-target`，build.zig 项目传入 `-Dtarget`。例如 aarch64-unknown-linux-gnu 映射为 aarch64-linux-gnu。                                                                                                    |

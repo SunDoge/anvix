@@ -4,6 +4,62 @@ title: 应用打包
 
 `anvix package` 构建选中的打包目标，将每个文件和同名的 `.sha256` 校验文件导出到 `dist/`。用 `--out-dir` 更改目录。重复执行会替换同名产物，保留其他文件。只需缓存路径时用 `anvix build :portable`。普通的无参数 `anvix build` 跳过打包目标。
 
+## Docker 镜像
+
+安装 Docker 和 Buildx，在 `BUILD.ts` 旁的 `image/` 目录放入 Dockerfile 和构建上下文。第一个目标将镜像加载到本地 Docker，第二个目标等构建成功后执行 `docker image save`。两者都不会推送镜像。
+
+```ts title="BUILD.ts"
+import { docker } from "anvix/docker";
+
+const image = docker.build({
+  name: "image",
+  context: "image",
+  tag: "demo:local",
+  buildArgs: { VERSION: "1.0" },
+});
+docker.save({ name: "image-tar", image, out: "demo.tar" });
+```
+
+```sh
+anvix build :image
+anvix package :image-tar --out-dir release --checksums sha256,blake3
+docker load -i release/demo.tar
+```
+
+每次调用都会运行 Buildx，由 BuildKit 检查上下文并复用镜像层。并发构建共享同一 Docker 服务时请使用不同标签。`context` 默认为 `.`，它和显式指定的 `dockerfile` 路径都相对于当前包。省略 `dockerfile` 时，Docker 读取上下文中的 `Dockerfile`。用 `.dockerignore` 排除密钥、`.anvix/`、`.git/` 和导出目录。不要通过 `buildArgs` 传递凭据。
+
+用 `target` 选择构建阶段，`platform` 指定 Docker 平台（如 `linux/arm64`），`builder` 选择 Buildx 构建器。还可以设置 `labels`、`pull` 和 `noCache`。若要跳过本地加载并直接导出，需要选择支持该导出格式的构建器。部分默认 Docker 驱动不支持直接导出 tar。
+
+```ts
+docker.archive({
+  name: "oci",
+  context: "image",
+  tag: "demo:local",
+  builder: "my-builder",
+  format: "oci", // "oci" | "docker"
+  out: "demo.oci.tar",
+});
+```
+
+也可以用 TypeScript 生成 Dockerfile，再将产物传给 `docker.build`。下面的 `server` 是已有的 Anvix 产物，输出文件名为 `server`。命名上下文会将它的**整个父目录**提供给构建器，包括同目录下的其他文件。
+
+```ts
+const recipe = docker.file({
+  name: "recipe",
+  content: `FROM scratch
+COPY --from=app /server /server
+ENTRYPOINT ["/server"]
+`,
+});
+docker.build({
+  name: "server-image",
+  context: "image",
+  dockerfile: recipe,
+  contexts: { app: { directoryOf: server } },
+  tag: "server:local",
+});
+```
+
 ## 发布校验文件
 
 默认只导出 SHA-256。用 `--checksums sha256,blake3` 同时导出 `.sha256` 和 `.blake3`，或用 `--checksums blake3` 只导出 BLAKE3。内置包和标记为 `package: true` 的自定义规则都支持此选项。切换算法只影响导出，命中构建缓存时也会生成所选的校验文件。
@@ -131,6 +187,7 @@ const runtime = app({
   binary: player,
   executable: "player",
   linux: {
+    maxGlibc: "2.35",
     libraries: {
       bundle: {
         codec: { sdk: codecSdk, patterns: ["libcodec.so.*"], required: true },
@@ -150,6 +207,12 @@ Anvix 读取导入表，按文件名匹配 glob，递归复制 `bundle` 中命�
 - `windows` 忽略 DLL 名称大小写，放在 EXE 旁。
 
 `anvix inspect :player --libs --json` 构建同包内唯一关联的 app，输出包中 `libraries.json` 的内容，包括来源和引用方。多个策略时直接指定 `:runtime`。没有策略时只显示直接导入。运行时通过 `dlopen` 等方式加载的插件需用 `files` 显式添加。发布前仍需在目标系统做运行测试。
+
+### 校验 Linux glibc 基线
+
+`linux.maxGlibc` 检查 `app()` 收集的程序和每个随包动态库的 ELF 版本强依赖，忽略弱依赖。超出上限时会报告文件、所需版本和配置上限。可直接复用 [Zig 工具链](/cross/) 的 `linux.glibc`，也可以独立设置上限。校验不会改变编译器。
+
+检查范围不包括系统库和后续单独添加的插件等文件。C++ ABI 和发行版软件包依赖仍需单独确认。发布前请在最低支持的系统上测试。
 
 ## 签名
 

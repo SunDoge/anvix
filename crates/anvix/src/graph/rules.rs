@@ -42,8 +42,11 @@ impl Rule {
                 }
             }
         }
-        for dep in &mut self.deps {
+        for dep in self.deps.iter_mut().chain(&mut self.after) {
             *dep = label(pkg, dep)?;
+        }
+        if let Some(native) = &mut self.native {
+            native.prepare(pkg, &mut self.deps)?;
         }
         if matches!(self.kind, Kind::Alias) {
             ensure!(
@@ -104,13 +107,14 @@ impl Graph {
             && !rule
                 .deps
                 .iter()
+                .chain(&rule.after)
                 .any(|dep| matches!(self.nodes[dep].kind, Kind::Alias))
         {
             return shared;
         }
         let rule = Arc::make_mut(&mut shared);
         rule.deps.truncate(explicit);
-        for dep in &mut rule.deps {
+        for dep in rule.deps.iter_mut().chain(&mut rule.after) {
             if matches!(self.nodes[dep.as_str()].kind, Kind::Alias) {
                 *dep = self.actual(dep).to_owned();
             }
