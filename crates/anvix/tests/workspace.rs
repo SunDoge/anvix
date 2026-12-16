@@ -990,3 +990,73 @@ docker.save({name:"tar",image,out:"image.tar"});"#).unwrap();
     );
     assert!(d.join("dist/image.tar.sha256").is_file());
 }
+
+#[test]
+fn unsafe_bash_declares_commands_and_returns_artifacts() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(d.join("BUILD.ts"),r#"import {unsafe} from "anvix/unsafe";
+import {toolBuild} from "anvix/core";
+const output = unsafe(({bash}) => {
+  const prepare = bash.build({name:"prepare", script:"echo ran >> count"});
+  const generated = bash.generate({name:"generated",file:"make file.sh",out:"hello world",
+    args:["hello $(touch injected)"]});
+  bash.run({name:"show",script:'printf "%s" "$1"',args:["hello world"]});
+  bash.test({name:"fails",script:"false | true"});
+  return bash.build({name:"copy",after:[prepare],args:[generated],out:"copy.txt",package:true,
+    env:{profile:"literal"},script:'cat "$1" > "$ANVIX_OUT"\necho "${profile} {out} {src:0}" >> "$ANVIX_OUT"'});
+});
+toolBuild({name:"read",tool:"cp",args:[output,"result"]});"#).unwrap();
+    let file = d.join("make file.sh");
+    fs::write(&file, "echo generated >> log\necho \"$1\" > \"$ANVIX_OUT\"").unwrap();
+    cli(d, &["check"], true);
+    cli(d, &["plan", ":read"], true);
+    assert!(!d.join("count").exists() && !d.join("log").exists());
+    assert!(cli(d, &["run", ":show"], true).contains("hello world"));
+    cli(d, &["test", ":fails"], false);
+    cli(d, &["build", ":read"], true);
+    cli(d, &["package", ":copy"], true);
+    for path in ["result", "dist/copy.txt"] {
+        assert_eq!(
+            fs::read_to_string(d.join(path)).unwrap(),
+            "hello $(touch injected)\nliteral {out} {src:0}\n"
+        );
+    }
+    assert!(!d.join("injected").exists());
+    assert_eq!(fs::read_to_string(d.join("count")).unwrap(), "ran\nran\n");
+    assert_eq!(fs::read_to_string(d.join("log")).unwrap(), "generated\n");
+    fs::write(&file, "echo changed > \"$ANVIX_OUT\"").unwrap();
+    cli(d, &["build", ":read"], true);
+    assert!(
+        fs::read_to_string(d.join("result"))
+            .unwrap()
+            .starts_with("changed\n")
+    );
+}
+
+#[test]
+fn unsafe_bash_rejects_invalid_and_escaped_declarations() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    for (body, error) in [
+        (
+            r#"unsafe(({bash}) => bash.run({name:"x",script:"true",file:"x.sh"}))"#,
+            "TS",
+        ),
+        (
+            r#"unsafe(({bash}) => bash.build({name:"x",script:"true",package:true}))"#,
+            "TS",
+        ),
+        (
+            r#"unsafe(({bash}) => bash).run({name:"x",script:"true"})"#,
+            "inside unsafe()",
+        ),
+    ] {
+        fs::write(
+            d.join("BUILD.ts"),
+            format!(r#"import {{unsafe}} from "anvix/unsafe"; {body};"#),
+        )
+        .unwrap();
+        assert!(cli(d, &["check"], false).contains(error));
+    }
+}

@@ -24,6 +24,7 @@ modules!(
     "workspace.ts",
     "npm.ts",
     "scripts.ts",
+    "unsafe.ts",
     "native.ts",
     "cc.ts",
     "docker.ts",

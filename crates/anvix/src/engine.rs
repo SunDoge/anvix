@@ -441,6 +441,11 @@ impl Input {
          -> Result<Vec<String>> {
             let mut expanded = Vec::new();
             for arg in args {
+                // Embedded scripts are source code. Only expand placeholders in their argv.
+                if let Some(literal) = arg.strip_prefix("{literal}") {
+                    expanded.push(literal.to_owned());
+                    continue;
+                }
                 if arg == "{srcs}" {
                     expanded.extend(sources.iter().cloned());
                     continue;

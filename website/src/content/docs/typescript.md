@@ -29,6 +29,7 @@ rustBinary({ name: "cli", package: "cli" });
 | `anvix/platform` | `host`, `target`, `config` |
 | `anvix/workspace` | `workspace`, `jsWorkspace`, `packageScript`, `cache` |
 | `anvix/scripts` | `scriptRun`, `scriptTest` |
+| `anvix/unsafe` | `unsafe` |
 | `anvix/native` | `native`、`library`、`sysroot` |
 | `anvix/cc`                                            | `binary`、`library`、`shared`、`test`       |
 | `anvix/docker`                                        | `docker.file`, `build`, `save`, `archive`    |
@@ -41,6 +42,41 @@ rustBinary({ name: "cli", package: "cli" });
 | `anvix/proto`                                         | `descriptor`                                |
 
 旧脚本可以用别名保留调用方式，例如 `import { binary as ccBinary } from "anvix/cc"`。在 `rules/*.ts` 内用 `import type { Artifact, Provider } from "anvix/core"` 导入类型。小写 `build.ts` 从 `anvix/legacy` 导入 `build`。升级后运行 `anvix tsconfig` 刷新编辑器配置。
+
+## 临时使用 Bash
+
+工具还没有专用 Provider 时，可以在 `unsafe` 块里声明命令。回调在分析阶段同步执行，可以返回产物。只有执行目标时才会启动 Bash，以当前用户的权限在包目录中运行。这个块方便审查和逐步替换脚本，不提供沙箱，也不限制已有的命令 API。
+
+```ts title="BUILD.ts"
+import { unsafe } from "anvix/unsafe";
+import { commandRun } from "anvix/core";
+
+const report = unsafe(({ bash }) => {
+  const prepare = bash.build({ name: "prepare", script: "mkdir -p work" });
+  bash.test({ name: "verify", file: "scripts/verify.sh" });
+  bash.run({ name: "inspect", script: 'ls -la "$1"', args: ["work"] });
+  return bash.build({
+    name: "report",
+    after: [prepare],
+    script: 'wc -l < "$1" > "$ANVIX_OUT"',
+    srcs: ["README.md"],
+    args: ["{src:0}"],
+    out: "lines.txt",
+  });
+});
+
+commandRun({ name: "show", tool: "cat", args: [report] });
+```
+
+```sh
+anvix run :show
+anvix run :inspect
+anvix test :verify
+```
+
+- 内联 `script` 和包内脚本路径 `file` 二选一，均使用 `bash -euo pipefail`。脚本文件会自动计入输入。通过 `args` 传递数据和产物，在脚本里用 `"$1"` 或 `"$@"` 读取，避免把数据直接拼进脚本。Anvix 会展开参数里的占位符，脚本正文保持原样。给字符串参数加上 `{literal}` 前缀可以跳过展开。
+- `bash.build` 每次构建目标时都会运行。省略 `out` 时返回可供 `after` 使用的步骤。声明 `out` 后，把产物写入 `"$ANVIX_OUT"`。加上 `package: true` 即可通过 `anvix package` 导出。只想手动触发的操作请用 `bash.run`。
+- `bash.generate` 要求声明 `out` 并启用缓存。仅用于输入已完整声明、输出确定的生成任务。Anvix 无法自动发现脚本读取的任意文件、调用的外部工具或继承的环境变量。后续用类型化规则替换整个块时，保留返回的产物接口即可。
 
 ## 把二进制产物用作工具
 

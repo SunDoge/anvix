@@ -180,7 +180,7 @@ impl Cross {
                 ensure!(
                     args.iter()
                         .chain(env.values())
-                        .any(|s| s.contains("{target}")),
+                        .any(|s| !s.starts_with("{literal}") && s.contains("{target}")),
                     "{name}: custom cross builds must explicitly use {{target}}"
                 );
             }

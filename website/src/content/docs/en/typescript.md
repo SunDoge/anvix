@@ -29,6 +29,7 @@ rustBinary({ name: "cli", package: "cli" });
 | `anvix/platform` | `host`, `target`, `config` |
 | `anvix/workspace` | `workspace`, `jsWorkspace`, `packageScript`, `cache` |
 | `anvix/scripts` | `scriptRun`, `scriptTest` |
+| `anvix/unsafe` | `unsafe` |
 | `anvix/native` | `native`, `library`, `sysroot` |
 | `anvix/cc`                                            | `binary`, `library`, `shared`, `test`       |
 | `anvix/docker`                                        | `docker.file`, `build`, `save`, `archive`    |
@@ -41,6 +42,41 @@ rustBinary({ name: "cli", package: "cli" });
 | `anvix/proto`                                         | `descriptor`                                |
 
 To migrate an existing name, use an alias such as `import { binary as ccBinary } from "anvix/cc"`. Inside `rules/*.ts`, import types with `import type { Artifact, Provider } from "anvix/core"`. Lowercase `build.ts` imports `build` from `anvix/legacy`. Run `anvix tsconfig` to refresh editor settings.
+
+## Temporary Bash rules
+
+For a tool without a dedicated provider, declare its commands inside `unsafe`. The callback runs synchronously during analysis and can return an artifact. Bash runs only when its target executes, with the current user's permissions and the package as its working directory. This block marks code for review and replacement. It provides no sandbox and does not restrict existing command APIs.
+
+```ts title="BUILD.ts"
+import { unsafe } from "anvix/unsafe";
+import { commandRun } from "anvix/core";
+
+const report = unsafe(({ bash }) => {
+  const prepare = bash.build({ name: "prepare", script: "mkdir -p work" });
+  bash.test({ name: "verify", file: "scripts/verify.sh" });
+  bash.run({ name: "inspect", script: 'ls -la "$1"', args: ["work"] });
+  return bash.build({
+    name: "report",
+    after: [prepare],
+    script: 'wc -l < "$1" > "$ANVIX_OUT"',
+    srcs: ["README.md"],
+    args: ["{src:0}"],
+    out: "lines.txt",
+  });
+});
+
+commandRun({ name: "show", tool: "cat", args: [report] });
+```
+
+```sh
+anvix run :show
+anvix run :inspect
+anvix test :verify
+```
+
+- Choose either inline `script` or a package-relative `file`. Both run with `bash -euo pipefail`. The file itself is tracked automatically. Pass data and artifacts via `args` and quote `"$1"` or `"$@"`. Avoid interpolating data into shell code. Anvix expands placeholders in arguments, leaving script text intact. Prefix a string argument with `{literal}` to suppress expansion.
+- `bash.build` runs each time the target is built. Without `out` it returns a step for `after`. With `out`, write the artifact to `"$ANVIX_OUT"`. Add `package: true` to export it with `anvix package`. Use `bash.run` for operations that should only happen on request.
+- `bash.generate` requires `out` and enables caching. Use it only for deterministic generators with all inputs declared. Anvix cannot discover arbitrary file reads, external tools or inherited environment variables in a shell script. Keep the returned artifact as the interface when replacing the block with a typed rule.
 
 ## Use a binary as a tool
 
