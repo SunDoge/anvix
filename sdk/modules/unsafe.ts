@@ -24,7 +24,8 @@ function createBash(active: () => boolean) {
     if (!active()) throw Error("Bash rules must be declared inside unsafe()");
     if ((options.script === undefined) === (options.file === undefined))
       throw Error("Bash requires exactly one of script or file");
-    const { script, file, args = [], ...target } = options;
+    const { script, file, args = [], ...rest } = options;
+    const target = { ...rest, unsafeBash: { file } };
     const flags = ["-euo", "pipefail"];
     if (file !== undefined) {
       if (!file || file === "-") throw Error("expected a Bash script file");

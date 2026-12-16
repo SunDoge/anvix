@@ -71,6 +71,17 @@ pub enum Commands {
     },
     /// Type-check build rules and validate the graph
     Check(Analysis),
+    /// List unsafe Bash rules in selected targets and their dependencies
+    Audit {
+        #[usage(flatten)]
+        analysis: Analysis,
+        /// Print the findings as a JSON array
+        #[usage(long)]
+        json: bool,
+        /// Exit unsuccessfully if any unsafe rules were found
+        #[usage(long)]
+        deny_unsafe: bool,
+    },
     /// Print the resolved build graph as JSON
     Plan(Analysis),
     /// List targets affected by Git changes, including dependents
@@ -656,15 +667,64 @@ fn actions(rule: &crate::graph::Rule) -> Actions {
 }
 
 #[derive(Default)]
-pub struct QueryOptions {
+pub struct ReportOptions {
+    pub deny_unsafe: bool,
     pub filter: Option<String>,
     pub dot: bool,
+}
+
+pub fn audit(graph: &crate::graph::Graph, json: bool, deny: bool) -> anyhow::Result<()> {
+    use crate::graph::Kind;
+    #[derive(serde::Serialize)]
+    struct Finding<'a> {
+        label: &'a str,
+        rule: &'static str,
+        file: Option<&'a str>,
+    }
+    let mut findings = Vec::new();
+    for (label, node) in &graph.nodes {
+        let Some(source) = &node.unsafe_bash else {
+            continue;
+        };
+        let rule = match node.kind {
+            Kind::CommandRun { .. } => "bash.run",
+            Kind::CommandTest { .. } => "bash.test",
+            Kind::ToolBuild { .. } => "bash.build",
+            Kind::Genrule { .. } => "bash.generate",
+            _ => anyhow::bail!("invalid unsafe Bash metadata on {label}"),
+        };
+        findings.push(Finding {
+            label,
+            rule,
+            file: source.file.as_deref(),
+        });
+    }
+    findings.sort_unstable_by_key(|row| row.label);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&findings)?);
+    } else {
+        for row in &findings {
+            println!(
+                "{}  {}  {}",
+                row.label,
+                row.rule,
+                row.file.unwrap_or("<inline>")
+            );
+        }
+        println!("Unsafe Bash targets: {}", findings.len());
+    }
+    anyhow::ensure!(
+        !deny || findings.is_empty(),
+        "unsafe Bash targets found: {}",
+        findings.len()
+    );
+    Ok(())
 }
 
 pub fn query(
     graph: &crate::graph::Graph,
     expression: Option<&crate::query::Expr>,
-    options: QueryOptions,
+    options: ReportOptions,
     json: bool,
 ) -> anyhow::Result<()> {
     let filter = options.filter.as_deref();

@@ -9,6 +9,7 @@ title: 命令行与自动补全
 | `anvix init`                               | 为当前目录创建构建脚本                          |
 | `anvix tsconfig`                           | 为编辑器生成 TypeScript 配置                    |
 | `anvix check`                              | 检查脚本和目标依赖                              |
+| `anvix audit` | 列出通过 unsafe 声明的 Bash 目标 |
 | `anvix fetch [name]`                       | 拉取 [外部源码](/external/) 并应用补丁          |
 | `anvix update [name]`                      | 更新全部或指定的 Git 分支及标签锁               |
 | `anvix override [name directory]`          | 列出或设置本地源码覆盖，用 `--remove name` 移除 |
@@ -33,6 +34,21 @@ title: 命令行与自动补全
 | `anvix cache gc --dry-run` | 预览跨仓库的全局缓存回收计划 |
 | `anvix clean` | 清理当前工作区的缓存产物和文件指纹 |
 | `anvix trace show`                         | 查看最近一次构建耗时                            |
+
+## 审查 unsafe 规则
+
+`anvix audit` 列出当前配置下通过 [unsafe 块](/typescript/) 声明的 Bash 目标。默认检查 `//...`。指定标签时检查该目标及其传递依赖，包括 `after` 中的前置步骤。分析过程会求值构建声明，不执行其中的 Bash 命令。
+
+```sh
+anvix audit
+anvix audit :app
+anvix audit --json //services/...
+anvix audit --deny-unsafe --json > audit.json
+```
+
+结果按标签排序。JSON 每项包含 `label`、`rule` 和 `file`（相对于包的路径，内联脚本为 `null`）。报告省略脚本内容、参数和环境变量值。默认只报告，添加 `--deny-unsafe` 后，如果发现此类目标，命令会先输出报告再以非零状态退出。
+
+报告覆盖共享函数创建的目标。未启用的条件分支、其他命令 API 直接调用的 Bash 和依赖漏洞不在检查范围内。
 
 ## 查找目标
 

@@ -329,6 +329,7 @@ fn import_workspace(
             out.push(Rule {
                 cross: None,
                 native: None,
+                unsafe_bash: None,
                 after: vec![],
                 visibility: None,
                 name,
@@ -372,6 +373,7 @@ pub fn discover() -> Rule {
     Rule {
         cross: None,
         native: None,
+        unsafe_bash: None,
         after: vec![],
         visibility: None,
         name: String::new(),

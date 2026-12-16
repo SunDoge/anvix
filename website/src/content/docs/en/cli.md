@@ -9,6 +9,7 @@ title: CLI and shell completion
 | `anvix init`                               | Create build scripts in the current directory                      |
 | `anvix tsconfig`                           | Generate TypeScript editor configuration                           |
 | `anvix check`                              | Validate scripts and dependencies                                  |
+| `anvix audit` | List unsafe Bash targets |
 | `anvix fetch [name]`                       | Fetch [external sources](/en/external/) and apply patches          |
 | `anvix update [name]`                      | Update one or all Git branch and tag pins                          |
 | `anvix override [name directory]`          | List or set local overrides. Remove one with `--remove name`       |
@@ -33,6 +34,21 @@ title: CLI and shell completion
 | `anvix cache gc --dry-run` | Preview global cleanup across repositories |
 | `anvix clean` | Clear this workspace's cached outputs and fingerprints |
 | `anvix trace show`                         | Inspect the latest build timings                                   |
+
+## Audit unsafe rules
+
+Run `anvix audit` to list Bash targets declared through [unsafe blocks](/en/typescript/) in the current configuration. By default it selects `//...`. A label selects that target and its transitive dependencies, including prerequisites in `after`. Analysis evaluates build declarations without running their Bash commands.
+
+```sh
+anvix audit
+anvix audit :app
+anvix audit --json //services/...
+anvix audit --deny-unsafe --json > audit.json
+```
+
+Results are sorted by label. Each JSON entry has `label`, `rule` and `file` (package-relative path or `null` for inline code). The report omits script bodies, arguments and environment values. Findings are informational by default. With `--deny-unsafe`, findings cause a nonzero exit after the report is printed.
+
+The report tracks declared targets, including those created by helpers. It does not scan inactive branches, direct calls via other command APIs, or dependency vulnerabilities.
 
 ## Find targets
 

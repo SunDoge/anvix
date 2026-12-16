@@ -231,6 +231,7 @@ fn decode_rules(output: anvix_runtime::Output) -> Result<Vec<Rule>> {
         rules.push(Rule {
             cross: None,
             native: None,
+            unsafe_bash: None,
             after: vec![],
             visibility: None,
             name: c.name,

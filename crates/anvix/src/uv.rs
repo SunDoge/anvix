@@ -43,6 +43,7 @@ fn rule(name: String, kind: Kind) -> Rule {
     Rule {
         cross: None,
         native: None,
+        unsafe_bash: None,
         after: vec![],
         visibility: None,
         name,

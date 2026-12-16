@@ -13,7 +13,18 @@ use std::{
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Allocative)]
+pub struct BashSource {
+    pub file: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Allocative)]
 pub struct Rule {
+    #[serde(
+        rename = "unsafeBash",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub unsafe_bash: Option<Box<BashSource>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -721,7 +732,10 @@ impl Graph {
                 && requests
                     .iter()
                     .all(|name| !name.ends_with(":all") && !name.ends_with("...")),
-            fetch_sources: !matches!(op, "check" | "plan" | "query" | "affected" | "rollback"),
+            fetch_sources: !matches!(
+                op,
+                "audit" | "check" | "plan" | "query" | "affected" | "rollback"
+            ),
             cross,
             packages: Default::default(),
             declarations: Default::default(),

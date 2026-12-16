@@ -304,7 +304,7 @@ fn main() -> Result<()> {
     use cli::Commands::*;
     trace::init();
     let mut tests = rule_tests::Options::default();
-    let mut query_options = cli::QueryOptions::default();
+    let mut report_options = cli::ReportOptions::default();
     let (op, options) = match cli::Anvix::parse().command {
         Completion(c) => {
             return Ok(c.run_split("anvix", &mut std::io::stdout(), &mut std::io::stderr())?);
@@ -382,6 +382,16 @@ fn main() -> Result<()> {
             };
         }
         Check(a) => ("check", a.into()),
+        Audit {
+            analysis,
+            json,
+            deny_unsafe,
+        } => {
+            let mut options: cli::Build = analysis.into();
+            options.json = json;
+            report_options.deny_unsafe = deny_unsafe;
+            ("audit", options)
+        }
         Affected(mut a) => {
             a.selection.affected = true;
             ("affected", a.into())
@@ -393,11 +403,11 @@ fn main() -> Result<()> {
             output,
         } => {
             let mut options: cli::Build = analysis.into();
-            query_options.filter = filter;
+            report_options.filter = filter;
             match output.as_deref() {
                 None | Some("label") => options.json = json,
                 Some("json") => options.json = true,
-                Some("graph") => query_options.dot = true,
+                Some("graph") => report_options.dot = true,
                 Some(_) => bail!("--output expects label, json or graph"),
             }
             ("query", options)
@@ -502,7 +512,7 @@ fn main() -> Result<()> {
             );
         }
     };
-    execute(op, options, vec![], query_options, tests)
+    execute(op, options, vec![], report_options, tests)
 }
 
 fn validate_run(graph: &graph::Graph) -> Result<()> {
@@ -521,7 +531,7 @@ fn execute(
     op: &str,
     options: cli::Build,
     program: Vec<String>,
-    query_options: cli::QueryOptions,
+    report_options: cli::ReportOptions,
     tests: rule_tests::Options,
 ) -> Result<()> {
     let start = Instant::now();
@@ -529,7 +539,7 @@ fn execute(
         .local
         .selection
         .configure_progress(op == "build" && options.json)?;
-    let result = execute_inner(op, options, program, query_options, tests);
+    let result = execute_inner(op, options, program, report_options, tests);
     if op == "build" {
         progress::finish(start, &result);
     }
@@ -540,7 +550,7 @@ fn execute_inner(
     op: &str,
     options: cli::Build,
     program: Vec<String>,
-    query_options: cli::QueryOptions,
+    report_options: cli::ReportOptions,
     tests: rule_tests::Options,
 ) -> Result<()> {
     let cli::Local {
@@ -611,7 +621,7 @@ fn execute_inner(
                 _ => bail!("expected a target or -- before program arguments: {s}"),
             }
         }
-        if targets.is_empty() && matches!(op, "check" | "affected") {
+        if targets.is_empty() && matches!(op, "audit" | "check" | "affected") {
             targets.push("//...".into());
         }
         let args = program.into_iter();
@@ -671,8 +681,13 @@ fn execute_inner(
                 session.finish();
                 return Ok(());
             }
+            "audit" => {
+                let result = cli::audit(&graph, options.json, report_options.deny_unsafe);
+                session.finish();
+                return result;
+            }
             "query" => {
-                cli::query(&graph, expression.as_ref(), query_options, options.json)?;
+                cli::query(&graph, expression.as_ref(), report_options, options.json)?;
                 session.finish();
                 return Ok(());
             }

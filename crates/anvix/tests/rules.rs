@@ -2134,3 +2134,70 @@ cc.binary({name:"zig",srcs:["direct.c"],linkFlags:["-lleaf"],
     let exe = log.lines().find_map(|s| s.strip_prefix("//:zig ")).unwrap();
     assert!(Command::new(exe).status().unwrap().success());
 }
+
+#[test]
+fn audit_follows_selected_dependencies_without_running_or_printing_scripts() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "rules/helper.ts",
+        r#"import {unsafe as declare} from "anvix/unsafe";
+export function report() {
+  return declare(({bash}) => {
+    const prep = bash.build({name:"prepare",script:"touch ran"});
+    return bash.generate({name:"report", after:[prep], out:"result", script:'echo PRIVATE_TEXT > "$ANVIX_OUT"'});
+  });
+}"#,
+    );
+    write(
+        d,
+        "BUILD.ts",
+        r#"import {report} from "./rules/helper.ts";
+import {commandRun,toolBuild} from "anvix/core";
+commandRun({name:"show",tool:"cat",args:[report()]});
+toolBuild({name:"plain",tool:"bash",args:["-c","touch ran"]});"#,
+    );
+    write(d, "sub/verify.sh", "touch ran");
+    write(
+        d,
+        "sub/BUILD.ts",
+        r#"import {unsafe} from "anvix/unsafe";
+unsafe(({bash})=>{
+  bash.test({name:"verify",manual:true,file:"verify.sh"});
+  bash.run({name:"show",script:"touch ran",env:{TOKEN:"SECRET_VALUE"}});
+});"#,
+    );
+    let output = run(d, &["audit", "--json"], true);
+    let expected = serde_json::json!([
+        {"label":"//:prepare","rule":"bash.build","file":null},
+        {"label":"//:report","rule":"bash.generate","file":null},
+        {"label":"//sub:show","rule":"bash.run","file":null},
+        {"label":"//sub:verify","rule":"bash.test","file":"verify.sh"}
+    ]);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&output).unwrap(),
+        expected
+    );
+    let text = run(d, &["audit", ":show"], true);
+    assert!(
+        text.contains("//:prepare  bash.build  <inline>")
+            && text.contains("//:report  bash.generate")
+    );
+    assert!(!text.contains("//sub") && !text.contains("PRIVATE_TEXT"));
+    assert_eq!(
+        run(d, &["audit", "--deny-unsafe", "--json", ":plain"], true).trim(),
+        "[]"
+    );
+    let failed = Command::new(env!("CARGO_BIN_EXE_anvix"))
+        .current_dir(d)
+        .args(["audit", "--deny-unsafe", "--json", "//sub:all"])
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Vec<serde_json::Value>>(&failed.stdout).unwrap(),
+        expected.as_array().unwrap()[2..]
+    );
+    assert!(!d.join("ran").exists() && !d.join("sub/ran").exists());
+}

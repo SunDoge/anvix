@@ -437,6 +437,7 @@ pub fn expand(config: Workspace, pkg: &str) -> Result<Vec<Rule>> {
             result.push(Rule {
                 cross: None,
                 native: None,
+                unsafe_bash: None,
                 after: task
                     .after
                     .iter()
