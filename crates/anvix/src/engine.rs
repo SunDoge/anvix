@@ -202,7 +202,7 @@ impl Input {
             ensure!(idx < rule.deps.len(), "invalid tool reference for {name}");
             (PathBuf::new(), String::new())
         } else if let Kind::Genrule { tool, args, .. } = &rule.kind
-            && tool == archive::TOOL
+            && matches!(tool.as_str(), archive::TOOL | archive::BUNDLE)
         {
             let (exe, digest) = packaging::backend(archive::required_tool(args)?)?;
             // A chmod alone changes the executable permissions in the package.
@@ -217,6 +217,10 @@ impl Input {
             && tool == runtime_libs::TOOL
         {
             packaging::backend(runtime_libs::required_tool(args)?)?
+        } else if let Kind::Genrule { args, .. } = &rule.kind
+            && rule.kind.is_signing()
+        {
+            packaging::backend(Some(signing::tool(args)?))?
         } else if tool == "tsrs" {
             (env::current_exe()?, toolchain::compiler_fingerprint()?)
         } else {
@@ -464,6 +468,11 @@ impl Input {
                 env,
                 publish,
             } => {
+                if self.rule.kind.is_signing() {
+                    progress::action(progress::Action::Run, name);
+                    return signing::build(run, args, &sources, &pkg, &self.exe, out)
+                        .map(Product::file);
+                }
                 let mut input = self.clone();
                 // Changing the published subset does not change the tool invocation.
                 if let Kind::Genrule { publish, .. } = &mut input.rule.kind {
@@ -511,7 +520,7 @@ impl Input {
                     if tool == runtime_libs::TOOL {
                         return runtime_libs::build(run, args, deps, &self.exe, &dest);
                     }
-                    if tool == archive::TOOL {
+                    if matches!(tool.as_str(), archive::TOOL | archive::BUNDLE) {
                         return archive::build(run, args, &sources, &pkg, &self.exe, &dest);
                     }
                     if args.iter().any(|s| s.contains("{out}")) {
@@ -718,7 +727,8 @@ impl Engine {
         let dynamic = nodes
             .into_par_iter()
             .filter(|(name, r)| {
-                matches!(&r.kind, Kind::Genrule {out,..} if cache::dirty(name,out))
+                r.kind.is_signing()
+                    || matches!(&r.kind, Kind::Genrule {out,..} if cache::dirty(name,out))
                     || matches!(r.kind, Kind::Filegroup)
                     || r.kind.cc().is_some()
                     || r.kind.cargo().is_some()

@@ -4,7 +4,7 @@ title: TypeScript 类型检查
 
 ## 规则命名与导入
 
-构建脚本中的函数和属性使用 camelCase。可以直接调用全局函数，也可以从语言模块导入简短的名字。两种写法引用同一个函数，参数和返回类型一致。
+每个文件都需要显式导入使用的规则、类型和 provider。只依赖类型时使用 `import type`。CLI 不再向脚本注入全局规则。
 
 ```ts
 import { binary, library } from "anvix/cc";
@@ -17,6 +17,12 @@ rustBinary({ name: "cli", package: "cli" });
 
 | 模块                                                  | 导出的规则                                  |
 | ----------------------------------------------------- | ------------------------------------------- |
+| `anvix/core` | `genRule`, `glob`, `fileGroup`, `alias`, `packageDefaults`, `rule`, `toolBuild`, `commandRun`, `commandTest`, `Artifact`, `Provider`, `Label` |
+| `anvix/npm` | `npm` |
+| `anvix/config` | `configSetting`, `select` |
+| `anvix/platform` | `host`, `target`, `config` |
+| `anvix/workspace` | `workspace`, `jsWorkspace`, `packageScript`, `cache` |
+| `anvix/scripts` | `scriptRun`, `scriptTest` |
 | `anvix/cc`                                            | `binary`、`library`、`shared`、`test`       |
 | `anvix/cargo`                                         | `workspace`、`binary`、`library`、`test`    |
 | `anvix/uv`                                            | `workspace`、`sync`、`wheel`、`run`、`test` |
@@ -25,15 +31,71 @@ rustBinary({ name: "cli", package: "cli" });
 | `anvix/java`                                          | `binary`                                    |
 | `anvix/proto`                                         | `descriptor`                                |
 
-升级时将 `cc_binary` 改为 `ccBinary`，`config_setting` 改为 `configSetting`，`filegroup` 改为 `fileGroup`，`genrule` 改为 `genRule`。旧函数名已移除。目标标签、查询中的规则类型和 JSON 字段保持原样。例如，查找 `ccBinary` 声明的目标仍用 `anvix query --kind cc_binary`。更新 CLI 后运行 `anvix tsconfig` 刷新编辑器配置。
+旧脚本可以用别名保留调用方式，例如 `import { binary as ccBinary } from "anvix/cc"`。在 `rules/*.ts` 内用 `import type { Artifact, Provider } from "anvix/core"` 导入类型。小写 `build.ts` 从 `anvix/legacy` 导入 `build`。升级后运行 `anvix tsconfig` 刷新编辑器配置。
+
+## 在构建规则中使用 npm 包
+
+在 `WORKSPACE.ts` 中锁定具体版本，在 `BUILD.ts` 或其 `rules/**/*.ts` 辅助模块中导入包的根入口。工作区先执行，因此 `WORKSPACE.ts` 本身不能导入这些包。应用程序的依赖仍由自己的包管理器管理。
+
+```ts title="WORKSPACE.ts"
+import { workspace } from "anvix/workspace";
+import { npm } from "anvix/npm";
+
+workspace({
+  name: "demo",
+  dependencies: [npm({ name: "ts-pattern", version: "5.8.0" })],
+});
+```
+
+```ts title="BUILD.ts"
+import { match } from "ts-pattern";
+import { target } from "anvix/platform";
+import { genRule } from "anvix/core";
+
+const out = match(target.os)
+  .with("windows", () => "demo.exe")
+  .otherwise(() => "demo");
+
+genRule({ name: "demo", tool: "cp", srcs: ["input"], args: ["{src:0}", "{out}"], out });
+```
+
+运行 `anvix check`，将生成的 `anvix.lock` 提交到仓库。修改依赖后运行 `anvix tsconfig` 刷新编辑器类型声明。两个命令都会解析依赖。Anvix 按注册表提供的 SHA-512 校验压缩包，复用构建缓存，并把锁定信息纳入编译缓存键。CI 可设置 `ANVIX_LOCKED=1` 禁止修改锁文件。缓存预热后可加上 `ANVIX_OFFLINE=1` 禁止下载。
+
+首版支持自带类型声明、没有其他运行时依赖的独立 ESM 包，包括带作用域的包名。包内代码只能相对导入本包文件。暂不支持 CommonJS、Node 内置模块及类型、子路径导入、传递依赖和安装脚本。无需安装 Node.js 或 Bun。可选的 `registry` 字段可指定 HTTPS 注册表，要求提供 SHA-512 和同源压缩包，不支持重定向。请只导入可信的包。
+
+### 用 Valibot 校验配置
+
+在 `WORKSPACE.ts` 的 `workspace({ dependencies: [...] })` 中加入以下依赖。Anvix 允许包声明可选的 peer 依赖，例如 Valibot 的 TypeScript 依赖。必需的 peer 依赖仍会报错。
+
+```ts title="WORKSPACE.ts"
+import { workspace } from "anvix/workspace";
+import { npm } from "anvix/npm";
+
+const valibot = npm({ name: "valibot", version: "1.6.0", opaqueTypes: ["Blob", "File"] });
+workspace({ name: "demo", dependencies: [valibot] });
+```
+
+`opaqueTypes` 只在该包的入口声明文件中导入类型名。声明文件仍会完整检查，构建脚本不会获得全局变量或浏览器 API。可在 QuickJS 里校验普通数据。请避开依赖浏览器构造函数的 `v.blob()`、`v.file()` 和 `v.url()`。
+
+```ts title="BUILD.ts"
+import * as v from "valibot";
+
+const Config = v.strictObject({
+  name: v.pipe(v.string(), v.nonEmpty()),
+  debug: v.optional(v.boolean(), false),
+});
+
+type Config = v.InferOutput<typeof Config>;
+const config: Config = v.parse(Config, { name: "demo" });
+```
 
 ## 检查范围与执行环境
 
 每个包的入口和 `rules/` 下全部 `.ts` 文件一起交给 tsrs，包括未导入的模块和声明文件。共享函数放在包内 `rules/` 下，用相对路径导入，例如 `import { filters } from "./rules/video.ts"`。规则目录只接受 TypeScript。不要在构建声明中使用 `@ts-nocheck`、`@ts-ignore` 或 `@ts-expect-error`。
 
-两套入口使用内置 [编译选项](https://github.com/SunDoge/anvix/blob/main/template.json) 和对应的 [规则 SDK](https://github.com/SunDoge/anvix/blob/main/sdk/core.ts) 或 [Cargo 声明](https://github.com/SunDoge/anvix/blob/main/sdk.d.ts)。项目 tsconfig 和同名声明文件不会覆盖检查策略。开启 strict、索引访问检查、精确可选属性和声明文件检查。显式 any 和类型断言仍遵循 TypeScript 语义。QuickJS 只能导入本次编译产生的模块。所有选中包及其依赖都通过分析后才调度动作。Anvix 在进程内调用 tsrs，虚拟文件系统只包含本包构建脚本、内置配置、SDK 和标准库。编译器直接把 ESM 交给 QuickJS，并按输入、编译选项、SDK 和 CLI 指纹将模块集合持久化到本地缓存。QuickJS 在每次分析时执行 ESM。
+两套入口使用内置 [编译选项](https://github.com/SunDoge/anvix/blob/main/template.json) 和对应的 [规则 SDK](https://github.com/SunDoge/anvix/blob/main/sdk/modules/core.ts) 或 [Cargo 声明](https://github.com/SunDoge/anvix/blob/main/sdk.d.ts)。项目 tsconfig 和同名声明文件不会覆盖检查策略。开启 strict、索引访问检查、精确可选属性和声明文件检查。显式 any 和类型断言仍遵循 TypeScript 语义。QuickJS 可加载编译产生的模块和锁定的 npm 代码。所有选中包及其依赖都通过分析后才调度动作。Anvix 在进程内调用 tsrs，虚拟文件系统只包含本包构建脚本、内置配置、SDK、声明的 npm 类型和标准库。编译器直接把 ESM 交给 QuickJS，并按输入、编译选项、SDK 和 CLI 指纹将模块集合持久化到本地缓存。QuickJS 在每次分析时执行 ESM。
 
-构建脚本默认使用 ES2022 标准库。CLI 按文件压缩内置的 TypeScript 声明，首次读取时解压，后续检查可在同一进程中复用。检查构建脚本无需安装 npm 包或联网。独立运行 `anvix tsrs --` 时仍可通过 `--lib` 选择 DOM 或 WebWorker 等声明。
+构建脚本默认使用 ES2022 标准库。CLI 按文件压缩内置的 TypeScript 声明，首次读取时解压，后续检查可在同一进程中复用。只使用内置 SDK 时，类型检查无需联网。独立运行 `anvix tsrs --` 时仍可通过 `--lib` 选择 DOM 或 WebWorker 等声明。
 
 ## 文件级增量类型检查
 
@@ -48,6 +110,8 @@ daemon、watch 和独立 CLI 进程共享工作区缓存。类型错误不会覆
 把自定义规则放在当前包的 `rules/` 下，每个模块导出自己提供的函数。例如，可以把编译选项和目标声明一起封装。
 
 ```ts title="rules/native.ts"
+import { binary as ccBinary } from "anvix/cc";
+
 export function nativeApp(name: string, srcs: readonly string[]) {
   return ccBinary({ name, srcs, flags: ["-Wall"] });
 }
@@ -59,4 +123,4 @@ import { nativeApp } from "./rules/native.ts";
 const app = nativeApp("hello", ["main.cpp"]);
 ```
 
-在 Anvix 自己的仓库里，`sdk/` 保存内置规则源码，`rules/` 保存这个项目使用的自定义规则。`sdk/modules/` 下的模块随 CLI 一起交付，`WORKSPACE.ts` 和 `BUILD.ts` 可用 `import { rust } from "anvix/rust"` 等语句导入。CLI 将其余全局规则合成一个脚本。`anvix init` 生成的 `rules.ts` 是这个脚本的编辑器副本。自定义规则请放在 `rules/` 里，编辑副本不会改变构建行为。
+CLI 内置 `sdk/modules/` 中的 TypeScript 模块。项目自定义规则放在 `rules/` 中。修改生成的编辑器文件不会影响构建。

@@ -10,16 +10,17 @@ Start with a project containing `main.go`, `go.mod` and `README.md`. Declare pac
 
 ```ts
 import { go } from "anvix/go";
-import { archive, deb, dmg, macApp, msi, platform } from "anvix/package";
+import { archive, deb, dmg, macApp, msi } from "anvix/package";
+import { host, target } from "anvix/platform";
 
 const binary = go.binary({ name: "demo", srcs: ["main.go", "go.mod"] });
 const version = "1.2.3";
-const windows = platform.os === "windows";
+const windows = target.os === "windows";
 const files = { [windows ? "demo.exe" : "demo"]: binary, "README.md": "README.md" };
 
 archive({ name: "portable", files, prefix: "demo" });
 
-if (platform.os === "linux") {
+if (target.os === "linux") {
   deb({
     name: "installer",
     package: "demo",
@@ -37,7 +38,7 @@ if (platform.os === "linux") {
     version,
     files,
   });
-} else if (platform.os === "macos") {
+} else if (target.os === "macos") {
   const app = {
     product: "Demo",
     identifier: "org.example.demo",
@@ -46,7 +47,7 @@ if (platform.os === "linux") {
     files: { "MacOS/demo": binary, "Resources/README.md": "README.md" },
   };
   macApp({ ...app, name: "bundle" });
-  if (__host.os === "macos") dmg({ ...app, name: "installer" });
+  if (host.os === "macos") dmg({ ...app, name: "installer" });
 }
 ```
 
@@ -57,14 +58,14 @@ anvix package :installer --target x86_64-pc-windows-gnu
 anvix package --out-dir .anvix/dist
 ```
 
-Omit labels to export every package in the current configuration. Anvix builds triples sequentially and exports after all succeed. Default filenames include the label name, platform and extension. Include `platform.triple` in custom `out` names to avoid collisions. Duplicate filenames fail the batch.
+Omit labels to export every package in the current configuration. Anvix builds triples sequentially and exports after all succeed. Default filenames include the label name, platform and extension. Include `target.triple` in custom `out` names to avoid collisions. Duplicate filenames fail the batch.
 
 ## Formats and host tools
 
 - `archive` defaults to ZIP for Windows targets and tar.gz elsewhere. Both writers are built in. Set `format: "tar.xz"` to use the host's `xz`. Add a top-level directory with `prefix`.
 - `deb` calls `dpkg-deb`. Paths are relative to the installation root. List Debian runtime dependencies in `depends`. The `DEBIAN/` directory is reserved.
 - `msi` calls `wixl` for x86 or x64 and installs under Program Files for all users. Choose a unique UUID for your product's `upgradeCode` and keep it across releases. Use a three-part numeric version.
-- `macApp` packages a macOS application in a ZIP. On a Mac, `dmg` uses `hdiutil` to create a compressed disk image with an Applications shortcut. Both take paths relative to `Contents/`, generate `Info.plist` and require an executable under `MacOS/`. Handle code signing and notarization separately.
+- `macApp` packages a macOS application in a ZIP. On a Mac, `dmg` uses `hdiutil` to create a compressed disk image with an Applications shortcut. Both take paths relative to `Contents/`, generate `Info.plist` and require an executable under `MacOS/`. See signing below. Notarization remains a separate step.
 
 ## Share a staged tree
 
@@ -106,3 +107,64 @@ Anvix matches import basenames against globs and recursively copies libraries ma
 - `windows` matches DLLs case-insensitively and places them beside the EXE.
 
 `anvix inspect :player --libs --json` builds the unique associated app in the same package and prints the packaged `libraries.json` manifest, including sources and importers. Select `:runtime` explicitly when several policies exist. Without a policy, inspection lists direct imports only. Add dynamically loaded plugins such as those opened by `dlopen` explicitly via `files`. Test the result on the target OS before release.
+
+## Signing artifacts
+
+Import `sign` and choose a signer explicitly. Keys stay in the host GPG keyring, macOS Keychain or Windows certificate store. Use public identifiers in build files. Never put secrets in the configuration, including timestamp URLs. The signing tool must be on the host PATH.
+
+For a detached GPG signature, replace the example fingerprint and run `anvix package :portable :signature` to export both files. Use `.sig` for binary signatures and `.asc` with `armor: true`.
+
+```ts
+import { archive } from "anvix/package";
+import { gpg, sign } from "anvix/signing";
+
+const input = archive({ name: "portable", format: "zip", out: "demo.zip", files: { demo: "demo" } });
+sign({
+  name: "signature",
+  input,
+  out: "demo.zip.asc",
+  signer: gpg({ fingerprint: "0123456789ABCDEF0123456789ABCDEF01234567", armor: true }),
+});
+```
+
+On macOS, stage a bundle and sign it once. Run `anvix package :portable :installer` to reuse it for both formats. Sign nested code before adding it to the bundle. The optional `entitlements` field accepts a plist source or artifact.
+
+```ts
+import { archive, dmg, macBundle } from "anvix/package";
+import { codesign, sign } from "anvix/signing";
+
+const bundle = macBundle({
+  name: "bundle",
+  product: "Demo",
+  version: "1.2.3",
+  identifier: "org.example.demo",
+  executable: "demo",
+  files: { "MacOS/demo": "demo" },
+});
+const signed = sign({
+  name: "signed",
+  input: bundle,
+  signer: codesign({
+    identity: "Developer ID Application: Example (TEAMID)",
+    hardenedRuntime: true,
+    timestamp: true,
+  }),
+});
+archive({ name: "portable", format: "zip", tree: signed });
+dmg({ name: "installer", bundle: signed });
+```
+
+On Windows, pass an EXE or MSI to `sign`. Replace the thumbprint with the certificate's SHA-1 identifier. SignTool uses SHA-256 for the file digest and optional RFC 3161 timestamp (`timestampUrl`).
+
+```ts
+import { sign, signtool } from "anvix/signing";
+
+sign({
+  name: "signed",
+  input: "demo.exe",
+  out: "demo-signed.exe",
+  signer: signtool({ thumbprint: "0123456789ABCDEF0123456789ABCDEF01234567" }),
+});
+```
+
+Signing runs on each build of the selected target and verifies the result before export. File signing works on copies. Signing actions bypass shared caches and keep local outputs under `.anvix/signed` until `anvix clean`. Subsequent packaging rules follow normal cache settings.

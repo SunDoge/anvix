@@ -22,6 +22,16 @@ The [root build file](https://github.com/SunDoge/anvix/blob/main/BUILD.ts) manag
 
 For the CLI alone, run `./anvix build :anvix`. The full `./anvix build` also packages the runtime, builds documentation and checks benchmark scripts. Install mise first so Anvix can provision Bun as pinned in [WORKSPACE.ts](https://github.com/SunDoge/anvix/blob/main/WORKSPACE.ts). The `rust-toolchain.toml` file lets rustup select the same Rust version during bootstrap.
 
+## Core design principles
+
+Use these principles to review public APIs when adding or changing rules and providers.
+
+1. **Explicit.** Users choose tools, dependencies, and build methods. For example, `builder: zigbuild({ glibc: "2.35" })` selects cargo-zigbuild. Passing `glibc` alone must never switch the Cargo backend.
+2. **Clear.** Give each provider its own types and options. Reject invalid combinations during TypeScript checking whenever possible. Test that passing GPG’s `armor` to `codesign` fails type checking. Check host tool availability at runtime.
+3. **Composable.** Return typed `Artifact` or `Provider` values that users can combine through variables, functions, and modules. For example, store the bundle returned by `sign()` in `signed` and pass it to both ZIP and DMG rules without reconstructing output paths.
+
+See [cross-compilation](/en/cross/) and [application packaging](/en/packaging/).
+
 ## Rust workspace
 
 All crates share the workspace version and ship with the CLI.

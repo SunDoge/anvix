@@ -1,3 +1,4 @@
+import { emit } from "anvix/internal";
 import type { Mise } from "./mise.ts";
 import type { System } from "./system.ts";
 import type { ArchiveProvider } from "./providers/archive.ts";
@@ -25,7 +26,7 @@ export function namedProvider<const P extends Mise | System | ArchiveProvider>(p
       name: N extends Builtin ? never : N;
       version: string;
     }) {
-      __emit({ kind: "toolchain", name, version, provider });
+      emit({ kind: "toolchain", name, version, provider });
     },
   };
 }

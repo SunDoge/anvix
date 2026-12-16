@@ -4,7 +4,7 @@ title: TypeScript type checking
 
 ## Names and imports
 
-Build script functions and properties use camelCase. Call globals directly or import shorter names from language modules. Both forms reference the same functions with identical argument and return types.
+Import every rule, type and provider explicitly in each file. Use `import type` for type-only dependencies. The CLI provides no ambient Anvix rules.
 
 ```ts
 import { binary, library } from "anvix/cc";
@@ -17,6 +17,12 @@ rustBinary({ name: "cli", package: "cli" });
 
 | Module                                                | Exported rules                              |
 | ----------------------------------------------------- | ------------------------------------------- |
+| `anvix/core` | `genRule`, `glob`, `fileGroup`, `alias`, `packageDefaults`, `rule`, `toolBuild`, `commandRun`, `commandTest`, `Artifact`, `Provider`, `Label` |
+| `anvix/npm` | `npm` |
+| `anvix/config` | `configSetting`, `select` |
+| `anvix/platform` | `host`, `target`, `config` |
+| `anvix/workspace` | `workspace`, `jsWorkspace`, `packageScript`, `cache` |
+| `anvix/scripts` | `scriptRun`, `scriptTest` |
 | `anvix/cc`                                            | `binary`, `library`, `shared`, `test`       |
 | `anvix/cargo`                                         | `workspace`, `binary`, `library`, `test`    |
 | `anvix/uv`                                            | `workspace`, `sync`, `wheel`, `run`, `test` |
@@ -25,15 +31,71 @@ rustBinary({ name: "cli", package: "cli" });
 | `anvix/java`                                          | `binary`                                    |
 | `anvix/proto`                                         | `descriptor`                                |
 
-When upgrading, rename `cc_binary` to `ccBinary`, `config_setting` to `configSetting`, `filegroup` to `fileGroup` and `genrule` to `genRule`. The old functions have been removed. Labels, query kinds and JSON fields stay unchanged. Find `ccBinary` targets with `anvix query --kind cc_binary`. Run `anvix tsconfig` after upgrading to refresh editor settings.
+To migrate an existing name, use an alias such as `import { binary as ccBinary } from "anvix/cc"`. Inside `rules/*.ts`, import types with `import type { Artifact, Provider } from "anvix/core"`. Lowercase `build.ts` imports `build` from `anvix/legacy`. Run `anvix tsconfig` to refresh editor settings.
+
+## Use npm packages in build rules
+
+Declare exact versions in `WORKSPACE.ts`. Import package roots in `BUILD.ts` or its `rules/**/*.ts` helpers. Workspace initialization runs first, so it cannot import these packages. Application dependencies remain separate.
+
+```ts title="WORKSPACE.ts"
+import { workspace } from "anvix/workspace";
+import { npm } from "anvix/npm";
+
+workspace({
+  name: "demo",
+  dependencies: [npm({ name: "ts-pattern", version: "5.8.0" })],
+});
+```
+
+```ts title="BUILD.ts"
+import { match } from "ts-pattern";
+import { target } from "anvix/platform";
+import { genRule } from "anvix/core";
+
+const out = match(target.os)
+  .with("windows", () => "demo.exe")
+  .otherwise(() => "demo");
+
+genRule({ name: "demo", tool: "cp", srcs: ["input"], args: ["{src:0}", "{out}"], out });
+```
+
+Run `anvix check` and commit `anvix.lock`. Run `anvix tsconfig` after changing dependencies to refresh the editor declarations. Both commands resolve dependencies. Anvix checks the registry SHA-512 before using a tarball, caches it in the action cache and includes the pins in the compiler cache key. Use `ANVIX_LOCKED=1` in CI. With a warm cache, add `ANVIX_OFFLINE=1` to prohibit downloads.
+
+The first version supports standalone ESM packages with bundled declarations, including scoped names. Only relative imports within the same package are available to package code. CommonJS, Node built-ins and types, subpath imports, transitive dependencies and installation scripts are unsupported. No Node.js or Bun installation is required. The optional `registry` field selects an HTTPS registry serving SHA-512 metadata and same-origin tarballs without redirects. Only import packages you trust.
+
+### Validate configuration with Valibot
+
+Add this entry to `workspace({ dependencies: [...] })` in `WORKSPACE.ts`. Anvix allows peers marked optional in the package manifest, including Valibot’s TypeScript peer. Required peers still fail resolution.
+
+```ts title="WORKSPACE.ts"
+import { workspace } from "anvix/workspace";
+import { npm } from "anvix/npm";
+
+const valibot = npm({ name: "valibot", version: "1.6.0", opaqueTypes: ["Blob", "File"] });
+workspace({ name: "demo", dependencies: [valibot] });
+```
+
+The `opaqueTypes` option imports type names into the package’s root declaration only. It keeps declaration checking enabled without adding globals or browser APIs. Use data validators in QuickJS. Avoid `v.blob()`, `v.file()` and `v.url()`, which require unavailable constructors.
+
+```ts title="BUILD.ts"
+import * as v from "valibot";
+
+const Config = v.strictObject({
+  name: v.pipe(v.string(), v.nonEmpty()),
+  debug: v.optional(v.boolean(), false),
+});
+
+type Config = v.InferOutput<typeof Config>;
+const config: Config = v.parse(Config, { name: "demo" });
+```
 
 ## Scope and runtime
 
 tsrs checks each package entry point together with all `.ts` files under `rules/`, including unused modules and declarations. Keep shared functions there and import them by relative path, for example `import { filters } from "./rules/video.ts"`. Only TypeScript is allowed in this directory. Avoid `@ts-nocheck`, `@ts-ignore` and `@ts-expect-error` in build declarations.
 
-Both entry points use the embedded [compiler options](https://github.com/SunDoge/anvix/blob/main/template.json) with the [rule SDK](https://github.com/SunDoge/anvix/blob/main/sdk/core.ts) or [Cargo declarations](https://github.com/SunDoge/anvix/blob/main/sdk.d.ts). Project tsconfig files and local declarations cannot override strict mode, checked indexed access, exact optional properties or declaration checks. Explicit `any` and assertions follow TypeScript semantics. Anvix runs tsrs in process with a virtual filesystem containing the package scripts, built-in settings, SDK and standard library. QuickJS can import only modules emitted by that compilation. Anvix caches the ESM by inputs, compiler options, SDK and CLI fingerprint, and evaluates it for each analysis. All selected packages and dependencies must pass analysis before scheduling actions.
+Both entry points use the embedded [compiler options](https://github.com/SunDoge/anvix/blob/main/template.json) with the [rule SDK](https://github.com/SunDoge/anvix/blob/main/sdk/modules/core.ts) or [Cargo declarations](https://github.com/SunDoge/anvix/blob/main/sdk.d.ts). Project tsconfig files and local declarations cannot override strict mode, checked indexed access, exact optional properties or declaration checks. Explicit `any` and assertions follow TypeScript semantics. Anvix runs tsrs in process with a virtual filesystem containing the package scripts, built-in settings, SDK, declared npm types and standard library. QuickJS can import the compiled modules and pinned npm code. Anvix caches the ESM by inputs, compiler options, SDK and CLI fingerprint, and evaluates it for each analysis. All selected packages and dependencies must pass analysis before scheduling actions.
 
-Scripts use ES2022 by default. The CLI compresses built-in declarations per file and decompresses them on first use for reuse within the process. Type checking needs no npm install or network access. Standalone `anvix tsrs --` accepts `--lib` for DOM, WebWorker and other declarations.
+Scripts use ES2022 by default. The CLI compresses built-in declarations per file and decompresses them on first use for reuse within the process. Projects using only the built-in SDK need no network access for type checking. Standalone `anvix tsrs --` accepts `--lib` for DOM, WebWorker and other declarations.
 
 ## Incremental file checks
 
@@ -48,6 +110,8 @@ The daemon, watch mode and standalone CLI share a workspace cache. Type errors p
 Put custom modules in the current package's `rules/` directory and export their functions. For example, wrap compiler flags and a target declaration together.
 
 ```ts title="rules/native.ts"
+import { binary as ccBinary } from "anvix/cc";
+
 export function nativeApp(name: string, srcs: readonly string[]) {
   return ccBinary({ name, srcs, flags: ["-Wall"] });
 }
@@ -59,4 +123,4 @@ import { nativeApp } from "./rules/native.ts";
 const app = nativeApp("hello", ["main.cpp"]);
 ```
 
-In Anvix itself, `sdk/` contains the built-in rules and `rules/` holds project-specific rules. The CLI ships `sdk/modules/` for imports such as `import { rust } from "anvix/rust"` in `WORKSPACE.ts` or `BUILD.ts`. It combines remaining globals into one script. The `rules.ts` generated by `anvix init` is an editor copy. Editing it has no effect on builds. Put custom rules in `rules/`.
+The CLI embeds the TypeScript modules in `sdk/modules/`. Keep project-specific modules in `rules/`. Editing generated editor files does not affect builds.

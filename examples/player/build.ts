@@ -1,3 +1,4 @@
+import { build } from "anvix/legacy";
 import { filters, device } from "./rules/video.ts";
 
 build({

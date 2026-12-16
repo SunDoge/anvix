@@ -1,3 +1,4 @@
+import { emit } from "anvix/internal";
 import { mise, type Mise } from "./mise.ts";
 import type { ArchiveProvider } from "./providers/archive.ts";
 import type { System } from "./system.ts";
@@ -11,6 +12,6 @@ export type PythonToolchainOptions =
 export const python = {
   toolchain<const T extends PythonToolchainOptions>(options: Exact<PythonToolchainOptions, T>) {
     const { version, provider = mise() } = options;
-    __emit({ kind: "toolchain", name: "python", version, provider });
+    emit({ kind: "toolchain", name: "python", version, provider });
   },
 };

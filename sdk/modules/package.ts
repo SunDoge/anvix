@@ -1,3 +1,6 @@
+import { genRule, type Artifact, type Visibility, type Source, type Dependency } from "anvix/core";
+import { target } from "anvix/platform";
+
 /** Destinations are relative to the archive or install root. */
 export interface Layout {
   readonly name: string;
@@ -32,18 +35,7 @@ export type MacAppOptions = Layout & {
   executable: string;
 };
 
-const triple = __target ?? `${__host.arch}-${__host.os}`;
-const arch = __target?.split("-")[0] ?? __host.arch;
-const os = __target
-  ? __target.includes("-windows-")
-    ? "windows"
-    : __target.endsWith("-apple-darwin")
-      ? "macos"
-      : __target.includes("-linux-")
-        ? "linux"
-        : "other"
-  : __host.os;
-export const platform = { os, arch, triple } as const;
+const { os, arch, triple } = target;
 
 function pack(options: Layout, format: string, metadata: object) {
   const {
@@ -54,9 +46,11 @@ function pack(options: Layout, format: string, metadata: object) {
     tree,
     treePrefix,
   } = options;
-  if (out.includes("/") || out.includes("\\") || /[\r\n]/.test(out))
-    throw Error("expected a package filename");
-  if (!out.endsWith("." + format)) throw Error("expected ." + format + " output");
+  if (format !== "bundle") {
+    if (out.includes("/") || out.includes("\\") || /[\r\n]/.test(out))
+      throw Error("expected a package filename");
+    if (!out.endsWith("." + format)) throw Error("expected ." + format + " output");
+  }
   if (treePrefix && !tree) throw Error("treePrefix requires a tree");
   const paths = Object.keys(files).sort();
   const srcs = paths.map((path) => files[path]!);
@@ -64,10 +58,10 @@ function pack(options: Layout, format: string, metadata: object) {
   if (!srcs.length) throw Error("empty package " + name);
   return genRule({
     name,
-    out,
+    out: format === "bundle" ? "bundle/.ready" : out,
     srcs,
     ...(visibility && { visibility }),
-    tool: "anvix:package",
+    tool: format === "bundle" ? "anvix:bundle" : "anvix:package",
     args: [JSON.stringify({ format, arch, paths, treePrefix, ...metadata })],
   });
 }
@@ -96,8 +90,21 @@ export function macApp(options: MacAppOptions) {
   return pack(options, "zip", macMetadata(options));
 }
 
-/** Build the same application inside a compressed disk image on macOS. */
-export function dmg(options: MacAppOptions) {
+export type MacBundle = Artifact & { readonly product: string };
+
+/** Stage an app for signing or reuse as an archive tree. */
+export function macBundle(options: Omit<MacAppOptions, "out">): MacBundle {
+  return { ...pack(options, "bundle", macMetadata(options)), product: options.product };
+}
+
+type BundleDisk = Pick<Layout, "name" | "out" | "visibility"> & { bundle: MacBundle };
+
+/** Build a disk image from a prepared bundle or a fresh application layout. */
+export function dmg(options: MacAppOptions | BundleDisk) {
+  if ("bundle" in options) {
+    const { bundle, ...layout } = options;
+    return pack({ ...layout, tree: bundle }, "dmg", { product: bundle.product });
+  }
   return pack(options, "dmg", macMetadata(options));
 }
 

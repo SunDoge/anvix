@@ -13,11 +13,7 @@ fn compile<T: serde::de::DeserializeOwned>(
 ) -> Result<Vec<T>> {
     let _ts = trace::span("frontend", entry);
     let graph = entry != "build.ts";
-    let (sdk_name, sdk) = if graph {
-        ("anvix.ts", sdk::RULES)
-    } else {
-        ("anvix.d.ts", sdk::CARGO_DECLARATIONS)
-    };
+    let npm = scripts.map(|s| &s.npm).filter(|n| !n.entries.is_empty());
     let rules = package.join("rules");
     let mut files = if generated.is_none() && rules.is_dir() {
         tree(&rules)?
@@ -53,33 +49,46 @@ fn compile<T: serde::de::DeserializeOwned>(
             .context("non-UTF8 rule path")?;
         Ok(relative.replace(std::path::MAIN_SEPARATOR, "/"))
     };
-    let mut sources = vec![sdk_name.to_string()];
+    let mut sources = Vec::new();
     for file in files.keys() {
         ensure!(
             file.extension().is_some_and(|s| s == "ts"),
             "only .ts files are allowed in build rules: {}",
             file.display()
         );
-        sources.push(rule_path(file)?);
+        // WORKSPACE.ts must resolve before packages exist. Its imported helpers
+        // remain in the VFS, but BUILD-only helpers are not bootstrap roots.
+        if entry != "WORKSPACE.ts" || *file == script || !files::has_graph(package) {
+            sources.push(rule_path(file)?);
+        }
     }
     if graph {
         config["compilerOptions"]["paths"] = serde_json::json!({"anvix/*":["./anvix/*.ts"]});
         sources.extend(sdk::MODULES.iter().map(|(path, _)| format!("anvix/{path}")));
+    } else {
+        sources.extend(["anvix.d.ts".into(), "anvix/legacy.ts".into()]);
+    }
+    if let Some(npm) = npm {
+        for (name, path) in &npm.types {
+            config["compilerOptions"]["paths"][name] = serde_json::json!([format!("./{path}")]);
+        }
     }
     config["files"] = serde_json::to_value(sources)?;
+    config["compilerOptions"]["moduleDetection"] = "force".into();
     config["compilerOptions"]["outDir"] = "/js".into();
     config["compilerOptions"]["incremental"] = true.into();
     config["compilerOptions"]["tsBuildInfoFile"] = "/src/anvix.tsbuildinfo".into();
     // A different set of input paths starts cold so deleted modules can
     // never survive a rename or be imported by a different package.
     let series = key(
-        "strict-v7",
+        "strict-esm-v8",
         (
             &script,
             toolchain::compiler_fingerprint()?,
-            sdk,
+            (!graph).then_some((sdk::CARGO_DECLARATIONS, sdk::LEGACY)),
             graph.then_some(sdk::MODULES),
             config_digest(&config)?,
+            npm.map(|n| &n.digest),
         ),
     )?;
     let revision = key("ts-files", &files)?;
@@ -93,7 +102,7 @@ fn compile<T: serde::de::DeserializeOwned>(
         |dir| {
             let mut src = BTreeMap::new();
             for file in files.keys() {
-                let mut text = match &generated {
+                let text = match &generated {
                     Some(text) => text.clone(),
                     None => fs::read_to_string(file)?,
                 };
@@ -106,19 +115,19 @@ fn compile<T: serde::de::DeserializeOwned>(
                     );
                 }
                 let dest = rule_path(file)?;
-                // QuickJS evaluates user scripts as ESM even without imports.
-                // Keep local helpers out of the SDK's global declaration scope.
-                if !file.to_string_lossy().ends_with(".d.ts") {
-                    text.push_str("\nexport {};\n");
-                }
                 src.insert(dest, text);
             }
             if graph {
                 for &(path, body) in sdk::MODULES {
                     src.insert(format!("anvix/{path}"), body.into());
                 }
+            } else {
+                src.insert("anvix.d.ts".into(), sdk::CARGO_DECLARATIONS.into());
+                src.insert("anvix/legacy.ts".into(), sdk::LEGACY.into());
             }
-            src.insert(sdk_name.into(), sdk.into());
+            if let Some(npm) = npm {
+                src.extend(npm.declarations.clone());
+            }
             src.insert("tsconfig.json".into(), serde_json::to_string(&config)?);
             let previous = cache::previous(&series, typescript::MODULES_FILE)
                 .and_then(|dir| typescript::Snapshot::read(&dir).ok());
@@ -150,6 +159,7 @@ fn compile<T: serde::de::DeserializeOwned>(
     };
     if modules
         .values()
+        .chain(npm.into_iter().flat_map(|n| n.modules.values()))
         .any(|body| body.contains("Date") || body.contains("random"))
     {
         incremental::track(|_| None);
@@ -166,6 +176,7 @@ fn compile<T: serde::de::DeserializeOwned>(
         package,
         graph,
         anvix_runtime::Configuration {
+            npm: npm.map(|n| (&n.entries, &n.modules)),
             target: cross.map(|c| c.target.as_str()),
             release: scripts.is_none_or(|s| s.release),
             zig: cross.is_some_and(|c| c.zig),
@@ -190,6 +201,7 @@ fn compile<T: serde::de::DeserializeOwned>(
 type ExternalLoader = dyn Fn(&str) -> Result<String>;
 
 pub struct Scripts {
+    npm: std::sync::Arc<workspace::npm::Packages>,
     cross: Option<Cross>,
     release: bool,
     external: Box<ExternalLoader>,
@@ -201,6 +213,7 @@ pub struct Scripts {
 impl Scripts {
     pub fn new(cross: Option<&Cross>, release: bool, config: &workspace::Config) -> Rc<Self> {
         Rc::new(Self {
+            npm: config.npm.clone(),
             cross: cross.cloned(),
             release,
             external: Box::new(config.external_loader()),

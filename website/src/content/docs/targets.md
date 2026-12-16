@@ -36,16 +36,19 @@ title: 目标、标签与规则
 `run` 应打印 `Hello from Anvix`。在 `watch` 运行时修改 examples/graph/lib/message.txt 可观察生成、编译、归档和重新链接。用 Ctrl-C 退出。
 
 - `check` 默认递归检查工作区。`query` 列出所选目标及传递依赖，`plan` 输出 JSON 图。这三个命令不执行项目构建动作。重复目标、未知引用和依赖环会报错。
-- 用 `cargoWorkspace` 导入工作区，或用 `cargoBinary`、`cargoLibrary`、`cargoTest` 单独声明目标。详见[接入 Cargo 项目](/cargo/)。
+- 从 `anvix/cargo` 导入 `workspace` 来加载 Cargo 工作区，或导入 `binary`、`library`、`test` 单独声明目标。详见[接入 Cargo 项目](/cargo/)。
 - `genRule` 在包目录运行工具，每个 `args` 元素是独立参数。可使用 `{src:0}`、`{dep:0}`、`{out}`、`{dir}`、`{profile}` 引用输入、依赖产物、输出文件、动作目录及 Cargo 配置名。示例见 [lib/BUILD.ts](https://github.com/SunDoge/anvix/blob/main/examples/graph/lib/BUILD.ts)。
 - `commandTest` 支持将产物用作工具或参数，在依赖成功后执行，退出码非零时失败。设置 `manual: true` 后仅在显式选择时执行。
-- 使用 [规则 SDK](https://github.com/SunDoge/anvix/blob/main/sdk/core.ts) 的 `rule<Options, Info>` 定义自定义规则。每次 `ctx.actions.run` 生成一个有独立缓存的目标。默认使用调用方的目标名，中间动作须指定不同名称。返回的 Provider 可以携带类型化元数据和 Artifact，作为其他规则的依赖。跨包仍用标签引用主产物。见 [发行包规则](https://github.com/SunDoge/anvix/blob/main/rules/distribution.ts)。
+- 使用 [规则 SDK](https://github.com/SunDoge/anvix/blob/main/sdk/modules/core.ts) 的 `rule<Options, Info>` 定义自定义规则。每次 `ctx.actions.run` 生成一个有独立缓存的目标。默认使用调用方的目标名，中间动作须指定不同名称。返回的 Provider 可以携带类型化元数据和 Artifact，作为其他规则的依赖。跨包仍用标签引用主产物。见 [发行包规则](https://github.com/SunDoge/anvix/blob/main/rules/distribution.ts)。
 
 ## 共享源文件与构建入口
 
 下面是 [examples/graph](https://github.com/SunDoge/anvix/blob/main/examples/graph/BUILD.ts) 中的构建入口。运行 `anvix run examples/graph --debug :demo` 会通过别名找到 `hello`，并用 `-Wall` 编译它。
 
 ```ts
+import { alias, fileGroup } from "anvix/core";
+import { configSetting, select } from "anvix/config";
+import { binary as ccBinary } from "anvix/cc";
 const debug = configSetting({ name: "debug", values: { profile: "debug" } });
 const sources = fileGroup({ name: "sources", srcs: ["hello.cpp"] });
 const hello = ccBinary({
@@ -68,6 +71,7 @@ alias({ name: "demo", actual: hello });
 在包的 `BUILD.ts` 开头设置默认可见性。它只影响后续声明，每个目标都能单独覆盖。未指定时默认公开，同包的目标始终可以相互引用。
 
 ```ts
+import { alias, packageDefaults, fileGroup, glob } from "anvix/core";
 packageDefaults({ visibility: ["//visibility:private"] });
 const internal = fileGroup({ name: "internal", srcs: glob(["*.h"]) });
 alias({
@@ -83,19 +87,22 @@ alias({
 
 `configSetting` 的 `values` 至少要有一个条件，所有字段都匹配才生效。
 
-- `os`、`arch` 默认来自宿主机，指定 `--target` 时从目标三元组解析。构建宿主工具时仍使用宿主配置。
+- `os`、`arch` 和 `abi` 默认来自宿主机，指定 `--target` 时从目标三元组解析。构建宿主工具时仍使用宿主配置。
 - `target` 匹配显式指定的完整三元组。`cross` 表示是否指定了 `--target`，`zig` 表示是否启用了 Zig。
 - `profile` 默认为 `"release"`，传入 `--debug` 时为 `"debug"`。
 
 同包条件要在 `select` 前声明。也可以在 `platforms/BUILD.ts` 中声明共享条件，然后在其他包使用完整标签。
 
 ```ts
+import { configSetting } from "anvix/config";
 // platforms/BUILD.ts
 configSetting({ name: "linux", values: { os: "linux" } });
 configSetting({ name: "linux_arm", values: { os: "linux", arch: "aarch64" } });
 ```
 
 ```ts
+import { select } from "anvix/config";
+import { binary as ccBinary } from "anvix/cc";
 // app/BUILD.ts
 const platform = select({
   "//platforms:linux": "linux.cpp",

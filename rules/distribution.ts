@@ -1,9 +1,12 @@
+import { rule, type Artifact } from "anvix/core";
+import { config, target } from "anvix/platform";
+
 export const distribution = rule<{ name: string; cli: Artifact }, { executable: Artifact }>({
   implementation(ctx, { cli }) {
-    const windows = __target?.includes("-windows-") ?? __host.os === "windows";
+    const windows = target.os === "windows";
     const executable = ctx.actions.run({
       tool: cli,
-      args: ["bundle", "{dir}/dist", ...(__target ? ["--binary", cli] : [])],
+      args: ["bundle", "{dir}/dist", ...(config.cross ? ["--binary", cli] : [])],
       out: ctx.declareFile(windows ? "dist/anvix.exe" : "dist/anvix"),
     });
     return { executable };

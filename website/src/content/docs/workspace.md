@@ -7,6 +7,7 @@ title: JS 与 TS 工作区
 在根目录的 `WORKSPACE.ts` 列出成员目录并固定 [工具链](/toolchains/)。下面的两个包各自维护 `package.json` 和 `bun.lock`，根目录无需这两个文件。
 
 ```ts
+import { workspace } from "anvix/workspace";
 import { bun } from "anvix/bun";
 
 workspace({ name: "anvix", members: ["website", "benchmarks"] });
@@ -35,6 +36,7 @@ docs.service("preview", { deps: [build] });
 已有项目可以继续在仓库根目录的 `BUILD.ts` 声明一次任务。包管理器继续管理依赖安装和各包已有的 scripts。Anvix 读取 `pnpm-workspace.yaml` 的 packages 或根 `package.json` 的 workspaces，也支持单包项目。使用 `packages: ["apps/*", "packages/*", "!packages/legacy"]` 可显式选择目录。支持通过 `manager` 指定 npm、pnpm、Bun 或 Yarn。
 
 ```ts
+import { jsWorkspace } from "anvix/workspace";
 const ws = jsWorkspace({ globalInputs: ["tsconfig.base.json"] });
 const generated = ["dist/**", ".next/**", "!.next/cache/**"] as const;
 

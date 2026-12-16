@@ -36,6 +36,8 @@ anvix run
 终端会打印 `Hello from Anvix`。打开生成的 `BUILD.ts`，可以看到一个以目录名命名的可执行目标。
 
 ```ts
+import { glob } from "anvix/core";
+import { binary as ccBinary } from "anvix/cc";
 ccBinary({
   name: "hello-anvix",
   srcs: glob(["**/*.c", "**/*.cc", "**/*.cpp", "**/*.cxx"]),

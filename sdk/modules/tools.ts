@@ -1,7 +1,9 @@
-interface NativeOptions extends Target {
+import { toolBuild, commandTest, type Target, type Source } from "anvix/core";
+
+export interface NativeOptions extends Target {
   flags?: readonly string[];
 }
-function goBinary({ pkg = ".", flags = [], ...target }: NativeOptions & { pkg?: string }) {
+export function goBinary({ pkg = ".", flags = [], ...target }: NativeOptions & { pkg?: string }) {
   return toolBuild({
     ...target,
     tool: "go",
@@ -10,10 +12,14 @@ function goBinary({ pkg = ".", flags = [], ...target }: NativeOptions & { pkg?: 
     executable: true,
   });
 }
-function goTest({ pkg = "./...", flags = [], ...target }: NativeOptions & { pkg?: string }): void {
+export function goTest({
+  pkg = "./...",
+  flags = [],
+  ...target
+}: NativeOptions & { pkg?: string }): void {
   commandTest({ ...target, tool: "go", args: ["test", ...flags, pkg] });
 }
-function zigBinary({ entry, flags = [], ...target }: NativeOptions & { entry: string }) {
+export function zigBinary({ entry, flags = [], ...target }: NativeOptions & { entry: string }) {
   return toolBuild({
     ...target,
     tool: "zig",
@@ -22,10 +28,10 @@ function zigBinary({ entry, flags = [], ...target }: NativeOptions & { entry: st
     executable: true,
   });
 }
-function zigTest({ entry, flags = [], ...target }: NativeOptions & { entry: string }): void {
+export function zigTest({ entry, flags = [], ...target }: NativeOptions & { entry: string }): void {
   commandTest({ ...target, tool: "zig", args: ["test", entry, ...flags] });
 }
-function dartBinary({ entry, flags = [], ...target }: NativeOptions & { entry: string }) {
+export function dartBinary({ entry, flags = [], ...target }: NativeOptions & { entry: string }) {
   return toolBuild({
     ...target,
     tool: "dart",
@@ -34,10 +40,10 @@ function dartBinary({ entry, flags = [], ...target }: NativeOptions & { entry: s
     executable: true,
   });
 }
-function dartTest({ flags = [], ...target }: NativeOptions): void {
+export function dartTest({ flags = [], ...target }: NativeOptions): void {
   commandTest({ ...target, tool: "dart", args: ["test", ...flags] });
 }
-function javaBinary({
+export function javaBinary({
   mainClass,
   flags = [],
   ...target
@@ -51,10 +57,10 @@ function javaBinary({
     launcher: ["java", "-cp", "{dir}", mainClass],
   });
 }
-interface DotnetOptions extends NativeOptions {
+export interface DotnetOptions extends NativeOptions {
   project: string;
 }
-function dotnetBinary({
+export function dotnetBinary({
   project,
   assembly,
   flags = [],
@@ -76,7 +82,7 @@ function dotnetBinary({
     launcher: ["dotnet", "{out}"],
   });
 }
-function dotnetTest({ project, flags = [], ...target }: DotnetOptions): void {
+export function dotnetTest({ project, flags = [], ...target }: DotnetOptions): void {
   commandTest({
     ...target,
     tool: "dotnet",
@@ -84,7 +90,10 @@ function dotnetTest({ project, flags = [], ...target }: DotnetOptions): void {
   });
 }
 
-function protoDescriptor({ flags = [], ...target }: NativeOptions & { srcs: readonly Source[] }) {
+export function protoDescriptor({
+  flags = [],
+  ...target
+}: NativeOptions & { srcs: readonly Source[] }) {
   return toolBuild({
     ...target,
     tool: "protoc",

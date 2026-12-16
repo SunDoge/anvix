@@ -1,3 +1,5 @@
+import { emit } from "anvix/internal";
+import { goBinary, goTest } from "anvix/tools";
 import { mise, type Mise } from "./mise.ts";
 import type { ArchiveProvider } from "./providers/archive.ts";
 import type { System } from "./system.ts";
@@ -13,7 +15,7 @@ export const test = goTest;
 export const go = {
   toolchain<const T extends GoToolchainOptions>(options: Exact<GoToolchainOptions, T>) {
     const { version, provider = mise() } = options;
-    __emit({ kind: "toolchain", name: "go", version, provider });
+    emit({ kind: "toolchain", name: "go", version, provider });
   },
   binary,
   test,

@@ -38,6 +38,7 @@ The daemon reuses metadata. A native build may skip Cargo when the workspace has
 For native binaries with a `build.rs`, opt into `freshness: "depInfo"` only when the script declares all its inputs. In this example, `mediaSdk` is a generated SDK marker. Declare files with `cargo:rerun-if-changed` and environment variables with `cargo:rerun-if-env-changed`.
 
 ```ts
+import { binary as cargoBinary } from "anvix/cargo";
 cargoBinary({
   name: "player",
   package: "plico-player",
@@ -57,6 +58,7 @@ Analysis calls `cargo metadata --format-version 1 --no-deps`. The plan indexes `
 Call `cargoWorkspace({locked: true})` in `BUILD.ts` for a strictly typed custom workflow. Alternatively, declare individual targets. Here `server` defines a `tls` feature and an `api` integration test.
 
 ```ts
+import { binary as cargoBinary, library as cargoLibrary, test as cargoTest } from "anvix/cargo";
 cargoLibrary({ name: "core", package: "core-utils" });
 cargoBinary({ name: "serve", package: "server", bin: "server", features: ["tls"] });
 cargoTest({ name: "api-test", package: "server", test: "api", locked: true });
@@ -69,6 +71,7 @@ Rules also accept `manifest`, `profile`, `target`, `allFeatures` and `noDefaultF
 Declare `airhand` in `WORKSPACE.ts` using [Git or HTTP](/en/external/). Reference it in the root `BUILD.ts`.
 
 ```ts
+import { workspace as cargoWorkspace } from "anvix/cargo";
 cargoWorkspace({ locked: true, externalSources: ["airhand"] });
 ```
 
@@ -85,7 +88,7 @@ Before using rust-analyzer or Cargo directly, run `anvix fetch airhand` to refre
 
 ## Initialize scripts
 
-At workspace roots, multi-binary packages and libraries, `init` generates `BUILD.ts`, `rules.ts` and `tsconfig.json`. Single-package, single-binary projects can use lowercase `build.ts` for asset generation.
+At workspace roots, multi-binary packages and libraries, `init` generates `BUILD.ts` and `tsconfig.json`. Single-package, single-binary projects can use lowercase `build.ts` for asset generation.
 
 ```sh
 cargo new hello
@@ -98,6 +101,7 @@ cargo new hello
 `init` reads the sole binary name from metadata and creates `build.ts`, `anvix.d.ts` and `tsconfig.json` without overwriting files. Add `.anvix/` to `.gitignore`. Adapt `build.ts` as follows.
 
 ```ts
+import { build } from "anvix/legacy";
 build({
   bin: "hello",
   cpp: [{ src: "native/lib.cpp", flags: ["-O2"] }],

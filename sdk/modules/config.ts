@@ -1,12 +1,20 @@
-// Evaluated for every build configuration, including the host tool graph.
-declare const __release: boolean;
-declare const __zig: boolean;
-declare const __package: string;
-declare function __readSetting(label: string): string;
+import { reference, defaultVisibility, type Label, type Visibility } from "anvix/core";
+import { config, target } from "anvix/platform";
+import { emit, readSetting } from "anvix/internal";
 
-interface ConfigValues {
+const current = {
+  os: target.os,
+  arch: target.arch,
+  abi: target.abi,
+  target: config.cross ? target.triple : undefined,
+  profile: config.profile,
+  cross: config.cross,
+  zig: config.zig,
+};
+export interface ConfigValues {
   readonly os?: string;
   readonly arch?: string;
+  readonly abi?: string;
   readonly target?: string;
   readonly profile?: "release" | "debug";
   readonly cross?: boolean;
@@ -16,9 +24,10 @@ interface Condition {
   readonly values: ConfigValues;
   readonly matches: boolean;
 }
-const __settings = new Map<string, Condition>();
 
-function configSetting<const N extends string>({
+const settings = new Map<string, Condition>();
+
+export function configSetting<const N extends string>({
   name,
   values,
   visibility,
@@ -28,60 +37,40 @@ function configSetting<const N extends string>({
   visibility?: readonly Visibility[];
 }): `:${N}` {
   const label = `:${name}` as const;
-  if (__settings.has(label)) throw Error("duplicate configSetting " + label);
-  const parts = __target?.split("-") ?? [];
-  const os =
-    parts.includes("android") || parts.includes("androideabi")
-      ? "android"
-      : parts.includes("darwin")
-        ? "macos"
-        : (parts.find((p) =>
-            ["linux", "windows", "ios", "freebsd", "netbsd", "openbsd", "macos", "none"].includes(
-              p,
-            ),
-          ) ?? (parts.some((p) => p.startsWith("wasi")) ? "wasi" : "unknown"));
-  const current = {
-    os: __target ? os : __host.os,
-    arch: __target ? parts[0] : __host.arch,
-    target: __target,
-    profile: __release ? "release" : "debug",
-    cross: __target !== undefined,
-    zig: __zig,
-  };
+  if (settings.has(label)) throw Error("duplicate configSetting " + label);
   const keys = Object.keys(values) as (keyof ConfigValues)[];
   if (!keys.length || keys.some((key) => !Object.hasOwn(current, key)))
     throw Error("invalid configSetting " + label);
   const matches = keys.every((key) => current[key] === values[key]);
-  __settings.set(label, { values: { ...values }, matches });
-  __settings.set(`//${__package}${label}`, __settings.get(label)!);
-  __emit({
+  settings.set(label, { values: { ...values }, matches });
+  settings.set(`//${config.package}${label}`, settings.get(label)!);
+  emit({
     kind: "config_setting",
     name,
     values,
     matches,
-    visibility: (visibility ?? __visibility)?.map(__reference),
+    visibility: (visibility ?? defaultVisibility())?.map(reference),
   });
   return label;
 }
 
-function select<const T extends Record<string, unknown>>(
+export function select<const T extends Record<string, unknown>>(
   cases: T & Record<Exclude<keyof T, Label>, never>,
 ): T[keyof T] {
   const fallback = "//conditions:default";
   const matches: string[] = [];
   for (const key of Object.keys(cases)) {
     if (key === fallback) continue;
-    const resolved = __reference(key);
-    if (resolved !== key && __settings.has(resolved))
-      __settings.set(key, __settings.get(resolved)!);
+    const resolved = reference(key);
+    if (resolved !== key && settings.has(resolved)) settings.set(key, settings.get(resolved)!);
     if (
-      !__settings.has(key) &&
+      !settings.has(key) &&
       resolved.startsWith("//") &&
-      !resolved.startsWith(`//${__package}:`)
+      !resolved.startsWith(`//${config.package}:`)
     ) {
-      __settings.set(key, JSON.parse(__readSetting(resolved)) as Condition);
+      settings.set(key, JSON.parse(readSetting(resolved)) as Condition);
     }
-    const condition = __settings.get(key);
+    const condition = settings.get(key);
     if (!condition) throw Error("unknown configSetting " + key);
     if (condition.matches) matches.push(key);
   }
@@ -93,8 +82,8 @@ function select<const T extends Record<string, unknown>>(
   const best = matches.filter(
     (key) =>
       !matches.some((other) => {
-        const a = __settings.get(key)!.values;
-        const b = __settings.get(other)!.values;
+        const a = settings.get(key)!.values;
+        const b = settings.get(other)!.values;
         return (
           Object.keys(a).length < Object.keys(b).length &&
           Object.keys(a).every((k) => Object.hasOwn(b, k))

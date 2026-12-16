@@ -64,6 +64,7 @@ Read only from storage controlled by trusted writers. Digests cannot authenticat
 HTTP, S3 and Zstd-capable REAPI services default to mzstd level 3. Configure backend and level in `WORKSPACE.ts`.
 
 ```ts
+import { workspace, cache } from "anvix/workspace";
 import { s3 } from "anvix/cache/s3";
 import { zstd } from "anvix/compression/zstd";
 
@@ -120,11 +121,13 @@ To migrate, replace `rclone://team/build-cache/my-project` with `s3://build-cach
 
 ## Provide native SDKs to Cargo
 
-Select dependencies via `__host.os` and `__host.arch`, such as `linux` and `x86_64`. Both affect genRule cache keys. Debug and Release share results when arguments and environment omit `{profile}` and `{configuration}`.
+Import `host` from `anvix/platform` to select dependencies via `host.os` and `host.arch`, such as `linux` and `x86_64`. Both affect genRule cache keys. Debug and Release share results when arguments and environment omit `{profile}` and `{configuration}`.
 
 Cargo and command rules support `env`. Use `{dep:0}` for the first dependency file and `{depdir:0}` for its directory. Suppose `:sdk` produces sdk/ready alongside lib/pkgconfig.
 
 ```ts
+import { commandRun } from "anvix/core";
+import { binary as cargoBinary, test as cargoTest } from "anvix/cargo";
 const deps = [":sdk"] as const;
 const env = {
   PKG_CONFIG_PATH: "{depdir:0}/lib/pkgconfig",

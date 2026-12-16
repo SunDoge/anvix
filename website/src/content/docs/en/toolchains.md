@@ -15,6 +15,7 @@ The first two commands report tool names, paths and versions from the current di
 Declare toolchains in the root `WORKSPACE.ts`. The CLI embeds `anvix/*` modules with ESM imports and strict type checking. Run [anvix tsconfig](/en/editor/) for editor support without npm packages.
 
 ```ts
+import { workspace } from "anvix/workspace";
 import { bun } from "anvix/bun";
 import { rust } from "anvix/rust";
 import { rustup } from "anvix/rustup";
@@ -41,6 +42,7 @@ Inspect declarations and dependencies with `anvix plan //website:build`. Build o
 - Import `system` from `anvix/system` to select a local command, optionally via `system({path: "/absolute/path/to/tool"})`. Anvix checks the reported version without installing anything.
 
 ```ts
+import { workspace } from "anvix/workspace";
 import { go } from "anvix/go";
 import { system } from "anvix/system";
 
@@ -53,6 +55,7 @@ go.toolchain({ version: "1.26.0", provider: system() });
 This standalone example needs a prebuilt Anvix CLI, a supported host and network access for the first download. Add this to `WORKSPACE.ts`.
 
 ```ts
+import { workspace } from "anvix/workspace";
 import { python } from "anvix/python";
 import { yq } from "anvix/yq";
 import { bazel } from "anvix/providers/bazel";
@@ -65,6 +68,7 @@ yq.toolchain({ version: "4.45.2", provider: bazel.yq() });
 Create `BUILD.ts` in the same directory.
 
 ```ts
+import { commandRun } from "anvix/core";
 commandRun({ name: "python", tool: "python3", args: ["--version"] });
 commandRun({ name: "yq", tool: "yq", args: ["--version"] });
 ```
@@ -82,6 +86,7 @@ Anvix verifies pinned [rules_python 1.6.3](https://github.com/bazel-contrib/rule
 `archive()` accepts mirrors, an executable path inside the archive and one of `sha256`, `blake3` or `integrity` (`sha384-...`). Replace the URL and 64-digit hexadecimal digest below.
 
 ```ts
+import { workspace } from "anvix/workspace";
 import { archive } from "anvix/providers/archive";
 
 workspace({ name: "protocols" });
@@ -106,6 +111,7 @@ On first resolution Anvix generates `anvix.lock` in the root, recording versions
 Run `anvix build` and `anvix test` next to `lisette.toml` without a build script. Use `anvix init` to customize the generated rules. To pin both tools in `WORKSPACE.ts`, declare the Lisette compiler and its Go backend.
 
 ```ts
+import { workspace } from "anvix/workspace";
 import { go } from "anvix/go";
 import { lisette } from "anvix/lisette";
 
@@ -146,6 +152,11 @@ Existing BUILD.ts or build.ts declarations take precedence. Otherwise Anvix chec
 This workspace compiles Go, Java and C++ programs and tests the Go output with Bun.
 
 ```ts
+import { glob } from "anvix/core";
+import { scriptTest } from "anvix/scripts";
+import { binary as ccBinary } from "anvix/cc";
+import { binary as goBinary, test as goTest } from "anvix/go";
+import { binary as javaBinary } from "anvix/java";
 const server = goBinary({ name: "server", pkg: "./cmd/server" });
 goTest({ name: "go.test" });
 javaBinary({ name: "client", mainClass: "app.Main", srcs: glob(["client/**/*.java"]) });

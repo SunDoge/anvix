@@ -20,6 +20,7 @@ anvix test
 `anvix init` can generate a `BUILD.ts` calling `uvWorkspace()`. To customize targets, use the rules below. `project` is relative to `BUILD.ts` and `package` selects a member. Anvix forwards `locked`, `groups` and `extras` to uv run and sync. Wheel builds use uv's isolated environment.
 
 ```ts
+import { test as uvTest, run as uvRun, wheel as uvWheel, sync as uvSync } from "anvix/uv";
 uvSync({ name: "env", project: "python", locked: true });
 uvRun({ name: "serve", project: "python", args: ["python", "main.py"] });
 uvTest({ name: "unit", project: "python", groups: ["test"], args: ["pytest", "-q"] });

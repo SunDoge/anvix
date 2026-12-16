@@ -1,3 +1,6 @@
+import { externalGlob } from "anvix/internal";
+import type { Label } from "anvix/core";
+
 export interface SourceOptions {
   readonly name: string;
   readonly buildFile?: boolean;
@@ -18,7 +21,7 @@ export function external(name: string) {
       return `//.anvix/external/by-name/${name}${suffix.startsWith(":") ? "" : "/"}${suffix}` as Label;
     },
     glob(include: readonly string[], exclude: readonly string[] = []) {
-      return __externalGlob(name, include, exclude).map(path);
+      return externalGlob(name, include, exclude).map(path);
     },
   };
 }

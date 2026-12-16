@@ -1,3 +1,4 @@
+import { workspace } from "anvix/workspace";
 import { bun } from "anvix/bun";
 import { rust } from "anvix/rust";
 import { rustup } from "anvix/rustup";

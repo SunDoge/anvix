@@ -229,7 +229,7 @@ async fn build(engine: &engine::Engine, resident: &mut Resident, req: Request) -
         let graph = &resident.graphs[0].1;
         trace::roots(&graph.roots);
         if let Some(c) = &req.cross {
-            trace::platform(&c.target, c.zig);
+            trace::platform(&c.backend_target(), c.zig);
         }
         graph
     } else {

@@ -7,6 +7,7 @@ title: JS and TS workspaces
 List members and pin [toolchains](/en/toolchains/) in the root `WORKSPACE.ts`. Each package below has its own `package.json` and `bun.lock`. Neither file is required at the root.
 
 ```ts
+import { workspace } from "anvix/workspace";
 import { bun } from "anvix/bun";
 
 workspace({ name: "anvix", members: ["website", "benchmarks"] });
@@ -35,6 +36,7 @@ Without a target, `anvix build` includes the root and declared members. Use expl
 Declare tasks once in the root `BUILD.ts`. Keep dependency installation and scripts with your package manager. Anvix reads `packages` from `pnpm-workspace.yaml` or `workspaces` from the root `package.json` and supports single packages. Select directories explicitly with `packages: ["apps/*", "packages/*", "!packages/legacy"]`. Set `manager` to npm, pnpm, Bun or Yarn.
 
 ```ts
+import { jsWorkspace } from "anvix/workspace";
 const ws = jsWorkspace({ globalInputs: ["tsconfig.base.json"] });
 const generated = ["dist/**", ".next/**", "!.next/cache/**"] as const;
 

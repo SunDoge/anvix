@@ -1,89 +1,82 @@
-// Evaluated as a global script before BUILD.ts. Only these primitives
-// cross the QuickJS boundary. Rules describe work and cannot execute tools.
-declare const __target: string | undefined;
-declare const __host: { readonly os: string; readonly arch: string };
-declare function __emit(value: object): void;
-declare function __glob(include: readonly string[], exclude: readonly string[]): string[];
-declare function __externalGlob(
-  name: string,
-  include: readonly string[],
-  exclude: readonly string[],
-): string[];
+import { emit, globFiles } from "anvix/internal";
+import { config } from "anvix/platform";
 
-type Label = `:${string}` | `//${string}:${string}`;
-interface Artifact {
+export type Label = `:${string}` | `//${string}:${string}`;
+export interface Artifact {
   readonly label: Label;
 }
-type Dependency = Label | Artifact;
-type Provider<T extends object> = Artifact & Readonly<T>;
+export type Dependency = Label | Artifact;
+export type Provider<T extends object> = Artifact & Readonly<T>;
 
-type Visibility =
+export type Visibility =
   | "//visibility:public"
   | "//visibility:private"
   | `//${string}:__pkg__`
   | `//${string}:__subpackages__`;
-type Source = string | Artifact;
-interface Target {
+export type Source = string | Artifact;
+export interface Target {
   visibility?: readonly Visibility[];
   name: string;
   srcs?: readonly Source[];
   deps?: readonly Dependency[];
 }
 
-interface OutputFile {
+export interface OutputFile {
   readonly path: string;
 }
-interface Action extends Target {
+export interface Action extends Target {
   tool: string | Artifact;
   args: readonly (string | Artifact | OutputFile)[];
   out: string | OutputFile;
   env?: Readonly<Record<string, string>>;
 }
 
-function glob(include: readonly string[], exclude: readonly string[] = []): string[] {
-  return __glob(include, exclude);
+export function glob(include: readonly string[], exclude: readonly string[] = []): string[] {
+  return globFiles(include, exclude);
 }
 
-function __reference(source: Source): string {
+let visibility: readonly Visibility[] | undefined;
+export function packageDefaults(options: { visibility: readonly Visibility[] }) {
+  if (visibility !== undefined) throw Error("duplicate packageDefaults");
+  visibility = Object.freeze([...options.visibility]);
+}
+export function defaultVisibility() {
+  return visibility;
+}
+export function reference(source: Source): string {
   const label = typeof source === "string" ? source : source.label;
   // An absolute label inside an imported BUILD.ts belongs to that source.
   if (
     !label.startsWith("//") ||
-    !__package.startsWith(".anvix/external/by-name/") ||
+    !config.package.startsWith(".anvix/external/by-name/") ||
     label.startsWith("//.anvix/") ||
     label.startsWith("//visibility:")
   )
     return label;
-  const root = __package.split("/").slice(0, 4).join("/");
+  const root = config.package.split("/").slice(0, 4).join("/");
   return "//" + root + (label.startsWith("//:") ? "" : "/") + label.slice(2);
 }
 
-let __visibility: readonly Visibility[] | undefined;
-function packageDefaults(options: { visibility: readonly Visibility[] }): void {
-  if (__visibility !== undefined) throw Error("duplicate packageDefaults");
-  __visibility = options.visibility;
-}
-
-function fileGroup(options: Omit<Target, "deps"> & { srcs: readonly Source[] }): Artifact {
+export function fileGroup(options: Omit<Target, "deps"> & { srcs: readonly Source[] }): Artifact {
   return emitTarget("filegroup", options);
 }
 
-function alias({
+export function alias({
   actual,
   ...target
 }: Pick<Target, "name" | "visibility"> & { actual: Dependency }): Artifact {
   return emitTarget("alias", { ...target, deps: [actual] });
 }
 
-function emitTarget(kind: string, target: Target & { hdrs?: readonly Source[] }): Artifact {
-  const deps = (target.deps ?? []).map(__reference);
-  __emit({
+export function emitTarget(kind: string, target: Target & { hdrs?: readonly Source[] }): Artifact {
+  const deps = (target.deps ?? []).map(reference);
+  emit({
     ...target,
     kind,
     deps,
-    visibility: (target.visibility ?? __visibility)?.map(__reference),
-    srcs: target.srcs?.map(__reference),
-    hdrs: target.hdrs?.map(__reference),
+    visibility: (target.visibility ?? visibility)?.map(reference),
+    srcs: target.srcs?.map(reference),
+    hdrs: target.hdrs?.map(reference),
   });
   return { label: `:${target.name}` };
 }
@@ -109,21 +102,21 @@ function command(kind: string, options: Omit<Action, "out"> & { out?: string | O
   };
   return emitTarget(kind, lowered);
 }
-function genRule(options: Action & { publish?: readonly string[] }) {
+export function genRule(options: Action & { publish?: readonly string[] }) {
   return command("genrule", options);
 }
-function commandTest(options: Omit<Action, "out"> & { manual?: boolean }) {
+export function commandTest(options: Omit<Action, "out"> & { manual?: boolean }) {
   return command("command_test", options);
 }
 
-interface RuleContext {
+export interface RuleContext {
   declareFile(path: string): OutputFile;
   actions: { run(action: Omit<Action, "name"> & { name?: string }): Artifact };
 }
 
 // Intermediate actions get distinct labels. The primary action uses the
 // caller's target name, which can then be referenced across package boundaries.
-function rule<
+export function rule<
   Options extends Pick<Target, "name" | "visibility">,
   Info extends object,
 >(definition: {
@@ -154,16 +147,16 @@ function rule<
 
 // Native tools own their incremental state. A declared output is snapshotted
 // with its siblings, so a .NET assembly retains its runtime configuration.
-type ToolCommand = Omit<Action, "out">;
-function toolBuild(
+export type ToolCommand = Omit<Action, "out">;
+export function toolBuild(
   options: ToolCommand & {
     out: string;
     executable?: boolean;
     launcher?: readonly [string, ...string[]];
   },
 ): Artifact;
-function toolBuild(options: ToolCommand): void;
-function toolBuild(
+export function toolBuild(options: ToolCommand): void;
+export function toolBuild(
   options: ToolCommand & {
     out?: string;
     executable?: boolean;
@@ -173,6 +166,6 @@ function toolBuild(
   const result = command("tool_build", options);
   if (options.out !== undefined) return result;
 }
-function commandRun(options: ToolCommand): void {
+export function commandRun(options: ToolCommand): void {
   command("command_run", options);
 }

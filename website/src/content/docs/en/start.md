@@ -36,6 +36,8 @@ anvix run
 You should see `Hello from Anvix`. The generated `BUILD.ts` defines an executable named after the directory.
 
 ```ts
+import { glob } from "anvix/core";
+import { binary as ccBinary } from "anvix/cc";
 ccBinary({
   name: "hello-anvix",
   srcs: glob(["**/*.c", "**/*.cc", "**/*.cpp", "**/*.cxx"]),

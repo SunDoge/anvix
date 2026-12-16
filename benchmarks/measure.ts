@@ -88,6 +88,7 @@ function measure(binary: string, count: number) {
     write(
       "BUILD.ts",
       `
+      import { genRule } from "anvix/core";
       const shared = genRule({name:"shared", srcs:["shared"], tool:"cp", args:["{src:0}", "{out}"], out:"data"});
       for (let i = 1; i < ${count}; i++) {
         genRule({name:"copy" + i, srcs:i === 1 ? ["private"] : [], deps:[shared],

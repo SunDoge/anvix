@@ -1,3 +1,4 @@
+import type { ZstdLevel } from "anvix/workspace";
 import type { Exact } from "../toolchain.ts";
 
 export interface ZstdOptions {

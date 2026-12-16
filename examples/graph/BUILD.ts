@@ -1,3 +1,5 @@
+import { alias, fileGroup, type Label } from "anvix/core";
+import { configSetting, select } from "anvix/config";
 import { binary, test } from "anvix/cc";
 
 const debug = configSetting({ name: "debug", values: { profile: "debug" } });

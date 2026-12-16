@@ -25,7 +25,8 @@ fn tool_commands_and_snapshots() {
     fs::write(d.join("data"), "one").unwrap();
     fs::write(
         d.join("BUILD.ts"),
-        r#"
+        r#"import { commandRun, toolBuild } from "anvix/core";
+
         const file=toolBuild({name:"copy",tool:"cp",args:["data","{out}"],out:"data"});
         commandRun({name:"print",tool:"cat",args:[file]});
     "#,
@@ -34,7 +35,12 @@ fn tool_commands_and_snapshots() {
     assert!(cli(d, &["run"]).contains("one"));
     fs::write(d.join("data"), "two").unwrap();
     assert!(cli(d, &["run"]).contains("two"));
-    fs::write(d.join("BUILD.ts"), r#"goBinary({name:"bad",pkg:12});"#).unwrap();
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"import { binary as goBinary } from "anvix/go";
+goBinary({name:"bad",pkg:12});"#,
+    )
+    .unwrap();
     let cmd = Command::new(env!("CARGO_BIN_EXE_anvix"))
         .current_dir(d)
         .arg("check")
@@ -100,7 +106,11 @@ fn mixed_outputs() {
     .unwrap();
     fs::write(
         d.join("BUILD.ts"),
-        r#"
+        r#"import { commandTest } from "anvix/core";
+import { binary as ccBinary } from "anvix/cc";
+import { binary as dotnetBinary } from "anvix/dotnet";
+import { descriptor as protoDescriptor } from "anvix/proto";
+
         dotnetBinary({name:"hello",project:"Hello.csproj"});
         ccBinary({name:"c",clang:true,srcs:["hello.c"]});
         const pb=protoDescriptor({name:"desc",srcs:["test.proto"]});
@@ -148,7 +158,8 @@ fn scripts() {
     }
     fs::write(
         d.join("BUILD.ts"),
-        r#"
+        r#"import { scriptTest } from "anvix/scripts";
+
         for (const runtime of ["bun","deno","node"] as const)
           scriptTest({name:runtime,runtime,entry:"main.ts"});
         scriptTest({name:"tcl",runtime:"tclsh",entry:"main.tcl"});
@@ -186,13 +197,16 @@ fn main() { println!("{}", include_str!(env!("SDK_INPUT"))); }
 }
 "#).unwrap();
     fs::write(d.join("input"), "native-data").unwrap();
-    fs::write(d.join("BUILD.ts"),r#"
+    fs::write(d.join("BUILD.ts"),r#"import { commandTest, commandRun, genRule } from "anvix/core";
+import { binary as cargoBinary, test as cargoTest } from "anvix/cargo";
+
         const sdk = genRule({name:"sdk",tool:"cp",srcs:["input"],args:["{src:0}","{out}"],out:"sdk/input"});
         const env = {SDK_INPUT:"{depdir:0}/input"};
         cargoBinary({name:"consumer",deps:[sdk],env});
         cargoTest({name:"check",deps:[sdk],env});
         commandTest({name:"direct",tool:"printenv",deps:[sdk],env,args:["SDK_INPUT"]});
-        commandRun({name:"host",tool:"echo",args:[__host.os,__host.arch]});
+        import {host} from "anvix/platform";
+        commandRun({name:"host",tool:"echo",args:[host.os,host.arch]});
     "#).unwrap();
     cli(d, &["build", ":sdk"]);
     let output = cli(d, &["run", "--debug", ":consumer"]);
@@ -217,7 +231,8 @@ fn npm_workspace_cache_restoration_invalidation_and_services() {
     .unwrap();
     fs::write(
         d.join("BUILD.ts"),
-        r#"const ws = jsWorkspace();
+        r#"import { jsWorkspace } from "anvix/workspace";
+const ws = jsWorkspace();
         const build = ws.task("build", {
             inputs:["src/**"], outputs:["dist/**","!dist/scratch/**"], env:["MODE"],
         });

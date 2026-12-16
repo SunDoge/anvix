@@ -6,6 +6,12 @@ Define targets in TypeScript and keep using Cargo, uv, and Bun alongside C and C
 
 Use one CLI to discover targets with `anvix query --json`, find targets affected by your edits with `anvix affected`, and understand cache decisions with `anvix explain`.
 
+## Core design principles
+
+- **Explicit.** Users choose tools, dependencies, and build methods. An option must never silently switch the build backend.
+- **Clear.** Each provider defines its own types and options so TypeScript can reject invalid combinations before execution whenever possible.
+- **Composable.** Rules return typed `Artifact` or `Provider` values that users can combine through variables, functions, and modules.
+
 ## Quick start
 
 On x86_64 Linux with [mise](https://mise.jdx.dev/) and G++ installed, run the following commands.

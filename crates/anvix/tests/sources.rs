@@ -52,14 +52,16 @@ fn fixture(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     fs::write(repo.join("other/value"), "unused").unwrap();
     fs::write(
         repo.join("BUILD.ts"),
-        r#"fileGroup({name:"data",srcs:["src/value"]});"#,
+        r#"import { fileGroup } from "anvix/core";
+fileGroup({name:"data",srcs:["src/value"]});"#,
     )
     .unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-qm", "one"]);
     git(&repo, &["tag", "-a", "v1", "-m", "tag"]);
-    fs::write(d.join("BUILD.ts"),r#"
+    fs::write(d.join("BUILD.ts"),r#"import { genRule } from "anvix/core";
+
 import {external} from "anvix/external";
 const dep=external("dep");
 genRule({name:"copy",srcs:[dep.path("src/value")],tool:"cp",args:["{src:0}","{out}"],out:"copy"});
@@ -71,7 +73,8 @@ fn declare(d: &Path, repo: &Path, options: &str) {
     fs::write(
         d.join("WORKSPACE.ts"),
         format!(
-            r#"
+            r#"import {{ workspace }} from "anvix/workspace";
+
 import {{git}} from "anvix/git";
 workspace({{name:"demo"}});
 git.repository({{name:"dep",url:"file://{}",{options}}});
@@ -230,19 +233,24 @@ fn imported_build_labels_use_their_own_repository_root() {
     let (repo, d) = fixture(tmp.path());
     fs::write(
         repo.join("BUILD.ts"),
-        r#"alias({name:"data",actual:"//src:data"});"#,
+        r#"import { alias } from "anvix/core";
+alias({name:"data",actual:"//src:data"});"#,
     )
     .unwrap();
-    fs::write(repo.join("src/BUILD.ts"),r#"fileGroup({ name:"data", visibility:["//:__pkg__"], srcs:select({"//other:release":["value"],"//conditions:default":[]}) });"#).unwrap();
+    fs::write(repo.join("src/BUILD.ts"),r#"import { fileGroup } from "anvix/core";
+import { select } from "anvix/config";
+fileGroup({ name:"data", visibility:["//:__pkg__"], srcs:select({"//other:release":["value"],"//conditions:default":[]}) });"#).unwrap();
     fs::write(
         repo.join("other/BUILD.ts"),
-        r#"configSetting({name:"release",values:{profile:"release"}});"#,
+        r#"import { configSetting } from "anvix/config";
+configSetting({name:"release",values:{profile:"release"}});"#,
     )
     .unwrap();
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-qm", "nested packages"]);
     declare(&d, &repo, r#"branch:"main",buildFile:true"#);
     assert_eq!(build(&d, ":external"), "first\n");
-    fs::write(d.join("BUILD.ts"),r#"import {external} from "anvix/external";alias({name:"private",actual:external("dep").target("//src:data")});"#).unwrap();
+    fs::write(d.join("BUILD.ts"),r#"import { alias } from "anvix/core";
+import {external} from "anvix/external";alias({name:"private",actual:external("dep").target("//src:data")});"#).unwrap();
     assert!(cli(&d, &["check", ":private"], false).contains("not visible"));
 }

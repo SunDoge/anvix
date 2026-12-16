@@ -63,7 +63,9 @@ fn setup(root: &Path) -> (PathBuf, PathBuf) {
     git(&a, &["init", "-q"]);
     fs::write(a.join("input"), "payload").unwrap();
     fs::write(a.join("main.c"), "int main(void){return 0;}").unwrap();
-    fs::write(a.join("BUILD.ts"),r#"
+    fs::write(a.join("BUILD.ts"),r#"import { genRule } from "anvix/core";
+import { binary as ccBinary } from "anvix/cc";
+
         const seed=genRule({name:"seed",tool:"sh",srcs:["input"],args:["-c","sleep 0.1 && cp input {out} && chmod 755 {out} && cp input {dir}/other"],out:"bin/data"});
         genRule({name:"copy",tool:"cp",deps:[seed],args:["{dep:0}","{out}"],out:"out"});
         genRule({name:"where",tool:"sh",args:["-c","pwd > {out}"],out:"cwd"});
@@ -202,7 +204,8 @@ fn explicit_namespace_shares_across_standalone_directories() {
         fs::create_dir(&d).unwrap();
         fs::write(
             d.join("BUILD.ts"),
-            r#"genRule({name:"copy",tool:"cp",srcs:["data"],args:["data","{out}"],out:"out"});"#,
+            r#"import { genRule } from "anvix/core";
+genRule({name:"copy",tool:"cp",srcs:["data"],args:["data","{out}"],out:"out"});"#,
         )
         .unwrap();
         fs::write(d.join("data"), "same").unwrap();
@@ -377,7 +380,8 @@ fn gc_rejects_busy_cache_and_bad_limits() {
 fn gc_cannot_interrupt_an_active_build() {
     let tmp = tempfile::tempdir().unwrap();
     let (a, b) = setup(tmp.path());
-    fs::write(a.join("BUILD.ts"),r#"genRule({name:"wait",tool:"sh",args:["-c","touch started; for i in $(seq 1 200); do test -f finish && break; sleep 0.05; done; touch {out}"],out:"output"});"#).unwrap();
+    fs::write(a.join("BUILD.ts"),r#"import { genRule } from "anvix/core";
+genRule({name:"wait",tool:"sh",args:["-c","touch started; for i in $(seq 1 200); do test -f finish && break; sleep 0.05; done; touch {out}"],out:"output"});"#).unwrap();
     let child = cmd(&a)
         .args(["build", "--no-daemon", ":wait"])
         .spawn()

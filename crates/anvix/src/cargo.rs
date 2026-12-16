@@ -8,6 +8,12 @@ use cargo_metadata::{Message, Metadata, MetadataCommand, Package, Target};
 use graph::{Kind, Rule};
 use std::sync::{Arc, LazyLock, Mutex};
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Allocative)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Builder {
+    Zigbuild { glibc: Option<String> },
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Allocative)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Options {
@@ -26,6 +32,8 @@ pub struct Options {
     pub all_features: bool,
     pub no_default_features: bool,
     pub target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub builder: Option<Builder>,
     pub profile: Option<String>,
     #[serde(skip_deserializing)]
     pub package_id: String,
@@ -551,6 +559,10 @@ pub fn build(
         .unwrap_or_else(|poison| poison.into_inner());
     drop(waiting);
     let native = !links.is_empty();
+    ensure!(
+        !(native && zig),
+        "{name}: cargo-zigbuild does not support direct native link inputs"
+    );
     cmd.args(opts.args(
         if native {
             "rustc"

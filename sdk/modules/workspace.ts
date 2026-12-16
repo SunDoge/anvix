@@ -1,5 +1,16 @@
-type PackageManager = "npm" | "pnpm" | "bun" | "deno";
-function packageScript({
+import type { NpmDependency } from "anvix/npm";
+import {
+  commandRun,
+  commandTest,
+  toolBuild,
+  defaultVisibility,
+  type Dependency,
+  type Target,
+} from "anvix/core";
+import { emit } from "anvix/internal";
+
+export type PackageManager = "npm" | "pnpm" | "bun" | "deno";
+export function packageScript({
   manager,
   script,
   mode,
@@ -18,25 +29,25 @@ function packageScript({
 
 // A workspace task identifies one script across all member packages.
 // Keep references as objects until the entire build module has evaluated.
-interface JsWorkspaceOptions {
+export interface JsWorkspaceOptions {
   manager?: "npm" | "pnpm" | "bun" | "yarn";
   packages?: readonly string[];
   globalInputs?: readonly string[];
 }
 
-interface UpstreamTask {
+export interface UpstreamTask {
   readonly upstreamOf: WorkspaceTask;
 }
-type WorkspaceDependency = WorkspaceTask | UpstreamTask | Dependency;
-interface WorkspaceService {
+export type WorkspaceDependency = WorkspaceTask | UpstreamTask | Dependency;
+export interface WorkspaceService {
   readonly name: string;
   dependsOn(...deps: WorkspaceDependency[]): this;
 }
-interface WorkspaceTask extends WorkspaceService {
+export interface WorkspaceTask extends WorkspaceService {
   upstream(): UpstreamTask;
 }
 
-interface WorkspaceTaskOptions extends Pick<Target, "visibility"> {
+export interface WorkspaceTaskOptions extends Pick<Target, "visibility"> {
   deps?: readonly WorkspaceDependency[];
   topological?: boolean;
   inputs?: readonly string[];
@@ -44,7 +55,7 @@ interface WorkspaceTaskOptions extends Pick<Target, "visibility"> {
   env?: readonly string[];
   cache?: boolean;
 }
-interface JsWorkspace {
+export interface JsWorkspace {
   task(name: string, options?: WorkspaceTaskOptions): WorkspaceTask;
   service(
     name: string,
@@ -52,16 +63,15 @@ interface JsWorkspace {
   ): WorkspaceService;
 }
 
-const __workspaces: Array<() => void> = [];
-function __finishWorkspaces(): void {
-  for (const emit of __workspaces) emit();
+const pending: Array<() => void> = [];
+export function finishWorkspaces() {
+  for (const emit of pending) emit();
+}
+export function jsWorkspace(options: JsWorkspaceOptions = {}): JsWorkspace {
+  return createWorkspace(options, false);
 }
 
-function jsWorkspace(options: JsWorkspaceOptions = {}): JsWorkspace {
-  return __jsWorkspace(options, false);
-}
-
-function __jsWorkspace(options: JsWorkspaceOptions, project: boolean): JsWorkspace {
+export function createWorkspace(options: JsWorkspaceOptions, project: boolean): JsWorkspace {
   const tasks = new Map<string, object>();
   const refs = new Map<WorkspaceTask | UpstreamTask, string>();
 
@@ -88,11 +98,11 @@ function __jsWorkspace(options: JsWorkspaceOptions, project: boolean): JsWorkspa
     };
   }
 
-  __workspaces.push(() =>
-    __emit({
+  pending.push(() =>
+    emit({
       ...options,
       project,
-      visibility: __visibility,
+      visibility: defaultVisibility(),
       kind: "js_workspace",
       name: "__js",
       tasks: Object.fromEntries(tasks),
@@ -118,27 +128,27 @@ function __jsWorkspace(options: JsWorkspaceOptions, project: boolean): JsWorkspa
 }
 
 // Workspace declarations are evaluated once, separately from package rules.
-interface WorkspaceOptions {
+export interface WorkspaceOptions {
   readonly name: string;
   readonly members?: readonly string[];
+  readonly dependencies?: readonly NpmDependency[];
 }
 
-function workspace(options: WorkspaceOptions): void {
-  __emit({ ...options, kind: "workspace" });
+export function workspace(options: WorkspaceOptions): void {
+  emit({ ...options, kind: "workspace" });
 }
 
-type ZstdLevel = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
-declare const __remoteBrand: unique symbol;
-interface RemoteCacheOptions {
+export type ZstdLevel = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+export interface RemoteCacheOptions {
   readonly compression?: false | { readonly kind: "zstd"; readonly level: ZstdLevel };
 }
-function __remoteCache(url: string, compression: RemoteCacheOptions["compression"]) {
+export function remoteCache(url: string, compression: RemoteCacheOptions["compression"]) {
   return { url, level: compression === false ? 0 : (compression?.level ?? 3) } as {
     readonly url: string;
     readonly level: number;
-    readonly [__remoteBrand]: true;
+    readonly __remoteBrand: unique symbol;
   };
 }
-function cache({ remote }: { remote: ReturnType<typeof __remoteCache> }): void {
-  __emit({ kind: "cache", remote });
+export function cache({ remote }: { remote: ReturnType<typeof remoteCache> }): void {
+  emit({ kind: "cache", remote });
 }

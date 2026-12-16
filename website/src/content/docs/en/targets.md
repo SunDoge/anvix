@@ -36,16 +36,19 @@ Run these commands from the Anvix repository root.
 Expect `Hello from Anvix`. While `watch` runs, edit `examples/graph/lib/message.txt` to see generation, compilation, archiving and relinking. Press Ctrl-C to exit.
 
 - `check` recursively validates the workspace by default. `query` lists selected targets and transitive dependencies. `plan` prints the graph as JSON. All three analyze without running project build actions. Duplicate targets, unknown references and cycles are errors.
-- Import a workspace with `cargoWorkspace` or declare individual targets with `cargoBinary`, `cargoLibrary` and `cargoTest`. See [Cargo integration](/en/cargo/).
+- Import `workspace` from `anvix/cargo` to load a Cargo workspace, or import `binary`, `library` and `test` to declare individual targets. See [Cargo integration](/en/cargo/).
 - `genRule` runs a tool in the package directory. Each `args` entry is one argument. Use `{src:0}`, `{dep:0}`, `{out}`, `{dir}` and `{profile}` for an input, dependency artifact, output file, action directory and Cargo profile. See [lib/BUILD.ts](https://github.com/SunDoge/anvix/blob/main/examples/graph/lib/BUILD.ts).
 - `commandTest` accepts artifacts as tools or arguments. It runs after its dependencies succeed and fails on a nonzero exit. Set `manual: true` to require explicit selection.
-- Define custom rules with `rule<Options, Info>` from the [rule SDK](https://github.com/SunDoge/anvix/blob/main/sdk/core.ts). Each `ctx.actions.run` creates a separately cached target. It defaults to the caller's name, so give intermediate actions unique names. A Provider can carry typed metadata and artifacts to other rules. Use a label for the primary artifact across packages. See the [distribution rule](https://github.com/SunDoge/anvix/blob/main/rules/distribution.ts).
+- Define custom rules with `rule<Options, Info>` from the [rule SDK](https://github.com/SunDoge/anvix/blob/main/sdk/modules/core.ts). Each `ctx.actions.run` creates a separately cached target. It defaults to the caller's name, so give intermediate actions unique names. A Provider can carry typed metadata and artifacts to other rules. Use a label for the primary artifact across packages. See the [distribution rule](https://github.com/SunDoge/anvix/blob/main/rules/distribution.ts).
 
 ## Share sources and entry points
 
 In [examples/graph](https://github.com/SunDoge/anvix/blob/main/examples/graph/BUILD.ts), `anvix run examples/graph --debug :demo` follows the alias to `hello` and compiles it with `-Wall`.
 
 ```ts
+import { alias, fileGroup } from "anvix/core";
+import { configSetting, select } from "anvix/config";
+import { binary as ccBinary } from "anvix/cc";
 const debug = configSetting({ name: "debug", values: { profile: "debug" } });
 const sources = fileGroup({ name: "sources", srcs: ["hello.cpp"] });
 const hello = ccBinary({
@@ -68,6 +71,7 @@ An `alias` accepts a target object or label as `actual`. Queries retain aliases 
 Set defaults at the top of `BUILD.ts`. They apply to subsequent declarations and individual targets may override them. Visibility defaults to public. Targets in the same package can always reference each other.
 
 ```ts
+import { alias, packageDefaults, fileGroup, glob } from "anvix/core";
 packageDefaults({ visibility: ["//visibility:private"] });
 const internal = fileGroup({ name: "internal", srcs: glob(["*.h"]) });
 alias({
@@ -83,19 +87,22 @@ The root package, `apps` and its descendants can reference `headers` but cannot 
 
 `configSetting` requires at least one field in `values`. All fields must match.
 
-- `os` and `arch` default to the host and follow the target triple with `--target`. Host tools keep the host configuration.
+- `os`, `arch` and `abi` default to the host and follow the target triple with `--target`. Host tools keep the host configuration.
 - `target` matches an explicit, complete triple. `cross` records whether you passed `--target` and `zig` indicates Zig support is enabled.
 - `profile` defaults to `"release"` and changes to `"debug"` with `--debug`.
 
 Declare local conditions before using `select`. Define shared conditions in `platforms/BUILD.ts` and reference them by full label in another package.
 
 ```ts
+import { configSetting } from "anvix/config";
 // platforms/BUILD.ts
 configSetting({ name: "linux", values: { os: "linux" } });
 configSetting({ name: "linux_arm", values: { os: "linux", arch: "aarch64" } });
 ```
 
 ```ts
+import { select } from "anvix/config";
+import { binary as ccBinary } from "anvix/cc";
 // app/BUILD.ts
 const platform = select({
   "//platforms:linux": "linux.cpp",

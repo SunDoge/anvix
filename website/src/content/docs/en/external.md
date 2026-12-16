@@ -7,6 +7,7 @@ Declare sources in the root `WORKSPACE.ts` and reference them by name in any pac
 ## Pin a Git commit
 
 ```ts
+import { workspace } from "anvix/workspace";
 import { git } from "anvix/git";
 
 workspace({ name: "demo" });
@@ -39,6 +40,7 @@ Use a [local override](#local-overrides) to develop in a separate checkout and [
 Choose one of `commit`, `branch` or `tag`. Your team can track an internal branch in `WORKSPACE.ts` while building the same commit.
 
 ```ts
+import { workspace } from "anvix/workspace";
 import { git } from "anvix/git";
 
 workspace({ name: "player" });
@@ -84,6 +86,7 @@ Mappings live in `.anvix/overrides.json` and leave `WORKSPACE.ts` and locks inta
 Replace the Git declaration with an archive of the same version. Checksums cover raw downloads and may change after repacking. Pin release assets and keep mirrors for production builds.
 
 ```ts
+import { workspace } from "anvix/workspace";
 import { http } from "anvix/http";
 
 workspace({ name: "demo" });
@@ -105,6 +108,7 @@ http.archive({
 ## Reference sources in BUILD.ts
 
 ```ts
+import { genRule } from "anvix/core";
 import { external } from "anvix/external";
 
 const hello = external("hello");
@@ -120,6 +124,7 @@ genRule({
 `anvix build :readme` prepares the selected target's sources automatically. Paths are relative to the source root. Use `{src:0}` for the first input in command arguments. C/C++ rules also accept references in headers and include directories.
 
 ```ts
+import { library as ccLibrary } from "anvix/cc";
 import { external } from "anvix/external";
 
 const codec = external("codec");
@@ -140,6 +145,7 @@ ccLibrary({
 Set `buildFile: true` only for trusted build scripts. This enables root and nested packages in Git or HTTP sources. Suppose `lib/BUILD.ts` exports a public static library named `codec`.
 
 ```ts
+import { binary as ccBinary } from "anvix/cc";
 import { external } from "anvix/external";
 
 const codec = external("codec");

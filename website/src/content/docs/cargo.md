@@ -38,6 +38,7 @@ daemon 复用工作区元数据。对于本机构建，工作区未发生写入�
 对有 `build.rs` 的本机二进制，只有在脚本已完整声明输入时才启用 `freshness: "depInfo"`。例如，假设 `mediaSdk` 是生成的 SDK 标记文件。脚本用 `cargo:rerun-if-changed` 声明读取的文件，用 `cargo:rerun-if-env-changed` 声明环境变量。
 
 ```ts
+import { binary as cargoBinary } from "anvix/cargo";
 cargoBinary({
   name: "player",
   package: "plico-player",
@@ -57,6 +58,7 @@ Linux daemon 将展开后的环境和依赖路径纳入指纹，检查 Cargo 的
 需要严格类型检查的自定义流程时，工作区可在 BUILD.ts 里写 `cargoWorkspace({locked: true});`。也可以只声明所需的目标，例如下面的配置假设 server 包定义了 tls feature 和名为 api 的集成测试。
 
 ```ts
+import { binary as cargoBinary, library as cargoLibrary, test as cargoTest } from "anvix/cargo";
 cargoLibrary({ name: "core", package: "core-utils" });
 cargoBinary({ name: "serve", package: "server", bin: "server", features: ["tls"] });
 cargoTest({ name: "api-test", package: "server", test: "api", locked: true });
@@ -69,6 +71,7 @@ cargoTest({ name: "api-test", package: "server", test: "api", locked: true });
 在 `WORKSPACE.ts` 中用 [Git 或 HTTP 规则](/external/) 声明名为 `airhand` 的源码。在根目录的 `BUILD.ts` 中指定来源。
 
 ```ts
+import { workspace as cargoWorkspace } from "anvix/cargo";
 cargoWorkspace({ locked: true, externalSources: ["airhand"] });
 ```
 
@@ -85,7 +88,7 @@ airhand-link = { path = ".anvix/external/by-name/airhand/crates/airhand-link" }
 
 ## 初始化脚本
 
-工作区根目录、多二进制包或纯库运行 init 时生成 BUILD.ts、rules.ts 和 tsconfig.json。单包单二进制项目保留原有 build.ts 入口，适用于需要资源生成的项目。
+工作区根目录、多二进制包或纯库运行 init 时生成 BUILD.ts 和 tsconfig.json。单包单二进制项目保留原有 build.ts 入口，适用于需要资源生成的项目。
 
 ```sh
 cargo new hello
@@ -98,6 +101,7 @@ cargo new hello
 `init` 从 cargo metadata 读取唯一 bin 名，创建 build.ts、anvix.d.ts、tsconfig.json，已有同名文件时拒绝覆盖。将 .anvix/ 加到项目的 .gitignore。可按下面的形式修改 build.ts。
 
 ```ts
+import { build } from "anvix/legacy";
 build({
   bin: "hello",
   cpp: [{ src: "native/lib.cpp", flags: ["-O2"] }],

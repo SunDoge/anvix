@@ -6,6 +6,7 @@ mod bazel;
 mod external;
 use anvix_sources as git;
 mod lock;
+pub mod npm;
 use std::{collections::BTreeSet, sync::Mutex};
 
 #[derive(Debug, Deserialize)]
@@ -19,6 +20,8 @@ pub enum Declaration {
         name: String,
         #[serde(default)]
         members: Vec<String>,
+        #[serde(default)]
+        dependencies: Vec<npm::Dependency>,
     },
     Toolchain {
         name: String,
@@ -80,6 +83,8 @@ pub struct Pin {
 
 #[derive(Default, Serialize)]
 pub struct Config {
+    #[serde(skip)]
+    pub npm: std::sync::Arc<npm::Packages>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     sources: BTreeMap<String, external::Source>,
     pub name: String,
@@ -97,6 +102,7 @@ pub fn load() -> Result<Config> {
     }
     incremental::track(|s| s.add(Path::new("anvix.lock")));
     let mut config = Config::default();
+    let mut deps = Vec::new();
     for declaration in frontend::workspace().context("loading WORKSPACE.ts")? {
         match declaration {
             Declaration::External(source) => {
@@ -113,7 +119,11 @@ pub fn load() -> Result<Config> {
                 remote.validate()?;
                 config.remote = Some(remote);
             }
-            Declaration::Workspace { name, members } => {
+            Declaration::Workspace {
+                name,
+                members,
+                dependencies,
+            } => {
                 ensure!(config.name.is_empty(), "duplicate workspace declaration");
                 ensure!(graph::valid(&name), "invalid workspace name {name}");
                 let mut seen = BTreeSet::new();
@@ -132,6 +142,7 @@ pub fn load() -> Result<Config> {
                 }
                 config.name = name;
                 config.members = members;
+                deps = dependencies;
             }
             Declaration::Toolchain {
                 name,
@@ -181,6 +192,7 @@ pub fn load() -> Result<Config> {
         "conflicting Rust toolchain declarations"
     );
     config.load_overrides()?;
+    config.npm = lock::packages(deps)?.into();
     Ok(config)
 }
 

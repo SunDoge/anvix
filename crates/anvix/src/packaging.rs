@@ -42,13 +42,8 @@ pub fn export(analysis: cli::Analysis, out: &Path) -> Result<()> {
     let matrix: Vec<_> = match cross.target {
         Some(list) => list
             .split(',')
-            .map(|target| {
-                Some(Cross {
-                    target: target.to_owned(),
-                    zig: cross.zig,
-                })
-            })
-            .collect(),
+            .map(|target| Cross::new(target, cross.zig, cross.glibc.as_deref()).map(Some))
+            .collect::<Result<_>>()?,
         None => vec![None],
     };
     fs::create_dir_all(".anvix")?;
@@ -94,7 +89,8 @@ pub fn export(analysis: cli::Analysis, out: &Path) -> Result<()> {
         ] {
             let mut tmp = tempfile::NamedTempFile::new_in(out)?;
             io::copy(&mut File::open(&src)?, &mut tmp)?;
-            platform::set_mode(tmp.as_file(), 0o644)?;
+            let mode = platform::mode(&src.metadata()?) & 0o111;
+            platform::set_mode(tmp.as_file(), 0o644 | mode)?;
             tmp.persist(out.join(src.file_name().unwrap()))?;
         }
         progress::artifact(&name, &dest);
@@ -126,10 +122,11 @@ pub fn inspect(analysis: cli::Analysis, json: bool) -> Result<()> {
             .since
             .or_else(|| selection.affected.then(|| "HEAD".into())),
     };
-    let cross = cross.target.map(|target| Cross {
-        target,
-        zig: cross.zig,
-    });
+    let cross = cross
+        .target
+        .as_deref()
+        .map(|target| Cross::new(target, cross.zig, cross.glibc.as_deref()))
+        .transpose()?;
     fs::create_dir_all(".anvix")?;
     let (_lock, _index) = workspace()?;
     let session = trace::Session::start(

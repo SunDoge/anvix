@@ -30,7 +30,8 @@ fn visibility_guards_every_edge_including_public_aliases() {
     write(
         d,
         "lib/BUILD.ts",
-        r#"
+        r#"import { alias, packageDefaults, fileGroup } from "anvix/core";
+
 packageDefaults({visibility:["//visibility:private"]});
 const hidden = fileGroup({name:"hidden",srcs:["data"]});
 alias({name:"api",actual:hidden,visibility:["//apps:__subpackages__"]});
@@ -42,7 +43,9 @@ alias({name:"open",actual:hidden,visibility:["//visibility:public"]});
         write(
             d,
             &format!("{pkg}/BUILD.ts"),
-            r#"
+            r#"import { alias, fileGroup, genRule } from "anvix/core";
+import { library as ccLibrary } from "anvix/cc";
+
 fileGroup({name:"allowed",srcs:["//lib:api"]});
 alias({name:"direct",actual:"//lib:hidden"});
 alias({name:"pkg",actual:"//lib:exact"});
@@ -88,7 +91,9 @@ fn select_uses_target_specificity_and_host_tools() {
     write(
         d,
         "BUILD.ts",
-        r#"
+        r#"import { alias, genRule } from "anvix/core";
+import { configSetting, select } from "anvix/config";
+
 const arm = configSetting({name:"arm",values:{arch:"aarch64",cross:true}});
 const darwin = configSetting({name:"darwin",values:{os:"macos",arch:"aarch64",cross:true}});
 const debug = configSetting({name:"debug",values:{profile:"debug"}});
@@ -128,42 +133,56 @@ fn invalid_rules_are_diagnosed_before_execution() {
     let d = tmp.path();
     for (script, reason) in [
         (
-            r#"alias({name:"a",actual:":b"}); fileGroup({name:"b",srcs:[":a"]});"#,
+            r#"import { alias, fileGroup } from "anvix/core";
+alias({name:"a",actual:":b"}); fileGroup({name:"b",srcs:[":a"]});"#,
             "dependency cycle",
         ),
         (
-            r#"fileGroup({name:"a",srcs:["../escape"]});"#,
+            r#"import { fileGroup } from "anvix/core";
+fileGroup({name:"a",srcs:["../escape"]});"#,
             "project-relative",
         ),
-        (r#"alias({name:"a",actual:":missing"});"#, "unknown target"),
         (
-            r#"fileGroup({name:"a",srcs:[],visibility:["//visibility:private","//:__pkg__"]});"#,
+            r#"import { alias } from "anvix/core";
+alias({name:"a",actual:":missing"});"#,
+            "unknown target",
+        ),
+        (
+            r#"import { fileGroup } from "anvix/core";
+fileGroup({name:"a",srcs:[],visibility:["//visibility:private","//:__pkg__"]});"#,
             "stand alone",
         ),
         (
-            r#"fileGroup({name:"a",srcs:[],visibility:["//lib:__bad__"]});"#,
+            r#"import { fileGroup } from "anvix/core";
+fileGroup({name:"a",srcs:[],visibility:["//lib:__bad__"]});"#,
             "TS2322",
         ),
         (
-            r#"configSetting({name:"debug",values:{profile:"fast"}});"#,
+            r#"import { configSetting } from "anvix/config";
+configSetting({name:"debug",values:{profile:"fast"}});"#,
             "TS2322",
         ),
         (
-            r#"configSetting({name:"a",values:{cross:true}}); select({":a":"x"});"#,
+            r#"import { configSetting, select } from "anvix/config";
+configSetting({name:"a",values:{cross:true}}); select({":a":"x"});"#,
             "no matching",
         ),
         (
-            r#"select({":missing":"bad","//conditions:default":"ok"});"#,
+            r#"import { select } from "anvix/config";
+select({":missing":"bad","//conditions:default":"ok"});"#,
             "unknown configSetting",
         ),
         (
-            r#"const a=configSetting({name:"a",values:{cross:false}});
+            r#"import { configSetting, select } from "anvix/config";
+const a=configSetting({name:"a",values:{cross:false}});
             const b=configSetting({name:"b",values:{zig:false}});
             select({[a]:"one",[b]:"two"});"#,
             "ambiguous select",
         ),
         (
-            r#"const a=configSetting({name:"a",values:{cross:false}});
+            r#"import { fileGroup } from "anvix/core";
+import { configSetting, select } from "anvix/config";
+const a=configSetting({name:"a",values:{cross:false}});
             fileGroup({name:"group",srcs:select({[a]:["ok"],"//conditions:default":[42]})});"#,
             "TS2322",
         ),
@@ -184,7 +203,8 @@ fn nested_groups_forward_generated_inputs_and_invalidate_in_daemon() {
     write(
         d,
         "assets/BUILD.ts",
-        r#"
+        r#"import { alias, fileGroup, glob, genRule } from "anvix/core";
+
 const initial = fileGroup({name:"initial",srcs:glob(["first*"])});
 const generated = genRule({name:"generated",srcs:["last"],tool:"cp",args:["{src:0}","{out}"],out:"result"});
 const both = fileGroup({name:"both",srcs:[initial,generated,initial]});
@@ -194,7 +214,9 @@ alias({name:"api",actual:both});
     write(
         d,
         "app/BUILD.ts",
-        r#"
+        r#"import { alias, fileGroup, commandTest, genRule } from "anvix/core";
+import { configSetting, select } from "anvix/config";
+
 const debug = configSetting({name:"debug",values:{profile:"debug"}});
 const data = fileGroup({name:"data",srcs:select({[debug]:["//assets:initial"],"//conditions:default":["//assets:api"]})});
 const concat = genRule({name:"concat",tool:"sh",srcs:[data],args:["-c",'cat "$@" > "{out}"',"sh","{srcs}"],out:"data.txt"});
@@ -205,7 +227,8 @@ commandTest({name:"verify",tool:"test",args:["-f","BUILD.ts"]});
     write(
         d,
         "BUILD.ts",
-        r#"
+        r#"import { alias, commandRun } from "anvix/core";
+
 alias({name:"result",actual:"//app:export"});
 alias({name:"test",actual:"//app:verify"});
 commandRun({name:"echo",srcs:["//assets:api"],tool:"cat",args:["{src:1}","{src:0}"]});
@@ -243,7 +266,8 @@ fn shared_conditions_check_visibility_and_cycles() {
     write(
         d,
         "platforms/BUILD.ts",
-        r#"
+        r#"import { configSetting } from "anvix/config";
+
 configSetting({name:"windows",values:{os:"windows"}});
 configSetting({name:"win64",values:{os:"windows",arch:"x86_64"}});
 configSetting({name:"internal",values:{cross:true},visibility:["//visibility:private"]});
@@ -252,7 +276,9 @@ configSetting({name:"internal",values:{cross:true},visibility:["//visibility:pri
     write(
         d,
         "BUILD.ts",
-        r#"
+        r#"import { fileGroup } from "anvix/core";
+import { select } from "anvix/config";
+
 fileGroup({name:"selected",srcs:select({"//platforms:windows":["windows"],"//platforms:win64":["win64"],"//conditions:default":["fallback"]})});
 "#,
     );
@@ -267,10 +293,16 @@ fileGroup({name:"selected",srcs:select({"//platforms:windows":["windows"],"//pla
     write(
         d,
         "BUILD.ts",
-        r#"select({"//platforms:internal":1,"//conditions:default":0});"#,
+        r#"import { select } from "anvix/config";
+select({"//platforms:internal":1,"//conditions:default":0});"#,
     );
     assert!(run(d, &["check"], false).contains("not visible"));
-    write(d, "platforms/BUILD.ts", r#"select({"//:loop":1});"#);
+    write(
+        d,
+        "platforms/BUILD.ts",
+        r#"import { select } from "anvix/config";
+select({"//:loop":1});"#,
+    );
     let err = run(d, &["check"], false);
     assert!(err.contains("package cycle"), "{err}");
 }
@@ -289,7 +321,9 @@ fn native_files_and_aliases_preserve_include_paths_and_link_order() {
     write(
         d,
         "lib/BUILD.ts",
-        r#"
+        r#"import { alias, packageDefaults, fileGroup, glob } from "anvix/core";
+import { library as ccLibrary } from "anvix/cc";
+
 packageDefaults({visibility:["//visibility:private"]});
 const sources=fileGroup({name:"sources",srcs:glob(["src/*.cpp"])});
 const headers=fileGroup({name:"headers",srcs:glob(["include/*.h"])});
@@ -305,12 +339,15 @@ alias({name:"api",actual:impl,visibility:["//visibility:public"]});
     write(
         d,
         "src/BUILD.ts",
-        r#"fileGroup({name:"main",srcs:["main.cpp"]});"#,
+        r#"import { fileGroup } from "anvix/core";
+fileGroup({name:"main",srcs:["main.cpp"]});"#,
     );
     write(
         d,
         "BUILD.ts",
-        r#"
+        r#"import { alias } from "anvix/core";
+import { binary as ccBinary } from "anvix/cc";
+
 const lib=alias({name:"library",actual:"//lib:api"});
 const bin=ccBinary({name:"app",srcs:["//src:main"],deps:[lib]});
 alias({name:"run",actual:bin});
@@ -331,13 +368,14 @@ alias({name:"run",actual:bin});
 }
 
 #[test]
-fn camel_case_sdk_and_named_imports_share_types_and_rule_kinds() {
+fn named_imports_preserve_rule_kinds() {
     let tmp = tempdir().unwrap();
     let d = tmp.path();
     write(
         d,
         "BUILD.ts",
-        r#"
+        r#"import { binary as ccBinary } from "anvix/cc";
+
 import { binary, library, test } from "anvix/cc";
 import { workspace as cargo } from "anvix/cargo";
 import { wheel } from "anvix/uv";
@@ -347,9 +385,8 @@ import * as java from "anvix/java";
 import * as dart from "anvix/dart";
 import * as dotnet from "anvix/dotnet";
 import { descriptor } from "anvix/proto";
-if (cargo !== cargoWorkspace || wheel !== uvWheel || go.binary !== goBinary ||
-    zig.binary !== zigBinary || java.binary !== javaBinary || dart.test !== dartTest ||
-    dotnet.test !== dotnetTest || descriptor !== protoDescriptor) throw Error("rule mismatch");
+for (const fn of [cargo, wheel, go.binary, zig.binary, java.binary, dart.test, dotnet.test, descriptor])
+  if (typeof fn !== "function") throw Error("missing rule");
 const lib = library({ name: "lib", srcs: ["lib.cpp"] });
 binary({ name: "app", srcs: ["app.cpp"], deps: [lib] });
 ccBinary({ name: "other", srcs: ["other.cpp"] });
@@ -383,7 +420,8 @@ fn deep_alias_chain_is_loaded_and_queried_iteratively() {
     write(
         d,
         "BUILD.ts",
-        r#"
+        r#"import { alias, fileGroup } from "anvix/core";
+
 let previous = fileGroup({name:"leaf", srcs:[]});
 for (let i = 0; i < 4096; i++) {
     previous = alias({name:"a" + i, actual:previous});
@@ -403,7 +441,8 @@ fn cycle_diagnostic_is_a_closed_path_without_unrelated_ancestors() {
     write(
         d,
         "BUILD.ts",
-        r#"
+        r#"import { alias, fileGroup } from "anvix/core";
+
 fileGroup({name:"root", srcs:[":a", ":leaf"]});
 fileGroup({name:"a", srcs:[":leaf", ":b"]});
 fileGroup({name:"b", srcs:[":a"]});
@@ -470,7 +509,8 @@ fn lisette_sdk_checks_options_and_reserves_linker_output() {
     write(
         d,
         "WORKSPACE.ts",
-        r#"import {lisette} from "anvix/lisette";
+        r#"import { workspace } from "anvix/workspace";
+import {lisette} from "anvix/lisette";
 workspace({name:"demo",members:[]});
 lisette.toolchain({version:"0.13.2"});"#,
     );
@@ -509,13 +549,15 @@ test({name:"test",filter:"codec"});"#,
     write(
         d,
         "BUILD.ts",
-        r#"lisetteBinary({name:"bad",target:"x86_64"});"#,
+        r#"import { binary as lisetteBinary } from "anvix/lisette";
+lisetteBinary({name:"bad",target:"x86_64"});"#,
     );
     assert!(run(d, &["check"], false).contains("TS2322"));
     write(
         d,
         "BUILD.ts",
-        r#"lisetteBinary({name:"bad",goFlags:["-o=other"]});"#,
+        r#"import { binary as lisetteBinary } from "anvix/lisette";
+lisetteBinary({name:"bad",goFlags:["-o=other"]});"#,
     );
     assert!(run(d, &["check"], false).contains("output is managed"));
 }
@@ -606,7 +648,8 @@ archive({name:"a",out:"same.zip",format:"zip",files:{"file":"data"}});"#,
     write(
         d,
         "BUILD.ts",
-        r#"import {archive} from "anvix/package";
+        r#"import { fileGroup } from "anvix/core";
+import {archive} from "anvix/package";
 const group=fileGroup({name:"group",srcs:["data","other"]});
 archive({name:"bad",files:{"file":group}});"#,
     );
@@ -629,7 +672,8 @@ fn package_preserves_generated_files_and_app_permissions() {
     write(
         d,
         "BUILD.ts",
-        r#"import {macApp,archive} from "anvix/package";
+        r#"import { genRule } from "anvix/core";
+import {macApp,archive} from "anvix/package";
 const tree=genRule({name:"stage",tool:"sh",args:["-c","mkdir -p '{dir}/Resources' && echo data > '{dir}/Resources/file' && cp /bin/true '{out}'"],out:"demo"});
 archive({name:"copy",format:"zip",out:"copy.zip",tree,files:{"demo":tree,"other":tree}});
 macApp({name:"app",out:"app.zip",tree,files:{"MacOS/demo":tree},product:"A & B",identifier:"org.example.demo",version:"1.2.3",executable:"demo"});
@@ -762,7 +806,8 @@ fn inspect_enforces_runtime_policy() {
             d,
             "BUILD.ts",
             &format!(
-                r#"
+                r#"import {{ genRule }} from "anvix/core";
+
 import {{ app }} from "anvix/package";
 const binary = genRule({{name:"player",tool:"cc",srcs:["main.c"],args:["main.c","-o","{{out}}"],out:"demo"}});
 app({{name:"runtime",binary,executable:"demo",linux:{{libraries:{{{policy}}}}}}});
@@ -804,7 +849,8 @@ fn app_recurses_and_relocates_sdk_libraries() {
         "main.c",
         "int mid(void); int main(void){return mid()!=42;}",
     );
-    let config = r#"
+    let config = r#"import { genRule } from "anvix/core";
+
 import { app } from "anvix/package";
 const leaf=genRule({name:"leaf",tool:"cc",srcs:["leaf.c"],args:["-shared","-fPIC","leaf.c","-Wl,-soname,libleaf.so","-o","{out}"],out:"libleaf.so"});
 const mid=genRule({name:"mid",tool:"cc",srcs:["mid.c"],args:["-shared","-fPIC","mid.c",leaf,"-Wl,-soname,libmid.so","-o","{out}"],out:"libmid.so"});
@@ -847,4 +893,340 @@ app({name:"runtime",binary,executable:"play",linux:{libraries:{
         run(d, &["inspect", ":play", "--libs"], false)
             .contains("missing required import absent.so")
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn signing_stages_once_per_graph_and_verifies_before_export() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::copy("/bin/true", d.join("demo")).unwrap();
+    write(d, "rights.plist", "entitlements");
+    write(
+        d,
+        "BUILD.ts",
+        r#"
+import {archive, macBundle, dmg} from "anvix/package";
+import {codesign, signtool, sign} from "anvix/signing";
+const bundle = macBundle({name:"bundle",product:"Demo",version:"1",identifier:"org.demo",
+  executable:"demo",files:{"MacOS/demo":"demo"}});
+const signed = sign({name:"signed",input:bundle,signer:codesign({
+  identity:"Test Identity",entitlements:"rights.plist",hardenedRuntime:true,timestamp:false
+})});
+archive({name:"zip",out:"signed.zip",tree:signed,format:"zip"});
+dmg({name:"disk",out:"signed.dmg",bundle:signed});
+sign({name:"exe",out:"demo.exe",input:"demo",signer:signtool({
+  thumbprint:"a".repeat(40),timestampUrl:"https://example.org/time"
+})});
+"#,
+    );
+    for (tool, script) in [
+        (
+            "codesign",
+            r#"
+if [ "$1" = --verify ]; then
+    test "$2" = --strict
+    test -f "$3/Contents/Signature"
+    test ! -f fail
+else
+    test "$1" = --force && test "$2" = --sign
+    test "$3" = 'Test Identity'
+    test "$4 $5 $6 $7" = '--options runtime --timestamp=none --entitlements'
+    test "$(cat "$8")" = entitlements
+    echo signed >> calls
+    cp calls "$9/Contents/Signature"
+fi"#,
+        ),
+        (
+            "hdiutil",
+            r#"
+test "$1" = create
+test -L "$7/Applications"
+cp "$7/Demo.app/Contents/Signature" "$8"
+"#,
+        ),
+        (
+            "signtool",
+            r#"
+if [ "$1" = sign ]; then
+    test "$2 $3 $4" = '/fd SHA256 /sha1'
+    test "$6 $7 $8 $9" = '/tr https://example.org/time /td SHA256'
+    echo signed >> "${10}"
+else
+    test "$1 $2" = 'verify /pa'
+    tail -c 7 "$3" | grep -q signed
+fi"#,
+        ),
+    ] {
+        write(d, tool, &format!("#!/bin/sh\nset -eu\n{script}\n"));
+        fs::set_permissions(d.join(tool), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let build = || {
+        Command::new(env!("CARGO_BIN_EXE_anvix"))
+            .current_dir(d)
+            .env(
+                "PATH",
+                format!("{}:{}", d.display(), std::env::var("PATH").unwrap()),
+            )
+            .env_remove("ANVIX_CACHE_URL")
+            .args(["package", ":disk", ":zip", ":exe"])
+            .output()
+            .unwrap()
+    };
+    for n in 1..=2 {
+        let result = build();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let expected = "signed\n".repeat(n);
+        assert_eq!(fs::read_to_string(d.join("calls")).unwrap(), expected);
+        assert_eq!(
+            fs::read_to_string(d.join("dist/signed.dmg")).unwrap(),
+            expected
+        );
+        let mut zip =
+            zip::ZipArchive::new(fs::File::open(d.join("dist/signed.zip")).unwrap()).unwrap();
+        assert_eq!(
+            std::io::read_to_string(zip.by_name("Demo.app/Contents/Signature").unwrap()).unwrap(),
+            expected
+        );
+        assert_eq!(zip.len(), 3);
+        assert!(d.join("dist/demo.exe.sha256").is_file());
+        assert_eq!(
+            fs::read(d.join("demo")).unwrap(),
+            fs::read("/bin/true").unwrap()
+        );
+    }
+    write(d, "fail", "");
+    assert!(!build().status.success());
+    assert_eq!(
+        fs::read_to_string(d.join("dist/signed.dmg")).unwrap(),
+        "signed\nsigned\n"
+    );
+}
+
+#[test]
+fn signing_rejects_invalid_provider_settings() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(d, "demo", "payload");
+    for invalid in [
+        r#"gpg({fingerprint:"a".repeat(40),password:"bad"})"#,
+        r#"signtool({thumbprint:"a".repeat(40),timestampUrl:"http://invalid"})"#,
+        r#"codesign({identity:"-",armor:true})"#,
+    ] {
+        write(
+            d,
+            "BUILD.ts",
+            &format!(
+                r#"import {{sign,gpg,codesign,signtool}} from "anvix/signing";
+sign({{name:"signed",input:"demo",out:"demo.sig",signer:{invalid}}});"#
+            ),
+        );
+        assert!(run(d, &["check"], false).contains("error TS"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires GnuPG with Ed25519 support"]
+fn detached_gpg_signature_roundtrip() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let home = d.join("keys");
+    fs::create_dir(&home).unwrap();
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+    let gpg = |args: &[&str]| {
+        Command::new("gpg")
+            .env("GNUPGHOME", &home)
+            .current_dir(d)
+            .arg("--batch")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let key = gpg(&[
+        "--passphrase",
+        "",
+        "--quick-gen-key",
+        "Fixture <fixture@example.invalid>",
+        "ed25519",
+        "sign",
+        "1d",
+    ]);
+    assert!(
+        key.status.success(),
+        "{}",
+        String::from_utf8_lossy(&key.stderr)
+    );
+    let keys = gpg(&["--with-colons", "--list-secret-keys"]);
+    let listing = String::from_utf8(keys.stdout).unwrap();
+    let fingerprint = listing
+        .lines()
+        .find(|line| line.starts_with("fpr:"))
+        .unwrap()
+        .split(':')
+        .nth(9)
+        .unwrap();
+    write(d, "demo", "payload");
+    write(
+        d,
+        "BUILD.ts",
+        &format!(
+            r#"
+import {{archive}} from "anvix/package";
+import {{sign,gpg}} from "anvix/signing";
+const input = archive({{name:"plain",out:"demo.zip",format:"zip",files:{{demo:"demo"}}}});
+sign({{name:"signature",input,out:"demo.zip.asc",signer:gpg({{fingerprint:"{fingerprint}",armor:true}})}});
+"#
+        ),
+    );
+    let result = Command::new(env!("CARGO_BIN_EXE_anvix"))
+        .current_dir(d)
+        .env("GNUPGHOME", &home)
+        .env_remove("ANVIX_CACHE_URL")
+        .args(["package", ":plain", ":signature"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let verify = || {
+        gpg(&["--verify", "dist/demo.zip.asc", "dist/demo.zip"])
+            .status
+            .success()
+    };
+    assert!(d.join("dist/demo.zip.asc.sha256").is_file());
+    assert!(verify());
+    write(d, "dist/demo.zip", "tampered");
+    assert!(!verify());
+}
+
+#[test]
+fn platform_is_an_explicit_immutable_module() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "rules/platform.ts",
+        r#"
+import { host, target, config } from "anvix/platform";
+export const values = [host.os, host.arch, target.os, target.arch, target.abi, target.triple, config.profile, String(config.cross), String(config.zig), config.package];
+"#,
+    );
+    write(
+        d,
+        "BUILD.ts",
+        r#"import { commandRun } from "anvix/core";
+import { configSetting, select } from "anvix/config";
+
+import { host, target, config } from "anvix/platform";
+import { values } from "./rules/platform.ts";
+for (const key of ["__host","__target","__package","__zig","__release","__anvixContext","host","target","config"]) {
+  if (Object.hasOwn(globalThis,key)) throw Error("leaked " + key);
+}
+if (![host,target,config].every(Object.isFrozen)) throw Error("mutable platform");
+if (!config.cross && target !== host) throw Error("native target mismatch");
+const android = configSetting({name:"android", values:{os:"android",abi:"android"}});
+commandRun({name:"show",tool:"echo",args:[...values,select({[android]:"android","//conditions:default":"other"})]});
+"#,
+    );
+    let native: serde_json::Value =
+        serde_json::from_str(&run(d, &["plan", ":show"], true)).unwrap();
+    let args = &native["nodes"]["//:show"]["args"];
+    assert_eq!(args[0], std::env::consts::OS);
+    assert_eq!(args[2], args[0]);
+    assert_eq!(args[7], "false");
+    assert_eq!(args[8], "false");
+    for (triple, os, abi) in [
+        ("x86_64-pc-windows-gnu", "windows", "gnu"),
+        ("aarch64-apple-darwin", "macos", "unknown"),
+        ("aarch64-unknown-linux-musl", "linux", "musl"),
+        ("aarch64-linux-android", "android", "android"),
+        ("wasm32-wasip1", "wasi", "unknown"),
+    ] {
+        let plan: serde_json::Value = serde_json::from_str(&run(
+            d,
+            &["plan", "--debug", "--target", triple, "--zig", ":show"],
+            true,
+        ))
+        .unwrap();
+        let args = &plan["nodes"]["//:show"]["args"];
+        assert_eq!(args[0], std::env::consts::OS);
+        assert_eq!(args[2], os);
+        assert_eq!(args[3], triple.split('-').next().unwrap());
+        assert_eq!(args[4], abi);
+        assert_eq!(args[5], triple);
+        assert_eq!(args[6], "debug");
+        assert_eq!(args[7], "true");
+        assert_eq!(args[8], "true");
+        assert_eq!(args[10], if os == "android" { "android" } else { "other" });
+    }
+    write(
+        d,
+        "BUILD.ts",
+        "void [__host, __target, __release, __zig, __package, __anvixContext, __settings, __visibility, __workspaces];",
+    );
+    let error = run(d, &["check"], false);
+    for key in [
+        "__host",
+        "__target",
+        "__release",
+        "__zig",
+        "__package",
+        "__anvixContext",
+        "__settings",
+        "__visibility",
+        "__workspaces",
+    ] {
+        assert!(error.contains(key), "{error}");
+    }
+}
+
+#[test]
+fn sdk_bindings_require_imports_in_every_module() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "BUILD.ts",
+        r#"
+        import {genRule, type Artifact} from "anvix/core";
+        import {configSetting} from "anvix/config";
+        import {workspace} from "anvix/workspace";
+        import "./rules/shared.ts";
+        const result: Artifact = genRule({name:"demo", tool:"touch", args:["{out}"], out:"demo"});
+    "#,
+    );
+    write(
+        d,
+        "rules/shared.ts",
+        r#"
+        for (const key of ["__emit", "__glob", "__externalGlob", "__readSetting", "build", "genRule", "glob", "workspace", "configSetting", "ccBinary"]) {
+          if (key in globalThis) throw Error("Unexpected global " + key);
+        }
+    "#,
+    );
+    run(d, &["check"], true);
+    write(
+        d,
+        "rules/shared.ts",
+        "const value: Artifact = genRule({}); workspace({}); configSetting({});",
+    );
+    let error = run(d, &["check"], false);
+    for name in ["Artifact", "genRule", "workspace", "configSetting"] {
+        assert!(
+            error.contains(&format!("Cannot find name '{name}'")),
+            "{error}"
+        );
+    }
+    let legacy = tempdir().unwrap();
+    write(legacy.path(), "build.ts", "build({bin:'x',cpp:[]});");
+    assert!(run(legacy.path(), &["check"], false).contains("Cannot find name 'build'"));
 }

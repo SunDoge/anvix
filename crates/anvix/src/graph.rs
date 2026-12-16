@@ -106,8 +106,14 @@ impl Kind {
     pub fn is_app(&self) -> bool {
         matches!(self, Self::Genrule {tool, ..} if tool == runtime_libs::TOOL)
     }
+    pub fn is_bundle(&self) -> bool {
+        matches!(self, Self::Genrule {tool, ..} if matches!(tool.as_str(), archive::BUNDLE | signing::BUNDLE))
+    }
+    pub fn is_signing(&self) -> bool {
+        matches!(self, Self::Genrule {tool, ..} if matches!(tool.as_str(), signing::FILE | signing::BUNDLE))
+    }
     pub fn is_package(&self) -> bool {
-        matches!(self, Self::Genrule {tool, ..} if tool == archive::TOOL)
+        matches!(self, Self::Genrule {tool, ..} if matches!(tool.as_str(), archive::TOOL | signing::FILE))
     }
 
     pub fn tag(&self) -> &'static str {
@@ -311,9 +317,17 @@ impl Loader<'_> {
                     .with_context(|| format!("app {name}"))?;
             }
             if let Kind::Genrule { tool, args, .. } = &rule.kind
-                && tool == archive::TOOL
+                && matches!(tool.as_str(), archive::TOOL | archive::BUNDLE)
             {
                 archive::validate(args, &rule.srcs).with_context(|| format!("package {name}"))?;
+            }
+            if let Kind::Genrule {
+                tool, args, out, ..
+            } = &rule.kind
+                && rule.kind.is_signing()
+            {
+                signing::validate(tool, args, out, &rule.srcs)
+                    .with_context(|| format!("signing {name}"))?;
             }
             if let Some(cc) = rule.kind.cc() {
                 ensure!(
@@ -440,7 +454,29 @@ impl Loader<'_> {
                 .get(name)
                 .with_context(|| format!("unknown target {name}"))?
                 .clone();
-            if let Some(cross) = self.cross {
+            if let Some(opts) = rule.kind.cargo()
+                && let Some(cargo::Builder::Zigbuild { glibc }) = &opts.builder
+            {
+                let target = self
+                    .cross
+                    .map(|c| c.target.as_str())
+                    .or(opts.target.as_deref())
+                    .context("zigbuild requires a target in BUILD.ts or --target")?;
+                let requested = self.cross.and_then(|c| c.glibc.as_ref());
+                if let (Some(cli), Some(version)) = (requested, glibc) {
+                    ensure!(
+                        cli == version,
+                        "{name}: glibc {version} conflicts with requested {cli}"
+                    );
+                }
+                let cross = Cross::new(
+                    target,
+                    true,
+                    glibc.as_ref().or(requested).map(String::as_str),
+                )?;
+                cross.validate("build")?;
+                cross.configure(name, &mut rule)?;
+            } else if let Some(cross) = self.cross {
                 ensure!(
                     !matches!(rule.kind, Kind::JsTask(_)),
                     "{name}: JS tasks do not support --target"
@@ -531,7 +567,7 @@ impl Graph {
     ) -> Result<Self> {
         if let Some(c) = cross {
             c.validate(op)?;
-            trace::platform(&c.target, c.zig);
+            trace::platform(&c.backend_target(), c.zig);
         }
         let _analysis = trace::span("phase", "graph analysis");
         let tests = op == "test";
@@ -666,7 +702,10 @@ impl Graph {
                     let selected = match op {
                         "package" => rule.kind.is_package(),
                         "build" | "watch"
-                            if defaults && (rule.kind.is_package() || rule.kind.is_app()) =>
+                            if defaults
+                                && (rule.kind.is_package()
+                                    || rule.kind.is_bundle()
+                                    || rule.kind.is_app()) =>
                         {
                             false
                         }

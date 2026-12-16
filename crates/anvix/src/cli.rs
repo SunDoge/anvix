@@ -378,6 +378,9 @@ pub struct Platform {
     /// Use Zig and cargo-zigbuild as cross toolchains
     #[usage(long, requires = "--target")]
     pub zig: bool,
+    /// Target Linux glibc MAJOR.MINOR with --target and --zig
+    #[usage(long, value_name = "VERSION", requires = "--zig")]
+    pub glibc: Option<String>,
 }
 
 fn platforms<T>(_: &T, _: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {

@@ -103,6 +103,7 @@ fn go(dir: &Path, cross: Option<&Cross>, config: &workspace::Config) -> Result<S
     if s.is_empty() {
         s.push_str("toolBuild({name:'build', tool:'go', args:['build','./...']});\n");
     }
+    s.insert_str(0,"import { binary as goBinary, test as goTest } from 'anvix/go';\nimport { toolBuild } from 'anvix/core';\n");
     s.push_str("goTest({name:'test'});\n");
     Ok(s)
 }
@@ -160,6 +161,7 @@ fn javascript(dir: &Path) -> Result<String> {
         !s.is_empty(),
         "no build/start/test scripts or entry point, declare targets in BUILD.ts"
     );
+    s.insert_str(0,"import { packageScript } from 'anvix/workspace';\nimport { scriptRun } from 'anvix/scripts';\nimport { commandTest } from 'anvix/core';\n");
     Ok(s)
 }
 
@@ -173,14 +175,14 @@ pub fn script(dir: &Path, cross: Option<&Cross>, config: &workspace::Config) -> 
             "lisetteLibrary({name:'build'});"
         };
         return Ok(format!(
-            "{build}\nlisetteCheck({{name:'check'}});\nlisetteTest({{name:'test'}});\n"
+            "import {{ binary as lisetteBinary, library as lisetteLibrary, check as lisetteCheck, test as lisetteTest }} from 'anvix/lisette';\n{build}\nlisetteCheck({{name:'check'}});\nlisetteTest({{name:'test'}});\n"
         ));
     }
     if has("go.mod") {
         return go(dir, cross, config);
     }
     if has("build.zig") {
-        return Ok("toolBuild({name:'build',tool:'zig',args:['build']});\ncommandRun({name:'app',tool:'zig',args:['build','run','--']});\ncommandTest({name:'test',tool:'zig',args:['build','test']});\n".into());
+        return Ok("import { toolBuild, commandRun, commandTest } from 'anvix/core';\ntoolBuild({name:'build',tool:'zig',args:['build']});\ncommandRun({name:'app',tool:'zig',args:['build','run','--']});\ncommandTest({name:'test',tool:'zig',args:['build','test']});\n".into());
     }
     if has("main.zig") || has("src/main.zig") {
         let entry = if has("main.zig") {
@@ -189,12 +191,12 @@ pub fn script(dir: &Path, cross: Option<&Cross>, config: &workspace::Config) -> 
             "src/main.zig"
         };
         return Ok(format!(
-            "zigBinary({{name:'app',entry:'{entry}'}});\nzigTest({{name:'test',entry:'{entry}'}});\n"
+            "import {{ binary as zigBinary, test as zigTest }} from 'anvix/zig';\nzigBinary({{name:'app',entry:'{entry}'}});\nzigTest({{name:'test',entry:'{entry}'}});\n"
         ));
     }
     if has("pubspec.yaml") || has("main.dart") {
         let mut s = String::from(
-            "for (const entry of glob(['bin/*.dart','main.dart'])) {\n  dartBinary({name:entry.replace(/^bin\\//,'').replace(/\\.dart$/,''),entry});\n}\n",
+            "import { glob, toolBuild } from 'anvix/core';\nimport { binary as dartBinary, test as dartTest } from 'anvix/dart';\nfor (const entry of glob(['bin/*.dart','main.dart'])) {\n  dartBinary({name:entry.replace(/^bin\\//,'').replace(/\\.dart$/,''),entry});\n}\n",
         );
         if dir.join("test").is_dir() {
             s.push_str("dartTest({name:'dart.test'});\n");
@@ -206,7 +208,9 @@ pub fn script(dir: &Path, cross: Option<&Cross>, config: &workspace::Config) -> 
     }
     let projects = dotnet(dir);
     if !projects.is_empty() {
-        let mut s = String::new();
+        let mut s = String::from(
+            "import { toolBuild, commandRun } from 'anvix/core';\nimport { test as dotnetTest } from 'anvix/dotnet';\n",
+        );
         for project in projects {
             let name = project.rsplit_once('.').unwrap().0;
             writeln!(
@@ -228,13 +232,13 @@ pub fn script(dir: &Path, cross: Option<&Cross>, config: &workspace::Config) -> 
         return Ok(s);
     }
     if has("Main.java") || has("src/Main.java") {
-        return Ok("javaBinary({name:'app',mainClass:'Main',srcs:glob(['**/*.java'])});\n".into());
+        return Ok("import { glob } from 'anvix/core';\nimport { binary as javaBinary } from 'anvix/java';\njavaBinary({name:'app',mainClass:'Main',srcs:glob(['**/*.java'])});\n".into());
     }
     if has("deno.json") || has("package.json") {
         return javascript(dir);
     }
     if has("buf.yaml") {
-        return Ok("toolBuild({name:'proto',tool:'buf',args:['build','-o','{out}'],out:'image.bin'});\ncommandTest({name:'lint',tool:'buf',args:['lint']});\n".into());
+        return Ok("import { toolBuild, commandTest } from 'anvix/core';\ntoolBuild({name:'proto',tool:'buf',args:['build','-o','{out}'],out:'image.bin'});\ncommandTest({name:'lint',tool:'buf',args:['lint']});\n".into());
     }
     for (entry, runtime) in [
         ("main.ts", "node"),
@@ -245,7 +249,7 @@ pub fn script(dir: &Path, cross: Option<&Cross>, config: &workspace::Config) -> 
     ] {
         if has(entry) {
             return Ok(format!(
-                "scriptRun({});\n",
+                "import {{ scriptRun }} from 'anvix/scripts';\nscriptRun({});\n",
                 json!({"name":"app","entry":entry,"runtime":runtime})
             ));
         }

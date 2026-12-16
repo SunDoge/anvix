@@ -2,7 +2,7 @@
 title: Editor setup and completion
 ---
 
-If a build succeeds but your editor can't find `ccLibrary` or `jsWorkspace`, make sure its TypeScript project includes the script and the Anvix rule definitions. Run this at the repository root.
+If a build succeeds but your editor can't find `library` or `jsWorkspace`, make sure its TypeScript project includes the script and the Anvix rule definitions. Run this at the repository root.
 
 ```sh
 anvix tsconfig
@@ -16,7 +16,7 @@ The root configuration includes `WORKSPACE.ts`. Generated `paths` map `anvix/*` 
 
 The CLI looks for an SDK matching its embedded version. Otherwise it writes a copy to `.anvix/editor/` in the scan root. If Git ignores `.anvix/`, regenerate it after cloning.
 
-Open a script, type `cc` for completions or jump to the definition of `ccLibrary`. If stale diagnostics persist, restart the TypeScript language service and check which project owns the file.
+Open a script, type `import { library } from "anvix/cc"` or jump to the definition of `library`. If stale diagnostics persist, restart the TypeScript language service and check which project owns the file.
 
 ## Existing tsconfig.json files
 

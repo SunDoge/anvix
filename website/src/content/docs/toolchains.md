@@ -15,6 +15,7 @@ title: 系统工具链
 在项目根目录的 `WORKSPACE.ts` 声明工具链。`anvix/*` 模块内嵌在 CLI 中，使用 ESM 导入，接受严格类型检查。运行 [anvix tsconfig](/editor/) 让编辑器识别模块，无需安装 npm 包。
 
 ```ts
+import { workspace } from "anvix/workspace";
 import { bun } from "anvix/bun";
 import { rust } from "anvix/rust";
 import { rustup } from "anvix/rustup";
@@ -41,6 +42,7 @@ rust.toolchain({
 - 从 `anvix/system` 导入 `system` 可选用本机已有命令，支持 `system({path: "/absolute/path/to/tool"})`。Anvix 检查工具报告的版本，不进行安装。
 
 ```ts
+import { workspace } from "anvix/workspace";
 import { go } from "anvix/go";
 import { system } from "anvix/system";
 
@@ -53,6 +55,7 @@ go.toolchain({ version: "1.26.0", provider: system() });
 以下独立示例只需要预编译的 Anvix、受支持的宿主系统和首次下载所需的网络。把这段代码写入 `WORKSPACE.ts`。
 
 ```ts
+import { workspace } from "anvix/workspace";
 import { python } from "anvix/python";
 import { yq } from "anvix/yq";
 import { bazel } from "anvix/providers/bazel";
@@ -65,6 +68,7 @@ yq.toolchain({ version: "4.45.2", provider: bazel.yq() });
 在同一目录创建 `BUILD.ts`。
 
 ```ts
+import { commandRun } from "anvix/core";
 commandRun({ name: "python", tool: "python3", args: ["--version"] });
 commandRun({ name: "yq", tool: "yq", args: ["--version"] });
 ```
@@ -82,6 +86,7 @@ Anvix 校验固定版本的 [rules_python 1.6.3](https://github.com/bazel-contri
 `archive()` 接受一组镜像地址、归档中的可执行文件路径，以及 `sha256`、`blake3` 或 `integrity`（`sha384-...`）中的一种。下面的示例需要替换地址和 64 位十六进制摘要。
 
 ```ts
+import { workspace } from "anvix/workspace";
 import { archive } from "anvix/providers/archive";
 
 workspace({ name: "protocols" });
@@ -106,6 +111,7 @@ protoc.toolchain({ name: "protoc", version: "30.2" });
 在 `lisette.toml` 所在目录可以直接运行 `anvix build` 和 `anvix test`。需要自定义规则时运行 `anvix init`。在 `WORKSPACE.ts` 中可以同时固定 Lisette 编译器和它调用的 Go 工具链。
 
 ```ts
+import { workspace } from "anvix/workspace";
 import { go } from "anvix/go";
 import { lisette } from "anvix/lisette";
 
@@ -146,6 +152,11 @@ lisette.test({ name: "test" });
 例如，在同一工作区编译 Go 命令、Java 程序和 C++ 程序，并用 Bun 测试 Go 的产物。
 
 ```ts
+import { glob } from "anvix/core";
+import { scriptTest } from "anvix/scripts";
+import { binary as ccBinary } from "anvix/cc";
+import { binary as goBinary, test as goTest } from "anvix/go";
+import { binary as javaBinary } from "anvix/java";
 const server = goBinary({ name: "server", pkg: "./cmd/server" });
 goTest({ name: "go.test" });
 javaBinary({ name: "client", mainClass: "app.Main", srcs: glob(["client/**/*.java"]) });

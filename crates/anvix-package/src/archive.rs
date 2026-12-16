@@ -13,6 +13,8 @@ use std::{
     process::Command,
 };
 
+pub mod signing;
+pub const BUNDLE: &str = "anvix:bundle";
 pub const TOOL: &str = "anvix:package";
 
 #[derive(Deserialize)]
@@ -58,8 +60,12 @@ enum Format {
         manufacturer: String,
         upgrade_code: String,
     },
-    Dmg {
+    Bundle {
         app: MacApp,
+    },
+    Dmg {
+        app: Option<MacApp>,
+        product: Option<String>,
     },
 }
 
@@ -126,7 +132,7 @@ pub fn validate(args: &[String], srcs: &[String]) -> Result<()> {
 
 pub fn required_tool(args: &[String]) -> Result<Option<&'static str>> {
     let tool = match parse(args)?.format {
-        Format::Gzip { .. } | Format::Zip { .. } => None,
+        Format::Gzip { .. } | Format::Zip { .. } | Format::Bundle { .. } => None,
         Format::Xz { .. } => Some("xz"),
         Format::Deb { .. } => Some("dpkg-deb"),
         Format::Msi { .. } => Some("wixl"),
@@ -365,6 +371,7 @@ pub fn build(
         }
     }
     fs::create_dir_all(dest.parent().unwrap())?;
+    let staged = matches!(&format, Format::Bundle { .. });
     let disk = matches!(&format, Format::Dmg { .. });
     match format {
         Format::Zip { app: None, .. } => zip(&files, dest)?,
@@ -444,7 +451,21 @@ pub fn build(
                 uuid::Uuid::parse_str(&upgrade_code)?,
             ),
         )?,
-        Format::Dmg { app } | Format::Zip { app: Some(app), .. } => {
+        Format::Dmg { app: None, product } => {
+            let product = product.context("missing disk image product")?;
+            leaf(&product)?;
+            let prefix = format!("{product}.app/");
+            ensure!(
+                files.keys().all(|p| p.starts_with(&prefix)),
+                "unexpected file outside app"
+            );
+            let tmp = tempfile::tempdir()?;
+            stage(&files, tmp.path())?;
+            disk_image(run, exe, tmp.path(), &product, dest)?;
+        }
+        Format::Bundle { app }
+        | Format::Dmg { app: Some(app), .. }
+        | Format::Zip { app: Some(app), .. } => {
             let MacApp {
                 product,
                 version,
@@ -454,7 +475,12 @@ pub fn build(
             leaf(&product)?;
             leaf(&executable)?;
             let tmp = tempfile::tempdir()?;
-            let contents = tmp.path().join(format!("{product}.app/Contents"));
+            let root = if staged {
+                dest.parent().unwrap()
+            } else {
+                tmp.path()
+            };
+            let contents = root.join(format!("{product}.app/Contents"));
             stage(&files, &contents)?;
             let binary = contents.join("MacOS").join(&executable);
             ensure!(
@@ -478,20 +504,12 @@ pub fn build(
                 xml(&version)
             );
             File::create_new(contents.join("Info.plist"))?.write_all(plist.as_bytes())?;
+            if staged {
+                File::create_new(dest)?;
+                return Ok(());
+            }
             if disk {
-                #[cfg(unix)]
-                std::os::unix::fs::symlink("/Applications", tmp.path().join("Applications"))?;
-                run(Command::new(exe)
-                    .args([
-                        "create",
-                        "-format",
-                        "UDZO",
-                        "-volname",
-                        &product,
-                        "-srcfolder",
-                    ])
-                    .arg(tmp.path())
-                    .arg(dest))?;
+                disk_image(run, exe, tmp.path(), &product, dest)?;
             } else {
                 let mut bundle = Files::new();
                 tree(&mut bundle, tmp.path(), None, "")?;
@@ -499,6 +517,27 @@ pub fn build(
             }
         }
     }
+    checksum(dest)
+}
+
+fn disk_image(run: Run, exe: &Path, root: &Path, product: &str, dest: &Path) -> Result<()> {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/Applications", root.join("Applications"))?;
+    run(Command::new(exe)
+        .args([
+            "create",
+            "-format",
+            "UDZO",
+            "-volname",
+            product,
+            "-srcfolder",
+        ])
+        .arg(root)
+        .arg(dest))?;
+    Ok(())
+}
+
+fn checksum(dest: &Path) -> Result<()> {
     let mut hash = Sha256::new();
     let mut file = File::open(dest)?;
     let mut buffer = [0; 65536];

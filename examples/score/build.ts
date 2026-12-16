@@ -1,3 +1,4 @@
+import { build } from "anvix/legacy";
 build({
   bin: "score",
   cpp: [{ src: "native/score.cpp", flags: ["-O3", "-std=c++17"] }],

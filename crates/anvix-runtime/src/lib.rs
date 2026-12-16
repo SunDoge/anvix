@@ -1,16 +1,56 @@
 //! Execute compiled Anvix rules in a fresh QuickJS context.
 pub use anvix_platform::files;
+mod platform;
 pub mod sdk;
 use anyhow::{Context as _, Result};
 use rquickjs::{
     CatchResultExt, Context, Module, Runtime,
-    loader::{BuiltinLoader, BuiltinResolver},
+    loader::{BuiltinLoader, BuiltinResolver, Resolver},
 };
 use rquickjs::{Function, Object};
 use std::{cell::RefCell, rc::Rc};
 use std::{collections::BTreeMap, path::Path, time::Instant};
 
+type Modules = BTreeMap<String, String>;
+
+struct Imports {
+    builtin: BuiltinResolver,
+    entries: Modules,
+}
+
+impl Resolver for Imports {
+    fn resolve<'js>(
+        &mut self,
+        ctx: &rquickjs::Ctx<'js>,
+        base: &str,
+        name: &str,
+    ) -> rquickjs::Result<String> {
+        if base.starts_with("npm/") {
+            // Standalone packages may only import their own relative modules.
+            let path = self.builtin.resolve(ctx, base, name)?;
+            if name.starts_with('.')
+                && self.entries.keys().any(|pkg| {
+                    let prefix = format!("npm/{pkg}/");
+                    base.starts_with(&prefix) && path.starts_with(&prefix)
+                })
+            {
+                return Ok(path);
+            }
+            return Err(rquickjs::Error::new_resolving(base, name));
+        }
+        if let Some(path) = self.entries.get(name) {
+            return Ok(path.clone());
+        }
+        let path = self.builtin.resolve(ctx, base, name)?;
+        if path.starts_with("npm/") {
+            return Err(rquickjs::Error::new_resolving(base, name));
+        }
+        Ok(path)
+    }
+}
+
 pub struct Configuration<'a> {
+    pub npm: Option<(&'a Modules, &'a Modules)>,
     pub target: Option<&'a str>,
     pub release: bool,
     pub zig: bool,
@@ -45,7 +85,21 @@ pub fn evaluate(
         resolver.add_module(name.as_str());
         loader.add_module(name.as_str(), body.as_bytes());
     }
-    rt.set_loader(resolver, loader);
+    let mut entries = Modules::new();
+    if let Some((roots, files)) = config.npm {
+        entries.clone_from(roots);
+        for (name, body) in files {
+            resolver.add_module(name.as_str());
+            loader.add_module(name.as_str(), body.as_bytes());
+        }
+    }
+    rt.set_loader(
+        Imports {
+            builtin: resolver,
+            entries,
+        },
+        loader,
+    );
     let calls = Rc::new(RefCell::new(Vec::new()));
     let source = modules.get(entry).context("missing compiled entry")?;
     Context::full(&rt)?.with(|ctx| -> Result<()> {
@@ -58,24 +112,23 @@ pub fn evaluate(
             output.borrow_mut().push(json.to_string()?);
             Ok::<_, rquickjs::Error>(())
         })?;
+        ctx.globals().set("__emit", callback)?;
+        let preload = |specifier: &str| -> Result<()> {
+            let source = modules
+                .get(&format!("{specifier}.js"))
+                .with_context(|| format!("missing SDK module {specifier}"))?;
+            Module::evaluate(ctx.clone(), specifier, source.as_bytes())
+                .and_then(|promise| promise.finish::<()>())
+                .catch(&ctx)
+                .map_err(|e| anyhow::anyhow!("{specifier}: {e}"))
+        };
         if graph {
-            let host = Object::new(ctx.clone())?;
-            host.set("os", std::env::consts::OS)?;
-            host.set("arch", std::env::consts::ARCH)?;
-            ctx.globals().set("__host", host)?;
-            ctx.globals().set("__release", config.release)?;
-            ctx.globals().set("__zig", config.zig)?;
-            if let Some(triple) = config.target {
-                ctx.globals().set("__target", triple)?;
-            } else {
-                ctx.globals().set("__target", rquickjs::Undefined)?;
-            }
-            ctx.globals().set("__emit", callback)?;
+            let package_name = package
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/");
             ctx.globals().set(
-                "__package",
-                package
-                    .to_string_lossy()
-                    .replace(std::path::MAIN_SEPARATOR, "/"),
+                "__anvixContext",
+                platform::context(&ctx, config, &package_name)?,
             )?;
             let waiting = io.clone();
             let condition =
@@ -113,24 +166,32 @@ pub fn evaluate(
                 },
             )?;
             ctx.globals().set("__externalGlob", external_glob)?;
-            ctx.eval::<(), _>(
-                modules
-                    .get("anvix.js")
-                    .context("missing compiled SDK")?
-                    .as_bytes(),
-            )
-            .catch(&ctx)
-            .map_err(|e| anyhow::anyhow!("rule SDK: {e}"))?;
+            // Capture the native callbacks once, before any user module runs.
+            preload("anvix/platform")?;
+            preload("anvix/internal")?;
+            for name in [
+                "__anvixContext",
+                "__readSetting",
+                "__glob",
+                "__externalGlob",
+            ] {
+                ctx.globals().remove(name)?;
+            }
         } else {
-            ctx.globals().set("build", callback)?;
+            preload("anvix/legacy")?;
         }
+        ctx.globals().remove("__emit")?;
         Module::evaluate(ctx.clone(), entry.as_bytes(), source.as_bytes())
             .and_then(|promise| promise.finish::<()>())
             .catch(&ctx)
             .map_err(|e| anyhow::anyhow!("{entry}: {e}"))?;
         if graph {
             // A task can acquire dependencies after its declaration.
-            let finish: Function = ctx.globals().get("__finishWorkspaces")?;
+            let workspace: Object = Module::import(&ctx, "anvix/workspace")?
+                .finish()
+                .catch(&ctx)
+                .map_err(|e| anyhow::anyhow!("workspace SDK: {e}"))?;
+            let finish: Function = workspace.get("finishWorkspaces")?;
             finish
                 .call::<_, ()>(())
                 .catch(&ctx)
@@ -148,22 +209,25 @@ mod tests {
     #[test]
     fn legacy_build_rejects_modules_outside_the_input_set() {
         let entry = "build.js";
-        let modules = BTreeMap::from([(entry.into(), "import './outside.js';".into())]);
-        assert!(
-            evaluate(
-                &modules,
-                entry,
-                Path::new("."),
-                false,
-                Configuration {
-                    target: None,
-                    release: true,
-                    zig: false
-                },
-                |_| unreachable!(),
-                |_| unreachable!()
-            )
-            .is_err()
-        );
+        let modules = BTreeMap::from([
+            ("anvix/legacy.js".into(), String::new()),
+            (entry.into(), "import './outside.js';".into()),
+        ]);
+        let error = evaluate(
+            &modules,
+            entry,
+            Path::new("."),
+            false,
+            Configuration {
+                npm: None,
+                target: None,
+                release: true,
+                zig: false,
+            },
+            |_| unreachable!(),
+            |_| unreachable!(),
+        )
+        .expect_err("outside import should fail");
+        assert!(format!("{error:#}").contains("outside"), "{error:#}");
     }
 }

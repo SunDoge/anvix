@@ -64,6 +64,7 @@ ANVIX_CACHE_WRITE=1 anvix build //website:build
 HTTP、S3 和支持 Zstd 的 REAPI 服务默认使用 mzstd 等级 3。可在 `WORKSPACE.ts` 中配置后端和压缩等级。
 
 ```ts
+import { workspace, cache } from "anvix/workspace";
 import { s3 } from "anvix/cache/s3";
 import { zstd } from "anvix/compression/zstd";
 
@@ -120,11 +121,13 @@ anvix build //website:build
 
 ## 为 Cargo 提供原生 SDK
 
-构建规则可以通过 `__host.os` 和 `__host.arch` 选择宿主平台的依赖，例如 Linux x86_64 对应 `linux` 和 `x86_64`。操作系统和架构参与 genRule 缓存键。参数和环境变量未使用 `{profile}` 或 `{configuration}` 时，genRule 在 Debug 和 Release 之间共享结果。
+从 `anvix/platform` 导入 `host`，通过 `host.os` 和 `host.arch` 选择宿主平台的依赖，例如 Linux x86_64 对应 `linux` 和 `x86_64`。操作系统和架构参与 genRule 缓存键。参数和环境变量未使用 `{profile}` 或 `{configuration}` 时，genRule 在 Debug 和 Release 之间共享结果。
 
 Cargo 规则和命令规则都支持 env。使用 `{dep:0}` 引用第一个依赖的文件，`{depdir:0}` 引用该文件所在目录。例如，假设 `:sdk` 声明的主产物为 sdk/ready，安装目录中还有 lib/pkgconfig，可以写成以下形式。
 
 ```ts
+import { commandRun } from "anvix/core";
+import { binary as cargoBinary, test as cargoTest } from "anvix/cargo";
 const deps = [":sdk"] as const;
 const env = {
   PKG_CONFIG_PATH: "{depdir:0}/lib/pkgconfig",

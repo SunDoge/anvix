@@ -40,11 +40,11 @@ fn projects(dir: &Path, out: &mut Vec<(PathBuf, bool)>) -> Result<()> {
 // Keep a matching source SDK for go-to-definition. Otherwise use a private
 // copy of the CLI's SDK, including when init left an older version on disk.
 fn editor_sources(dir: &Path, graph: bool) -> Result<(&Path, Vec<PathBuf>)> {
-    let (name, source) = if graph {
-        ("rules.ts", sdk::RULES)
-    } else {
-        ("anvix.d.ts", sdk::CARGO_DECLARATIONS)
-    };
+    if graph {
+        // One module tree per scan root. Imports determine the visible names.
+        return Ok((Path::new("."), vec![]));
+    }
+    let (name, source) = ("anvix.d.ts", sdk::CARGO_DECLARATIONS);
     for parent in dir.ancestors() {
         if parent.as_os_str().is_empty() {
             break;
@@ -52,19 +52,6 @@ fn editor_sources(dir: &Path, graph: bool) -> Result<(&Path, Vec<PathBuf>)> {
         let matches = |file: &str, content: &str| {
             fs::read(parent.join(file)).is_ok_and(|v| v == content.as_bytes())
         };
-        if graph
-            && sdk::SOURCES
-                .iter()
-                .all(|&(file, content)| matches(file, content))
-        {
-            return Ok((
-                parent,
-                sdk::SOURCES
-                    .iter()
-                    .map(|(file, _)| PathBuf::from(file))
-                    .collect(),
-            ));
-        }
         if matches(name, source) {
             return Ok((parent, vec![PathBuf::from(name)]));
         }
@@ -113,7 +100,11 @@ fn owned(path: &Path) -> Result<bool> {
     Ok(marker == signature(&config)?)
 }
 
-fn generate(dir: &Path, graph: bool) -> Result<()> {
+pub fn generate(dir: &Path, graph: bool) -> Result<()> {
+    generate_project(dir, graph, &workspace::npm::Packages::default())
+}
+
+fn generate_project(dir: &Path, graph: bool, npm: &workspace::npm::Packages) -> Result<()> {
     let (base, sources) = editor_sources(dir, graph)?;
     let depth = dir.strip_prefix(base)?.components().count();
     let root = if depth == 0 {
@@ -160,10 +151,17 @@ fn generate(dir: &Path, graph: bool) -> Result<()> {
             Path::new(&root).join(folder.strip_prefix(base)?)
         };
         config["compilerOptions"]["paths"] = json!({"anvix/*":[modules.join("*.ts")]});
+        for (name, path) in &npm.types {
+            config["compilerOptions"]["paths"][name] = json!([Path::new(&root)
+                .join(".anvix/editor")
+                .join(&npm.digest)
+                .join(path)]);
+        }
+        config["include"] = json!(["rules/**/*.ts", modules.join("**/*.ts")]);
     }
     config["compilerOptions"]["noEmit"] = true.into();
     config["compilerOptions"]["rootDir"] = root.into();
-    config["compilerOptions"]["moduleDetection"] = "legacy".into();
+    config["compilerOptions"]["moduleDetection"] = "force".into();
     config["display"] = signature(&config)?.into();
     let mut dest = dir.join("tsconfig.json");
     if !owned(&dest)? {
@@ -192,8 +190,29 @@ pub fn run(directory: Option<PathBuf>) -> Result<()> {
         "no WORKSPACE.ts, BUILD.ts or Cargo build.ts found"
     );
     packages.sort();
+    let npm = if Path::new("WORKSPACE.ts").is_file() {
+        ensure!(
+            !Path::new(".anvix").is_symlink(),
+            "refusing symlinked editor directory"
+        );
+        fs::create_dir_all(".anvix")?;
+        let (_lock, _index) = workspace()?;
+        let npm = workspace::load()?.npm;
+        for (name, body) in &npm.declarations {
+            let file = Path::new(".anvix/editor").join(&npm.digest).join(name);
+            ensure!(
+                !file.ancestors().any(Path::is_symlink),
+                "refusing symlinked npm declaration"
+            );
+            fs::create_dir_all(file.parent().unwrap())?;
+            write(&file, body)?;
+        }
+        npm
+    } else {
+        Default::default()
+    };
     for (dir, graph) in &packages {
-        generate(dir, *graph)?;
+        generate_project(dir, *graph, &npm)?;
     }
     println!("Checked {} Anvix editor projects", packages.len());
     Ok(())

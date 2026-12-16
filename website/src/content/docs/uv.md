@@ -20,6 +20,7 @@ anvix test
 `anvix init` 可生成调用 `uvWorkspace();` 的 BUILD.ts。也可以用以下规则自定义目标。project 是相对于 BUILD.ts 的目录，package 用于指定成员。locked、groups、extras 传给 uv run 和 uv sync。wheel 构建使用 uv 的独立构建环境。
 
 ```ts
+import { test as uvTest, run as uvRun, wheel as uvWheel, sync as uvSync } from "anvix/uv";
 uvSync({ name: "env", project: "python", locked: true });
 uvRun({ name: "serve", project: "python", args: ["python", "main.py"] });
 uvTest({ name: "unit", project: "python", groups: ["test"], args: ["pytest", "-q"] });

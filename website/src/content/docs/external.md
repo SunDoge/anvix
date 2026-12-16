@@ -7,6 +7,7 @@ title: 外部源码与补丁
 ## 固定 Git 提交
 
 ```ts
+import { workspace } from "anvix/workspace";
 import { git } from "anvix/git";
 
 workspace({ name: "demo" });
@@ -39,6 +40,7 @@ git config -f .gitmodules --get-regexp '^submodule\..*\.url$'
 在 `commit`、`branch`、`tag` 中选择一个。可以在 `WORKSPACE.ts` 中跟踪内部仓库的分支，同时让团队使用同一个提交。
 
 ```ts
+import { workspace } from "anvix/workspace";
 import { git } from "anvix/git";
 
 workspace({ name: "player" });
@@ -84,6 +86,7 @@ anvix override --remove codec
 也可以把上面的 Git 声明替换为同一版本的压缩包。校验值针对下载的原始字节，重新打包后可能变化。生产构建建议固定发布资产并保留镜像。
 
 ```ts
+import { workspace } from "anvix/workspace";
 import { http } from "anvix/http";
 
 workspace({ name: "demo" });
@@ -105,6 +108,7 @@ http.archive({
 ## 在 BUILD.ts 引用源码
 
 ```ts
+import { genRule } from "anvix/core";
 import { external } from "anvix/external";
 
 const hello = external("hello");
@@ -120,6 +124,7 @@ genRule({
 `anvix build :readme` 自动准备所选目标用到的源码。路径相对源码根目录，命令参数用 `{src:0}` 引用第一个输入。C/C++ 规则也可以在头文件和包含目录中引用源码。
 
 ```ts
+import { library as ccLibrary } from "anvix/cc";
 import { external } from "anvix/external";
 
 const codec = external("codec");
@@ -140,6 +145,7 @@ ccLibrary({
 只有信任上游构建脚本时才设置 `buildFile: true`。在 Git 或 HTTP 源码声明上启用后，可以引用该源码的根包或子包。比如上游在 `lib/BUILD.ts` 中定义了公开的 `codec` 静态库。
 
 ```ts
+import { binary as ccBinary } from "anvix/cc";
 import { external } from "anvix/external";
 
 const codec = external("codec");

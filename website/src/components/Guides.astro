@@ -2,6 +2,7 @@
 import { ui } from "../ui";
 import Icon from "./Icon.astro";
 const { t, href } = ui(Astro.locals.starlightRoute.locale);
+const principles = ["explicit", "clear", "composable"] as const;
 const guides = [
   ["typescript", "file-code-2"],
   ["external", "git-branch"],
@@ -15,6 +16,21 @@ const projects = [
 ] as const;
 ---
 
+<section aria-labelledby="principles" class="mb-10 border-t border-gray-200 pt-9 dark:border-gray-700">
+  <h2 id="principles" class="text-2xl font-bold tracking-tight text-gray-900 dark:text-white">
+    {t.principles}
+  </h2>
+  <dl class="mt-5 grid gap-5 md:grid-cols-3 lg:gap-8">
+    {principles.map((key) => (
+      <div>
+        <dt class="font-bold text-accent-600 dark:text-orange-300">{t[key][0]}</dt>
+        <dd class="mt-1 text-[.94rem] leading-7 text-pretty text-gray-600 dark:text-gray-300">
+          {t[key][1]}
+        </dd>
+      </div>
+    ))}
+  </dl>
+</section>
 <section aria-labelledby="explore" class="border-t border-gray-200 pt-9 dark:border-gray-700">
   <div class="mb-5 flex flex-wrap gap-2 items-center justify-between">
     <h2 id="explore" class="text-2xl font-bold tracking-tight text-gray-900 dark:text-white">

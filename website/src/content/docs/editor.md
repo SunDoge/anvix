@@ -2,7 +2,7 @@
 title: 编辑器与代码补全
 ---
 
-如果构建能通过，编辑器却把 `ccLibrary` 或 `jsWorkspace` 标成“找不到名称”，先确认 TypeScript 项目同时包含当前脚本和 Anvix 的规则定义。在仓库根目录运行以下命令。
+如果构建能通过，编辑器却把 `library` 或 `jsWorkspace` 标成“找不到名称”，先确认 TypeScript 项目同时包含当前脚本和 Anvix 的规则定义。在仓库根目录运行以下命令。
 
 ```sh
 anvix tsconfig
@@ -16,7 +16,7 @@ anvix tsconfig
 
 CLI 优先使用与内置版本一致的 SDK。找不到时会在扫描根目录的 `.anvix/editor/` 写入副本。如果仓库忽略了 `.anvix/`，新克隆后请重新运行命令。
 
-在编辑器中打开脚本，输入 `cc` 查看补全，或在 `ccLibrary` 上跳转到定义。如果仍有旧诊断，请重启 TypeScript 语言服务，检查当前文件所属项目。
+在编辑器中打开脚本，输入 `import { library } from "anvix/cc"` 查看补全，或在 `library` 上跳转到定义。如果仍有旧诊断，请重启 TypeScript 语言服务，检查当前文件所属项目。
 
 ## 已经有 tsconfig.json
 

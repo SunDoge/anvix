@@ -1,3 +1,4 @@
+import { commandRun } from "anvix/core";
 import { bun } from "anvix/bun";
 
 const benchmarks = bun.project();

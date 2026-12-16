@@ -15,6 +15,8 @@ struct Resolution {
 #[serde(deny_unknown_fields)]
 struct Lock {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    npm: BTreeMap<String, npm::Pin>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     sources: BTreeMap<String, git::Pin>,
     format: u32,
     hosts: BTreeMap<String, BTreeMap<String, Resolution>>,
@@ -75,6 +77,7 @@ fn read() -> Result<Lock> {
     } else {
         Lock {
             format: 1,
+            npm: BTreeMap::new(),
             sources: BTreeMap::new(),
             hosts: BTreeMap::new(),
         }
@@ -118,4 +121,35 @@ pub(super) fn save_sources(pins: BTreeMap<String, git::Pin>, replace: bool) -> R
         lock.sources.extend(pins);
     }
     write(&lock)
+}
+
+pub(super) fn packages(deps: Vec<npm::Dependency>) -> Result<npm::Packages> {
+    if deps.is_empty() && !Path::new("anvix.lock").exists() {
+        return Ok(npm::Packages::default());
+    }
+    let _guard = WRITER.lock().unwrap();
+    let mut lock = read()?;
+    let mut pins = BTreeMap::new();
+    let locked = env::var("ANVIX_LOCKED").as_deref() == Ok("1");
+    for dep in deps {
+        dep.validate()?;
+        let name = dep.name.clone();
+        ensure!(!pins.contains_key(&name), "duplicate npm dependency {name}");
+        let pin = match lock.npm.get(&name).and_then(|pin| dep.reuse(pin)) {
+            Some(pin) => pin,
+            None => {
+                ensure!(!locked, "anvix.lock needs an update for npm {name}");
+                dep.resolve()?
+            }
+        };
+        pins.insert(name, pin);
+    }
+    let changed = pins != lock.npm;
+    ensure!(!changed || !locked, "anvix.lock needs an npm update");
+    let packages = npm::Packages::load(&pins)?;
+    if changed {
+        lock.npm = pins;
+        write(&lock)?;
+    }
+    Ok(packages)
 }

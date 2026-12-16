@@ -82,7 +82,8 @@ fn roundtrip(s3: bool, input: &[u8], level: Option<u8>, compressed: bool, corrup
         fs::create_dir(&root).unwrap();
         fs::write(
             root.join("BUILD.ts"),
-            r#"genRule({name:"copy",tool:"cp",srcs:["in"],args:["{src:0}","{out}"],out:"out"});"#,
+            r#"import { genRule } from "anvix/core";
+genRule({name:"copy",tool:"cp",srcs:["in"],args:["{src:0}","{out}"],out:"out"});"#,
         )
         .unwrap();
         fs::write(root.join("in"), input).unwrap();
@@ -103,7 +104,8 @@ fn roundtrip(s3: bool, input: &[u8], level: Option<u8>, compressed: bool, corrup
             fs::write(
                 root.join("WORKSPACE.ts"),
                 format!(
-                    r#"
+                    r#"import {{ workspace, cache }} from "anvix/workspace";
+
                 import {{zstd}} from "anvix/compression/zstd";
                 import {{http}} from "anvix/cache/http";
                 import {{s3}} from "anvix/cache/s3";
@@ -205,7 +207,8 @@ fn reapi_bytestream_roundtrip() {
         fs::create_dir(&root).unwrap();
         fs::write(
             root.join("BUILD.ts"),
-            r#"genRule({name:"copy",tool:"cp",srcs:["in"],args:["{src:0}","{out}"],out:"out"});"#,
+            r#"import { genRule } from "anvix/core";
+genRule({name:"copy",tool:"cp",srcs:["in"],args:["{src:0}","{out}"],out:"out"});"#,
         )
         .unwrap();
         fs::write(root.join("in"), &data).unwrap();

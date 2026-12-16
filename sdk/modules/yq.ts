@@ -1,3 +1,4 @@
+import { emit } from "anvix/internal";
 import { bazel, type Yq } from "./providers/bazel.ts";
 import type { Mise } from "./mise.ts";
 import type { ArchiveProvider } from "./providers/archive.ts";
@@ -12,6 +13,6 @@ export interface YqToolchainOptions {
 export const yq = {
   toolchain<const T extends YqToolchainOptions>(options: Exact<YqToolchainOptions, T>) {
     const { version, provider = bazel.yq() } = options;
-    __emit({ kind: "toolchain", name: "yq", version, provider });
+    emit({ kind: "toolchain", name: "yq", version, provider });
   },
 };

@@ -1,14 +1,25 @@
+import { commandTest } from "anvix/core";
+import { config, host, target } from "anvix/platform";
+import { zigbuild } from "anvix/cargo";
 import { rust } from "anvix/rust";
 import { distribution } from "./rules/distribution.ts";
 
 // For Linux -> Darwin, expose just the framework imports needed by tsrs and TLS.
 // Native Apple builds use the platform SDK.
 const cliEnv: Record<string, string> = {};
-if (__host.os === "linux" && __target?.endsWith("-apple-darwin")) {
-  const triple = __target.toUpperCase().replaceAll("-", "_");
+if (host.os === "linux" && target.os === "macos") {
+  const triple = target.triple.toUpperCase().replaceAll("-", "_");
   cliEnv[`CARGO_TARGET_${triple}_RUSTFLAGS`] = "-Lframework=crates/anvix-platform/darwin";
 }
-const cli = rust.binary({ name: "anvix", package: "anvix", locked: true, env: cliEnv });
+const cli = rust.binary({
+  name: "anvix",
+  package: "anvix",
+  locked: true,
+  env: cliEnv,
+  ...(config.cross &&
+    target.os === "linux" &&
+    target.abi === "gnu" && { builder: zigbuild({ glibc: "2.35" }) }),
+});
 commandTest({
   name: "tests",
   deps: [cli],
@@ -24,7 +35,7 @@ commandTest({
 
 // The bundler runs on the host, even when the artifact targets another OS.
 const dist = distribution({ name: "dist", cli });
-if (__target === undefined) {
+if (!config.cross) {
   commandTest({
     name: "dist_check",
     tool: "env",

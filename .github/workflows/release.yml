@@ -122,7 +122,6 @@ jobs:
           cache-key: release-${{ matrix.target }}
           build-warnings: warn
       - name: Install verified Linux cross toolchains
-        if: matrix.target != 'x86_64-unknown-linux-gnu'
         working-directory: ${{ runner.temp }}
         run: |
           curl -fsSL --retry 3 -o zig.tar.xz \
@@ -143,11 +142,7 @@ jobs:
           target: ${{ matrix.target }}
         run: |
           version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "anvix") | .version')
-          flags=()
-          if [[ "$target" != x86_64-unknown-linux-gnu ]]; then
-            flags=(--target "$target" --zig)
-          fi
-          ./anvix build --no-daemon "${flags[@]}" //release:archive | tee "$RUNNER_TEMP/build.log"
+          ./anvix build --no-daemon --target "$target" --zig //release:archive | tee "$RUNNER_TEMP/build.log"
           archive=$(awk '$1=="//release:archive" {print $2}' "$RUNNER_TEMP/build.log")
           test "$(basename "$archive")" = "anvix-$target.tar.gz"
           dir="$RUNNER_TEMP/$target"
@@ -166,6 +161,12 @@ jobs:
             *) exit 1 ;;
           esac
           file -b "$cli" | grep -E "$format"
+          if [[ "$target" == *-linux-gnu ]]; then
+            glibc=$(./anvix plan --target "$target" --zig :anvix | jq -er '.nodes["//:anvix"].builder.glibc')
+            required=$(readelf --version-info "$cli" | awk '/Name: GLIBC_[0-9]/ && !/Flags: WEAK/ {sub(/^.*Name: GLIBC_/, ""); print $1}' | sort -V | tail -1)
+            echo "Highest required glibc version: $required"
+            test -n "$required" && dpkg --compare-versions "$required" le "$glibc" || exit 1
+          fi
           if [[ "$target" == x86_64-unknown-linux-gnu ]]; then
             # Run the host CLI away from the other files in its archive.
             mv "$cli" "$RUNNER_TEMP/anvix"

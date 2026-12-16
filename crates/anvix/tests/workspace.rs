@@ -35,31 +35,35 @@ fn strict_workspace_precedes_provider_and_target_execution() {
     let d = tmp.path();
     fs::write(
         d.join("BUILD.ts"),
-        r#"genRule({name:"ok",tool:"touch",args:["ran","{out}"],out:"x"});"#,
+        r#"import { genRule } from "anvix/core";
+genRule({name:"ok",tool:"touch",args:["ran","{out}"],out:"x"});"#,
     )
     .unwrap();
     tool(d, "bin/mise", "touch provider; exit 1");
     let file = d.join("WORKSPACE.ts");
     for (body, expected) in [
-        ("workspace({name: 1});", "TS2322"),
         (
-            "workspace({name:'x'}); bun.toolchain({version:1});",
+            "import { workspace } from 'anvix/workspace';\nworkspace({name: 1});",
             "TS2322",
         ),
         (
-            "workspace({name:'x'}); workspace({name:'y'});",
+            "import { workspace } from 'anvix/workspace';\nworkspace({name:'x'}); bun.toolchain({version:1});",
+            "TS2322",
+        ),
+        (
+            "import { workspace } from 'anvix/workspace';\nworkspace({name:'x'}); workspace({name:'y'});",
             "duplicate workspace",
         ),
         (
-            "workspace({name:'x', members:['../site']});",
+            "import { workspace } from 'anvix/workspace';\nworkspace({name:'x', members:['../site']});",
             "invalid label",
         ),
         (
-            "workspace({name:'x'}); for (let i=0;i<2;i++) bun.toolchain({version:'1.4.5'});",
+            "import { workspace } from 'anvix/workspace';\nworkspace({name:'x'}); for (let i=0;i<2;i++) bun.toolchain({version:'1.4.5'});",
             "duplicate toolchain",
         ),
         (
-            "workspace({name:'x'}); bun.toolchain({version:'latest'});",
+            "import { workspace } from 'anvix/workspace';\nworkspace({name:'x'}); bun.toolchain({version:'latest'});",
             "TS2322",
         ),
     ] {
@@ -70,7 +74,7 @@ fn strict_workspace_precedes_provider_and_target_execution() {
     assert!(!d.join("ran").exists());
     fs::write(
         file,
-        "import {bun} from 'anvix/bun'; workspace({name:'x'}); bun.toolchain({version:'1.4.5'});",
+        "import { workspace } from 'anvix/workspace';\nimport {bun} from 'anvix/bun'; workspace({name:'x'}); bun.toolchain({version:'1.4.5'});",
     )
     .unwrap();
     cli(d, &["build", ":ok"], true);
@@ -95,7 +99,8 @@ fn managed_bun_is_lazy_locked_and_invalidated_in_the_daemon() {
         fs::write(
             d.join("WORKSPACE.ts"),
             format!(
-                r#"
+                r#"import {{ workspace }} from "anvix/workspace";
+
         workspace({{ name: "demo", members: ["site"] }});
         import {{bun}} from "anvix/bun";
         bun.toolchain({{version:"{version}"}});
@@ -196,12 +201,12 @@ fn rustup_provisions_the_requested_tools_without_changing_defaults() {
     let d = tmp.path();
     fs::write(
         d.join("WORKSPACE.ts"),
-        "import {rust} from 'anvix/rust'; workspace({name:'demo'}); rust.toolchain({version:'1.90.0'});",
+        "import { workspace } from 'anvix/workspace';\nimport {rust} from 'anvix/rust'; workspace({name:'demo'}); rust.toolchain({version:'1.90.0'});",
     )
     .unwrap();
     fs::write(
         d.join("BUILD.ts"),
-        "commandRun({name:'compiler',tool:'rustc',args:['--version']});",
+        "import { commandRun } from 'anvix/core';\ncommandRun({name:'compiler',tool:'rustc',args:['--version']});",
     )
     .unwrap();
     tool(
@@ -229,10 +234,11 @@ fn embedded_modules_enforce_provider_types_and_dates() {
     let d = tmp.path();
     fs::write(
         d.join("BUILD.ts"),
-        "commandRun({name:'demo',tool:'echo',args:[]});",
+        "import { commandRun } from 'anvix/core';\ncommandRun({name:'demo',tool:'echo',args:[]});",
     )
     .unwrap();
-    let imports = r#"
+    let imports = r#"import { workspace } from "anvix/workspace";
+
 import {rust} from "anvix/rust";
 import {bun} from "anvix/bun";
 import {go} from "anvix/go";
@@ -305,14 +311,17 @@ workspace({name:"types"});
             "TS",
         ),
         ("reapi({url:'https://example.org'});", "TS"),
-        ("cache({remote:{url:'grpc://example.org',level:2}});", "TS"),
+        (
+            "import { cache } from 'anvix/workspace';\ncache({remote:{url:'grpc://example.org',level:2}});",
+            "TS",
+        ),
         ("import { bad } from 'anvix/unknown';", "TS2307"),
     ] {
         fs::write(d.join("WORKSPACE.ts"), format!("{imports}{code}")).unwrap();
         let msg = cli(d, &["check"], false);
         assert!(msg.contains(error), "{code}: {msg}");
     }
-    fs::write(d.join("WORKSPACE.ts"),format!("{imports}cache({{remote:reapi({{url:'grpc://example.org',compression:zstd()}})}}); rust.toolchain({{version:'1.80.0',provider:rustup({{profile:'default'}})}}); go.toolchain({{version:'1.24'}});")).unwrap();
+    fs::write(d.join("WORKSPACE.ts"),format!("import {{ cache }} from 'anvix/workspace';\n{imports}cache({{remote:reapi({{url:'grpc://example.org',compression:zstd()}})}}); rust.toolchain({{version:'1.80.0',provider:rustup({{profile:'default'}})}}); go.toolchain({{version:'1.24'}});")).unwrap();
     cli(d, &["check"], true);
 }
 
@@ -325,7 +334,8 @@ fn system_provider_checks_versions_and_locks_executable_bytes() {
         fs::write(
             &ws,
             format!(
-                r#"
+                r#"import {{ workspace }} from "anvix/workspace";
+
 import {{system}} from "anvix/system";
 workspace({{name:"local"}});
 system().toolchain({{name:"demo",version:"{v}"}});
@@ -336,7 +346,7 @@ system().toolchain({{name:"demo",version:"{v}"}});
     };
     fs::write(
         d.join("BUILD.ts"),
-        "commandRun({name:'demo',tool:'demo',args:['run']});",
+        "import { commandRun } from 'anvix/core';\ncommandRun({name:'demo',tool:'demo',args:['run']});",
     )
     .unwrap();
     let args = ["run", "--no-daemon", ":demo"];
@@ -361,11 +371,12 @@ fn archive_mirrors_checksum_and_offline_recovery() {
     fs::write(d.join("bad"), "bad").unwrap();
     fs::write(
         d.join("BUILD.ts"),
-        "commandRun({name:'demo',tool:'demo',args:[]});",
+        "import { commandRun } from 'anvix/core';\ncommandRun({name:'demo',tool:'demo',args:[]});",
     )
     .unwrap();
     let declare = |algorithm: &str, digest: &str, exe: &str| {
-        fs::write(d.join("WORKSPACE.ts"),format!(r#"
+        fs::write(d.join("WORKSPACE.ts"),format!(r#"import {{ workspace }} from "anvix/workspace";
+
 import {{archive}} from "anvix/providers/archive";
 workspace({{name:"archives"}});
 const pkg=archive({{urls:["file://{0}/bad","file://{0}/tool"],executable:"{exe}",{algorithm}:"{digest}"}});
@@ -393,7 +404,8 @@ fn bazel_binary_providers() {
     let d = tmp.path();
     fs::write(
         d.join("WORKSPACE.ts"),
-        r#"
+        r#"import { workspace } from "anvix/workspace";
+
 import {python} from "anvix/python";
 import {yq} from "anvix/yq";
 import {bazel} from "anvix/providers/bazel";
@@ -405,7 +417,8 @@ yq.toolchain({version:"4.45.2",provider:bazel.yq()});
     .unwrap();
     fs::write(
         d.join("BUILD.ts"),
-        r#"
+        r#"import { commandRun } from "anvix/core";
+
 commandRun({name:"yq",tool:"yq",args:["--version"]});
 commandRun({name:"python",tool:"python3",args:["-c","import ssl, sys; print(sys.version)"]});
 "#,
@@ -436,7 +449,8 @@ fn rustup_adds_only_missing_components_and_targets() {
     let d = tmp.path();
     fs::write(
         d.join("WORKSPACE.ts"),
-        r#"
+        r#"import { workspace } from "anvix/workspace";
+
 import {rust} from "anvix/rust";
 import {rustup} from "anvix/rustup";
 workspace({name:"demo"});
@@ -448,7 +462,7 @@ rust.toolchain({channel:"nightly",date:"2026-10-15",provider:rustup({
     .unwrap();
     fs::write(
         d.join("BUILD.ts"),
-        "commandRun({name:'compiler',tool:'rustc',args:[]});",
+        "import { commandRun } from 'anvix/core';\ncommandRun({name:'compiler',tool:'rustc',args:[]});",
     )
     .unwrap();
     tool(
@@ -478,7 +492,8 @@ esac"#,
 fn plan_keeps_each_providers_options_scoped() {
     let tmp = tempdir().unwrap();
     let d = tmp.path();
-    fs::write(d.join("WORKSPACE.ts"),r#"
+    fs::write(d.join("WORKSPACE.ts"),r#"import { workspace } from "anvix/workspace";
+
 import {bun} from "anvix/bun";
 import {rust} from "anvix/rust";
 import {rustup, type RustupOptions} from "anvix/rustup";
@@ -494,7 +509,7 @@ yq.toolchain({version:"4.45.2"});
 "#).unwrap();
     fs::write(
         d.join("BUILD.ts"),
-        "commandRun({name:'demo',tool:'echo',args:[]});",
+        "import { commandRun } from 'anvix/core';\ncommandRun({name:'demo',tool:'echo',args:[]});",
     )
     .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_anvix"))
@@ -554,7 +569,8 @@ fn git_sources_are_pinned_lazy_and_repatch_offline() {
         fs::write(
             d.join("WORKSPACE.ts"),
             format!(
-                r#"
+                r#"import {{ workspace }} from "anvix/workspace";
+
 import {{git}} from "anvix/git";
 workspace({{name:"fixture"}});
 git.repository({{name:"dep",url:"file://{}",commit:"{commit}",patches:{patches}}});
@@ -567,7 +583,8 @@ git.repository({{name:"dep",url:"file://{}",commit:"{commit}",patches:{patches}}
     fs::create_dir(d.join("pkg")).unwrap();
     fs::write(
         d.join("pkg/BUILD.ts"),
-        r#"
+        r#"import { genRule } from "anvix/core";
+
 import {external} from "anvix/external";
 genRule({name:"copy",srcs:[external("dep").path("value")],tool:"cp",args:["{src:0}","{out}"],out:"copy"});
 "#,
@@ -652,7 +669,8 @@ fn external_archive_verifies_mirrors_strips_patches_and_globs() {
         fs::write(
             d.join("WORKSPACE.ts"),
             format!(
-                r#"
+                r#"import {{ workspace }} from "anvix/workspace";
+
 import {{http}} from "anvix/http";
 workspace({{name:"demo"}});
 http.archive({{
@@ -667,7 +685,8 @@ http.archive({{
     };
     fs::write(
         d.join("BUILD.ts"),
-        r#"
+        r#"import { genRule } from "anvix/core";
+
 import {external} from "anvix/external";
 const lib = external("lib");
 const files = lib.glob(["**/*.txt"], ["src/skip.txt"]);

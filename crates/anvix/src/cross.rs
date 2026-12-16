@@ -7,9 +7,48 @@ use graph::{Kind, Rule};
 pub struct Cross {
     pub target: String,
     pub zig: bool,
+    pub glibc: Option<String>,
 }
 
 impl Cross {
+    pub fn new(target: &str, zig: bool, glibc: Option<&str>) -> Result<Self> {
+        let (triple, suffix) = match target.split_once("-linux-gnu.") {
+            Some((prefix, version)) => (format!("{prefix}-linux-gnu"), Some(version)),
+            None => (target.to_owned(), None),
+        };
+        ensure!(
+            suffix.is_none() || glibc.is_none(),
+            "specify glibc only once"
+        );
+        let glibc = suffix.or(glibc);
+        if let Some(version) = glibc {
+            ensure!(
+                zig && triple.ends_with("-linux-gnu"),
+                "glibc requires --zig and a Linux GNU target"
+            );
+            let component = |s: &str| s.parse::<u16>().is_ok_and(|n| n.to_string() == s);
+            ensure!(
+                version
+                    .split_once('.')
+                    .is_some_and(|(major, minor)| major == "2" && component(minor)),
+                "invalid glibc version {version}: expected 2.MINOR, e.g. 2.35"
+            );
+        }
+        Ok(Self {
+            target: triple,
+            zig,
+            glibc: glibc.map(str::to_owned),
+        })
+    }
+
+    // Keep the Rust triple stable for BUILD.ts, Go, and package names.
+    pub fn backend_target(&self) -> String {
+        match &self.glibc {
+            Some(version) => format!("{}.{version}", self.target),
+            None => self.target.clone(),
+        }
+    }
+
     pub fn validate(&self, op: &str) -> Result<()> {
         ensure!(
             !matches!(op, "run" | "test"),
@@ -27,7 +66,7 @@ impl Cross {
     }
 
     pub fn zig_target(&self) -> String {
-        self.target
+        self.backend_target()
             .replacen("i686-", "x86-", 1)
             .replacen("riscv64gc-", "riscv64-", 1)
             .replacen("-unknown-", "-", 1)
@@ -68,7 +107,7 @@ impl Cross {
                     "{name}: Cargo target conflicts with --target {}",
                     self.target
                 );
-                o.target = Some(self.target.clone());
+                o.target = Some(self.backend_target());
             }
             Kind::CcBinary(cc) | Kind::CcTest(cc) | Kind::CcLibrary(cc) | Kind::CcShared(cc) => {
                 ensure!(

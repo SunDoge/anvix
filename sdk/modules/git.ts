@@ -1,3 +1,4 @@
+import { emit } from "anvix/internal";
 import type { SourceOptions } from "./external.ts";
 import type { Exact } from "./toolchain.ts";
 
@@ -18,6 +19,6 @@ export type GitRepository = SourceOptions &
 export const git = {
   repository<const T extends GitRepository>(options: Exact<GitRepository, T>) {
     const { name, patches, buildFile, ...source } = options;
-    __emit({ kind: "external", name, patches, buildFile, source: { ...source, kind: "git" } });
+    emit({ kind: "external", name, patches, buildFile, source: { ...source, kind: "git" } });
   },
 };

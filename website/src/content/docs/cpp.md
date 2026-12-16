@@ -10,9 +10,11 @@ anvix compdb hello --debug
 anvix clean hello
 ```
 
-在空目录中，`init` 创建 main.cpp、BUILD.ts、rules.ts 和 tsconfig.json。在已有源码的非 Cargo 目录中，只写构建声明和编辑器配置。已有同名文件时拒绝覆盖。`clean` 只清理本项目的 Anvix 动作缓存、CAS 和文件指纹，保留源码、Cargo target 和启动程序。
+在空目录中，`init` 创建 main.cpp、BUILD.ts 和 tsconfig.json。在已有源码的非 Cargo 目录中，只写构建声明和编辑器配置。已有同名文件时拒绝覆盖。`clean` 只清理本项目的 Anvix 动作缓存、CAS 和文件指纹，保留源码、Cargo target 和启动程序。
 
 ```ts
+import { glob } from "anvix/core";
+import { binary as ccBinary, library as ccLibrary, test as ccTest } from "anvix/cc";
 const math = ccLibrary({
   name: "math",
   srcs: glob(["math/**/*.cpp"], ["math/**/*_test.cpp"]),

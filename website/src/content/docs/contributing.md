@@ -22,6 +22,16 @@ title: 从源码构建 Anvix
 
 只构建 CLI 时，用 `./anvix build :anvix` 即可。直接运行 `./anvix build` 还会生成运行包、构建文档站并检查基准脚本。请先安装 mise，Anvix 会按 [WORKSPACE.ts](https://github.com/SunDoge/anvix/blob/main/WORKSPACE.ts) 指定的版本准备 Bun。保留 `rust-toolchain.toml` 是为了让 rustup 在首次编译 CLI 时就能选择相同的 Rust 版本。
 
+## 核心设计原则
+
+新增或修改规则、provider 时，用这三条原则评审公开 API。
+
+1. **显式**。用户选择工具、依赖和构建方式。例如用 `builder: zigbuild({ glibc: "2.35" })` 选择构建后端。普通 Cargo 规则不能因为出现 `glibc` 就切换后端。
+2. **明确**。每个 provider 定义自己的类型和配置。尽量让 TypeScript 在执行前拒绝非法组合，例如把 GPG 的 `armor` 传给 `codesign`。为非法组合添加类型检查失败的测试，运行时再校验宿主机是否具备所需工具。
+3. **可组合**。规则返回类型化的 `Artifact` 或 `Provider`，可用变量、函数和模块组合。例如把 `sign()` 返回的应用保存为 `signed`，让 ZIP 和 DMG 规则复用同一份签名结果，无需猜测产物路径。
+
+参见[交叉编译](/cross/)和[应用打包](/packaging/)。
+
 ## Rust 工作区
 
 各 crate 共享工作区版本，随 CLI 一起交付。

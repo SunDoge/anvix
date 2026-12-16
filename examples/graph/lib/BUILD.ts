@@ -1,3 +1,4 @@
+import { packageDefaults, genRule } from "anvix/core";
 import { library } from "anvix/cc";
 
 packageDefaults({ visibility: ["//visibility:private"] });

@@ -10,9 +10,11 @@ anvix compdb hello --debug
 anvix clean hello
 ```
 
-In an empty directory, `init` creates `main.cpp`, `BUILD.ts`, `rules.ts` and `tsconfig.json`. In an existing non-Cargo source directory it writes just the build declaration and editor files. It refuses to overwrite existing files. `clean` removes local action caches, content-addressed storage and fingerprints while preserving sources, Cargo outputs and the launcher.
+In an empty directory, `init` creates `main.cpp`, `BUILD.ts` and `tsconfig.json`. In an existing non-Cargo source directory it writes just the build declaration and editor files. It refuses to overwrite existing files. `clean` removes local action caches, content-addressed storage and fingerprints while preserving sources, Cargo outputs and the launcher.
 
 ```ts
+import { glob } from "anvix/core";
+import { binary as ccBinary, library as ccLibrary, test as ccTest } from "anvix/cc";
 const math = ccLibrary({
   name: "math",
   srcs: glob(["math/**/*.cpp"], ["math/**/*_test.cpp"]),

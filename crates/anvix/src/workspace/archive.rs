@@ -144,7 +144,14 @@ impl Archive {
         let mut errors = vec![];
         for url in &self.urls {
             let mut tmp = tempfile::NamedTempFile::new_in(root)?;
-            match fetch(url, tmp.as_file_mut()).and_then(|_| self.verify(tmp.path())) {
+            match fetch(
+                url,
+                tmp.as_file_mut(),
+                u64::MAX,
+                reqwest::redirect::Policy::default(),
+            )
+            .and_then(|_| self.verify(tmp.path()))
+            {
                 Ok(()) => {
                     tmp.persist(&dest)?;
                     return Ok(dest);
@@ -180,7 +187,18 @@ impl Archive {
     }
 }
 
-fn fetch(url: &str, out: &mut fs::File) -> Result<()> {
+pub(super) fn registry_bytes(url: &str, limit: u64) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    fetch(url, &mut bytes, limit, reqwest::redirect::Policy::none())?;
+    Ok(bytes)
+}
+
+fn fetch(
+    url: &str,
+    out: &mut (impl Write + Send),
+    mut remaining: u64,
+    redirects: reqwest::redirect::Policy,
+) -> Result<()> {
     let parsed = reqwest::Url::parse(url)?;
     if parsed.scheme() == "file" {
         let path = parsed
@@ -204,6 +222,7 @@ fn fetch(url: &str, out: &mut fs::File) -> Result<()> {
                     .build()?
                     .block_on(async {
                         let mut response = reqwest::Client::builder()
+                            .redirect(redirects)
                             .user_agent("anvix")
                             .timeout(std::time::Duration::from_secs(600))
                             .build()?
@@ -213,7 +232,15 @@ fn fetch(url: &str, out: &mut fs::File) -> Result<()> {
                             .map_err(|e| e.without_url())?
                             .error_for_status()
                             .map_err(|e| e.without_url())?;
+                        ensure!(
+                            response.status().is_success(),
+                            "unexpected HTTP status {}",
+                            response.status()
+                        );
                         while let Some(bytes) = response.chunk().await? {
+                            remaining = remaining
+                                .checked_sub(bytes.len() as u64)
+                                .context("download too large")?;
                             out.write_all(&bytes)?;
                         }
                         Ok(())

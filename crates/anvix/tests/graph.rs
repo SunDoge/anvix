@@ -66,7 +66,8 @@ fn strict_types_before_execution() {
     .unwrap();
     fs::write(
         dir.join("BUILD.ts"),
-        r#"
+        r#"import { genRule } from "anvix/core";
+
         import {name} from "./rules/name.ts";
         genRule({name,tool:"touch",args:["ran","{out}"],out:"marker"});
     "#,
@@ -79,7 +80,10 @@ fn strict_types_before_execution() {
         ("function f(x) {return x;}", "TS7006"),
         ("const s:string=null;", "TS2322"),
         ("const x: number[] = []; const n:number=x[0];", "TS2322"),
-        ("ccBinary({name:'x',srcs:[42]});", "TS2322"),
+        (
+            "import { binary as ccBinary } from 'anvix/cc';\nccBinary({name:'x',srcs:[42]});",
+            "TS2322",
+        ),
         ("// @ts-nocheck\nconst bad:string=1;", "forbidden"),
         ("// @ts-ignore\nconst bad:string=1;", "forbidden"),
         ("const value = ;", "TS"),
@@ -90,7 +94,11 @@ fn strict_types_before_execution() {
         assert!(!dir.join("ran").exists());
     }
     fs::remove_file(other).unwrap();
-    fs::write(dir.join("sub/BUILD.ts"), "ccTest({name:3,srcs:['t.cpp']});").unwrap();
+    fs::write(
+        dir.join("sub/BUILD.ts"),
+        "import { test as ccTest } from 'anvix/cc';\nccTest({name:3,srcs:['t.cpp']});",
+    )
+    .unwrap();
     assert!(cli(dir, &["check"], false).contains("TS2322"));
     assert!(cli(dir, &["build", "//..."], false).contains("TS2322"));
     assert!(!dir.join("ran").exists());
@@ -110,7 +118,8 @@ fn incremental_types_recheck_consumers_and_preserve_unaffected_outputs() {
     fs::write(&other, "export const suffix = 'end';").unwrap();
     fs::write(
         d.join("BUILD.ts"),
-        r#"
+        r#"import { genRule } from "anvix/core";
+
         import {name} from "./rules/name.ts";
         import {suffix} from "./rules/other.ts";
         const checked: string = name;
@@ -172,7 +181,8 @@ fn incremental_types_fall_back_after_corruption_and_check_global_declarations() 
     fs::write(&globals, "type Count = number;").unwrap();
     fs::write(
         d.join("BUILD.ts"),
-        r#"const n: Count = 1; genRule({name:"a",tool:"touch",args:["{out}"],out:"a"});"#,
+        r#"import { genRule } from "anvix/core";
+const n: Count = 1; genRule({name:"a",tool:"touch",args:["{out}"],out:"a"});"#,
     )
     .unwrap();
     cli(d, &["check"], true);
@@ -200,14 +210,16 @@ fn cross_package_diamond_and_cache() {
     fs::create_dir(dir.join("lib")).unwrap();
     fs::write(
         dir.join("lib/BUILD.ts"),
-        r#"
+        r#"import { genRule } from "anvix/core";
+
         genRule({name:"copy",tool:"cp",srcs:["data"],args:["{src:0}","{out}"],out:"data"});
     "#,
     )
     .unwrap();
     fs::write(
         dir.join("BUILD.ts"),
-        r#"
+        r#"import { genRule } from "anvix/core";
+
         for(const name of ["a","b"]) {
             genRule({name,tool:"cp",deps:["//lib:copy"],args:["{dep:0}","{out}"],out:name});
         }
@@ -250,7 +262,8 @@ fn analysis_errors() {
         fs::write(
             dir.join("BUILD.ts"),
             format!(
-                r#"
+                r#"import {{ genRule, type Label }} from "anvix/core";
+
             function rule(name:string,dep:Label) {{
                 genRule({{name,deps:[dep],tool:"touch",args:["{{out}}"],out:"x"}});
             }}
@@ -278,7 +291,11 @@ fn cargo_script_cannot_disable_checks() {
         "declare function build(x:any):void;",
     )
     .unwrap();
-    fs::write(dir.join("build.ts"), "build({bin:4,cpp:[]});").unwrap();
+    fs::write(
+        dir.join("build.ts"),
+        "import { build } from 'anvix/legacy';\nbuild({bin:4,cpp:[]});",
+    )
+    .unwrap();
     assert!(cli(dir, &["check"], false).contains("TS2322"));
 }
 
@@ -294,7 +311,8 @@ fn watch_only_recomputes_changed_branch() {
     let dir = tmp.path();
     fs::write(
         dir.join("BUILD.ts"),
-        r#"
+        r#"import { genRule } from "anvix/core";
+
         genRule({name:"source",tool:"cp",srcs:["data"],args:["{src:0}","{out}"],out:"copy"});
         genRule({name:"consumer",tool:"cp",deps:[":source"],args:["{dep:0}","{out}"],out:"result"});
         genRule({name:"other",tool:"touch",args:["{out}"],out:"other"});
@@ -359,7 +377,8 @@ fn cas_restores_sidecars_and_permissions_and_rejects_bad_blobs() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let tmp = tempdir().unwrap();
     let dir = tmp.path();
-    fs::write(dir.join("BUILD.ts"),r#"
+    fs::write(dir.join("BUILD.ts"),r#"import { genRule } from "anvix/core";
+
         for(const name of ["a","b"]){
             genRule({name, tool:"sh", args:["-c","cp data {out} && chmod 755 {out} && cp data {dir}/sidecar"],
                 srcs:["data"],out:"nested/program"});
@@ -415,7 +434,8 @@ fn fingerprints_survive_processes_and_detect_same_size_edits() {
     let input = dir.join("input");
     fs::write(
         dir.join("BUILD.ts"),
-        r#"
+        r#"import { genRule } from "anvix/core";
+
         genRule({name:"copy",tool:"cp",srcs:["input"],args:["{src:0}","{out}"],out:"result"});
     "#,
     )
@@ -484,7 +504,8 @@ fn bundle_checks_types_without_path_or_node() {
     cli(dir, &["bundle", "tools"], false);
     fs::write(
         dir.join("BUILD.ts"),
-        r#"ccTest({name:"ok",srcs:["test.cpp"]});"#,
+        r#"import { test as ccTest } from "anvix/cc";
+ccTest({name:"ok",srcs:["test.cpp"]});"#,
     )
     .unwrap();
     fs::rename(dir.join("tools/anvix"), dir.join("standalone")).unwrap();
@@ -523,7 +544,8 @@ fn embedded_compiler_isolated_inputs_and_explicit_tool_action() {
     fs::write(d.join("outside.ts"), "export const name = 'bad';").unwrap();
     fs::write(d.join("BUILD.ts"), r#"import {name} from "./outside.ts";"#).unwrap();
     assert!(cli(d, &["check"], false).contains("TS2307"));
-    fs::write(d.join("BUILD.ts"), r#"
+    fs::write(d.join("BUILD.ts"), r#"import { genRule } from "anvix/core";
+
         genRule({name:"script", tool:"tsrs", srcs:["script.ts"], out:"script.js",
             args:["--ignoreConfig","--strict","--noEmitOnError","--target","ES2022","--lib","ES2022","--outDir","{dir}","{src:0}"]});
     "#).unwrap();
@@ -546,7 +568,9 @@ fn native_targets_globs_headers_profiles_and_compdb() {
     fs::create_dir_all(d.join("lib/include")).unwrap();
     fs::write(
         d.join("lib/BUILD.ts"),
-        r#"
+        r#"import { glob } from "anvix/core";
+import { library as ccLibrary } from "anvix/cc";
+
         ccLibrary({name:"math",srcs:glob(["**/*.c"],["ignore.c"]),publicIncludes:["include"]});
     "#,
     )
@@ -562,7 +586,8 @@ fn native_targets_globs_headers_profiles_and_compdb() {
     fs::write(d.join("lib/other.c"), "int extra(void){return 5;}").unwrap();
     fs::write(
         d.join("BUILD.ts"),
-        r#"
+        r#"import { binary as ccBinary, shared as ccShared } from "anvix/cc";
+
         const api=ccShared({name:"api",srcs:["api.cpp"],deps:["//lib:math"]});
         ccBinary({name:"hello",srcs:["main.cpp"],standard:"c++20",deps:[api]});
     "#,
@@ -616,7 +641,8 @@ fn sdk_providers_actions_and_uncached_tests() {
     let tmp = tempdir().unwrap();
     let d = tmp.path();
     fs::write(d.join("input"), "hello").unwrap();
-    let script = r#"
+    let script = r#"import { commandTest, rule, type Artifact } from "anvix/core";
+
         const copy=rule<{name:string;source:string},{file:Artifact}>({
           implementation(ctx,opts){
             const out=ctx.declareFile("text");
@@ -670,7 +696,9 @@ fn cargo_product_is_reusable_as_a_tool() {
     .unwrap();
     fs::write(
         d.join("BUILD.ts"),
-        r#"
+        r#"import { glob, genRule } from "anvix/core";
+import { binary as cargoBinary } from "anvix/cargo";
+
         const writer=cargoBinary({name:"generate",bin:"writer",srcs:glob(["src/**/*.rs"])});
         genRule({name:"result",tool:writer,args:["{out}"],out:"data"});
     "#,
@@ -804,7 +832,9 @@ fn cargo_rules_select_features_tests_and_native_dependencies() {
     let script = d.join("BUILD.ts");
     fs::write(
         &script,
-        r#"
+        r#"import { library as ccLibrary } from "anvix/cc";
+import { binary as cargoBinary, test as cargoTest } from "anvix/cargo";
+
     const native=ccLibrary({name:"native",srcs:["native.cpp"]});
     cargoBinary({name:"tool",package:"demo",features:["extra"],profile:"dev",deps:[native]});
     cargoTest({name:"suite",test:"example"});
@@ -813,9 +843,19 @@ fn cargo_rules_select_features_tests_and_native_dependencies() {
     .unwrap();
     assert!(cli(d, &["run", ":tool"], true).contains("ffi=42"));
     assert!(cli(d, &["test", ":suite", "--debug"], true).contains("test works ... ok"));
-    fs::write(&script, r#"cargoBinary({name:"bad",bin:"missing"});"#).unwrap();
+    fs::write(
+        &script,
+        r#"import { binary as cargoBinary } from "anvix/cargo";
+cargoBinary({name:"bad",bin:"missing"});"#,
+    )
+    .unwrap();
     assert!(cli(d, &["check"], false).contains("unknown binary"));
-    fs::write(script, r#"cargoBinary({name:"bad",features:[42]});"#).unwrap();
+    fs::write(
+        script,
+        r#"import { binary as cargoBinary } from "anvix/cargo";
+cargoBinary({name:"bad",features:[42]});"#,
+    )
+    .unwrap();
     cli(d, &["check"], false);
 }
 
@@ -897,7 +937,8 @@ build-backend="uv_build"
     assert!(invoke(&["run", ":greet"], true).contains("from libdemo"));
     invoke(&["init"], true);
     invoke(&["check"], true);
-    fs::write(d.join("BUILD.ts"),r#"
+    fs::write(d.join("BUILD.ts"),r#"import { test as uvTest, run as uvRun, wheel as uvWheel } from "anvix/uv";
+
     uvRun({name:"go",package:"app",args:["python","main.py"],locked:true,groups:["dev"]});
     uvTest({name:"fail",package:"app",args:["python","-c","raise SystemExit(1)"]});
     const wheel=uvWheel({name:"dist",package:"libdemo"});
@@ -906,7 +947,12 @@ build-backend="uv_build"
     assert!(invoke(&["run", ":go", "--", "typed"], true).contains("got: typed"));
     invoke(&["test", ":fail"], false);
     invoke(&["test", ":artifact"], true);
-    fs::write(d.join("BUILD.ts"), r#"uvRun({name:"bad",args:[false]});"#).unwrap();
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"import { run as uvRun } from "anvix/uv";
+uvRun({name:"bad",args:[false]});"#,
+    )
+    .unwrap();
     invoke(&["check"], false);
 }
 
@@ -915,7 +961,8 @@ fn published_sdk_tracks_only_the_declared_interface() {
     let tmp = tempdir().unwrap();
     let d = tmp.path();
     let script = d.join("BUILD.ts");
-    fs::write(&script,r#"
+    fs::write(&script,r#"import { genRule } from "anvix/core";
+
         const sdk=genRule({name:"sdk",tool:"sh",srcs:["header","note"],out:"sdk/ready",
             args:["-c","mkdir {dir}/sdk/include && cp header {dir}/sdk/include/api.h && cp note {dir}/sdk/log && touch {out}"],
             publish:["include"]});
@@ -983,7 +1030,8 @@ fn daemon_rechecks_inputs_outputs_and_types() {
     let tmp = tempdir().unwrap();
     let d = tmp.path();
     let script = d.join("BUILD.ts");
-    let rules = r#"genRule({name:"sdk",tool:"sh",srcs:["header"],out:"sdk/ready",
+    let rules = r#"import { genRule } from "anvix/core";
+genRule({name:"sdk",tool:"sh",srcs:["header"],out:"sdk/ready",
         args:["-c","mkdir {dir}/sdk/include && cp header {dir}/sdk/include/api.h && touch {out}"],
         publish:["include"]});"#;
     fs::write(&script, rules).unwrap();
@@ -1076,7 +1124,8 @@ fn native_cargo_root_is_mutable_and_dependencies_stay_snapshotted() {
     fs::write(&src, "fn main() {}").unwrap();
     fs::write(
         d.join("BUILD.ts"),
-        r#"
+        r#"import { binary as cargoBinary } from "anvix/cargo";
+
         cargoBinary({name:"tool",bin:"hello"});
         cargoBinary({name:"hello",bin:"hello",deps:[":tool"]});
     "#,
@@ -1120,7 +1169,8 @@ fn build_traces_capture_cache_failures_and_daemon_requests() {
     };
     fs::write(
         d.join("BUILD.ts"),
-        r#"
+        r#"import { genRule } from "anvix/core";
+
         genRule({name:"hello",tool:"sh",args:["-c","echo sensitive-args > {out}"],out:"hi"});
     "#,
     )
@@ -1191,7 +1241,7 @@ fn trace_storage_is_optional_bounded_and_best_effort() {
     let d = tmp.path();
     fs::write(
         d.join("BUILD.ts"),
-        "genRule({name:'ok',tool:'touch',args:['{out}'],out:'done'});",
+        "import { genRule } from 'anvix/core';\ngenRule({name:'ok',tool:'touch',args:['{out}'],out:'done'});",
     )
     .unwrap();
     let build = |enabled: &str| {
@@ -1234,7 +1284,11 @@ fn cross_plan_configures_backends_and_rejects_conflicts() {
     .unwrap();
     fs::write(
         d.join("BUILD.ts"),
-        r#"
+        r#"import { toolBuild } from "anvix/core";
+import { binary as cargoBinary } from "anvix/cargo";
+import { binary as goBinary } from "anvix/go";
+import { binary as zigBinary } from "anvix/zig";
+
         cargoBinary({name:"rust",bin:"demo"});
         cargoBinary({name:"pinned",bin:"demo",target:"wasm32-wasip1"});
         goBinary({name:"go"});
@@ -1265,6 +1319,53 @@ fn cross_plan_configures_backends_and_rejects_conflicts() {
         nodes["//:zig"]["args"].as_array().unwrap().last().unwrap(),
         "aarch64-linux-gnu"
     );
+    let versioned = "aarch64-unknown-linux-gnu.2.35";
+    for flags in [vec![triple, "--glibc", "2.35"], vec![versioned]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_anvix"))
+            .current_dir(d)
+            .args(["plan", "--zig", "--target"])
+            .args(flags)
+            .args([":rust", ":go", ":zig"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let plan: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let nodes = &plan["nodes"];
+        assert_eq!(nodes["//:rust"]["target"], versioned);
+        assert_eq!(nodes["//:rust"]["cross"]["target"], triple);
+        assert_eq!(nodes["//:go"]["env"]["GOOS"], "linux");
+        assert_eq!(
+            nodes["//:zig"]["args"].as_array().unwrap().last().unwrap(),
+            "aarch64-linux-gnu.2.35"
+        );
+    }
+    for (target, version) in [
+        (triple, "2.35.1"),
+        (triple, "abc"),
+        ("aarch64-unknown-linux-musl", "2.35"),
+        ("x86_64-pc-windows-gnu", "2.35"),
+        (versioned, "2.35"),
+    ] {
+        assert!(
+            cli(
+                d,
+                &[
+                    "plan", "--target", target, "--zig", "--glibc", version, ":rust"
+                ],
+                false
+            )
+            .contains("glibc")
+        );
+    }
+    cli(
+        d,
+        &["plan", "--target", triple, "--glibc", "2.35", ":rust"],
+        false,
+    );
     assert!(cli(d, &["build", "--target", triple, ":pinned"], false).contains("conflicts"));
     assert!(cli(d, &["build", "--target", triple, ":unsupported"], false).contains("{target}"));
     cli(d, &["build", "--target", "../bad", ":rust"], false);
@@ -1274,12 +1375,83 @@ fn cross_plan_configures_backends_and_rejects_conflicts() {
 }
 
 #[test]
+fn explicit_zigbuild_owns_the_glibc_setting() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    fs::create_dir(d.join("src")).unwrap();
+    fs::write(d.join("src/main.rs"), "fn main() {}").unwrap();
+    fs::write(
+        d.join("Cargo.toml"),
+        "[package]\nname='demo'\nversion='0.1.0'\n",
+    )
+    .unwrap();
+    let script = d.join("BUILD.ts");
+    fs::write(
+        &script,
+        r#"
+        import { rust } from "anvix/rust";
+        import { zigbuild } from "anvix/cargo";
+        rust.binary({ name: "demo", target: "x86_64-unknown-linux-gnu", builder: zigbuild({ glibc: "2.35" }) });
+    "#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_anvix"))
+        .current_dir(d)
+        .args(["plan", ":demo"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let plan: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let node = &plan["nodes"]["//:demo"];
+    assert_eq!(node["cross"]["zig"], true);
+    assert_eq!(node["builder"]["glibc"], "2.35");
+    assert_eq!(node["target"], "x86_64-unknown-linux-gnu.2.35");
+    assert!(
+        cli(
+            d,
+            &[
+                "plan",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--zig",
+                "--glibc",
+                "2.31",
+                ":demo"
+            ],
+            false
+        )
+        .contains("conflicts")
+    );
+    fs::write(
+        &script,
+        r#"import { binary as cargoBinary } from "anvix/cargo";
+cargoBinary({ name: "demo", glibc: "2.35" });"#,
+    )
+    .unwrap();
+    cli(d, &["check"], false);
+    fs::write(
+        &script,
+        r#"import { binary as cargoBinary } from "anvix/cargo";
+import { zigbuild } from "anvix/cargo";
+        cargoBinary({ name: "demo", builder: zigbuild({glibc: "latest"}) });"#,
+    )
+    .unwrap();
+    cli(d, &["check"], false);
+}
+
+#[test]
 fn cross_host_tools_and_cache_survive_daemon_target_switches() {
     let tmp = tempdir().unwrap();
     let d = tmp.path();
-    fs::write(d.join("BUILD.ts"),r#"
+    fs::write(d.join("BUILD.ts"),r#"import { genRule } from "anvix/core";
+
+      import {config,target} from "anvix/platform";
       const hostTool=genRule({name:"tool",tool:"sh",
-          args:["-c", "printf '#!/bin/sh\\necho "+(__target ?? "host")+" > \"$1\"\\n' > {out} && chmod +x {out}"],out:"tool"});
+          args:["-c", "printf '#!/bin/sh\\necho "+(config.cross ? target.triple : "host")+" > \"$1\"\\n' > {out} && chmod +x {out}"],out:"tool"});
       genRule({name:"generated",tool:hostTool,args:["{out}"],out:"result"});
       genRule({name:"stamp",tool:"sh",args:["-c","echo {target} > {out}"],out:"triple"});
     "#).unwrap();
@@ -1352,7 +1524,12 @@ fn cross_arm64_artifacts() {
     fs::write(d.join("lib.cpp"), "int cpp(){return 42;}").unwrap();
     fs::write(
         d.join("BUILD.ts"),
-        r#"
+        r#"import { genRule } from "anvix/core";
+import { binary as ccBinary, library as ccLibrary } from "anvix/cc";
+import { binary as cargoBinary } from "anvix/cargo";
+import { binary as goBinary } from "anvix/go";
+import { binary as zigBinary } from "anvix/zig";
+
         const generator=ccBinary({name:"generator",srcs:["generator.c"]});
         const generated=genRule({name:"source",tool:generator,args:["{out}"],out:"answer.c"});
         const lib=ccLibrary({name:"answer",srcs:[],deps:[generated]});
@@ -1424,7 +1601,8 @@ fn daemon_depfiles_track_shadowing_transitive_headers_and_objects() {
     fs::create_dir(dir.join("inc")).unwrap();
     fs::write(
         dir.join("BUILD.ts"),
-        r#"ccBinary({name:"hello",includes:["inc"],srcs:["main.c","other.c"]});"#,
+        r#"import { binary as ccBinary } from "anvix/cc";
+ccBinary({name:"hello",includes:["inc"],srcs:["main.c","other.c"]});"#,
     )
     .unwrap();
     fs::write(
@@ -1519,7 +1697,12 @@ fn daemon_cargo_dep_info_and_dynamic_fallback() {
 fn daemon_batches_revalidate_inputs_and_directory_moves() {
     let tmp = tempdir().unwrap();
     let dir = tmp.path();
-    fs::write(dir.join("BUILD.ts"), r#"genRule({name:"copy",tool:"cp",srcs:glob(["src/**/*.txt"]),args:["{src:0}","{out}"],out:"data"});"#).unwrap();
+    fs::write(
+        dir.join("BUILD.ts"),
+        r#"import { glob, genRule } from "anvix/core";
+genRule({name:"copy",tool:"cp",srcs:glob(["src/**/*.txt"]),args:["{src:0}","{out}"],out:"data"});"#,
+    )
+    .unwrap();
     let src = dir.join("src");
     fs::create_dir(&src).unwrap();
     for i in 0..520 {
@@ -1548,7 +1731,8 @@ fn scheduler_shares_jobs_with_nested_make_and_respects_job_changes() {
     let dir = tmp.path();
     fs::write(
         dir.join("BUILD.ts"),
-        r#"
+        r#"import { toolBuild } from "anvix/core";
+
         toolBuild({name:"nested",tool:"make",args:["--no-print-directory","all"]});
         for (let i = 0; i < 4; i++) {
             toolBuild({name:"peer"+i,tool:"sh",args:["work"]});
@@ -1599,7 +1783,8 @@ fn single_job_handles_nested_rayon_and_recovers_after_failure() {
     let dir = tmp.path();
     fs::write(
         dir.join("BUILD.ts"),
-        r#"ccBinary({name:"x",srcs:["a.c","b.c"]});"#,
+        r#"import { binary as ccBinary } from "anvix/cc";
+ccBinary({name:"x",srcs:["a.c","b.c"]});"#,
     )
     .unwrap();
     fs::write(dir.join("a.c"), "int f(void); int main(void){return f();}").unwrap();
@@ -1632,7 +1817,8 @@ fn js_workspace_expands_pnpm_filters_and_affected_closure() {
     let d = tmp.path();
     fs::write(
         d.join("BUILD.ts"),
-        r#"const ws = jsWorkspace();
+        r#"import { jsWorkspace } from "anvix/workspace";
+const ws = jsWorkspace();
         const build = ws.task("build", {topological: true, outputs: ["dist/**"]});
         ws.task("test", {deps: [build]});
     "#,
@@ -1752,7 +1938,7 @@ fn js_tasks_validate_types_cycles_and_output_paths() {
     ] {
         fs::write(
             d.join("BUILD.ts"),
-            format!("const ws = jsWorkspace(); {tasks}"),
+            format!("import {{ jsWorkspace }} from 'anvix/workspace';\nconst ws = jsWorkspace(); {tasks}"),
         )
         .unwrap();
         let result = cli(d, &["check"], false);
@@ -1776,7 +1962,9 @@ fn workspace_handles_compose_with_native_rules_and_typed_helpers() {
     .unwrap();
     fs::write(
         d.join("rules/web.ts"),
-        r#"
+        r#"import { type Artifact } from "anvix/core";
+import { type WorkspaceTask, type JsWorkspace } from "anvix/workspace";
+
         export function web(ws: JsWorkspace, sdk: Artifact): WorkspaceTask {
             const outputs = ["dist/**"] as const;
             return ws.task("build", {outputs}).dependsOn(sdk);
@@ -1786,7 +1974,9 @@ fn workspace_handles_compose_with_native_rules_and_typed_helpers() {
     .unwrap();
     fs::write(
         d.join("BUILD.ts"),
-        r#"
+        r#"import { genRule } from "anvix/core";
+import { jsWorkspace } from "anvix/workspace";
+
         import {web} from "./rules/web.ts";
         const ws = jsWorkspace();
         const sdk = genRule({name:"sdk", tool:"touch", args:["{out}"], out:"sdk.h"});
@@ -1845,10 +2035,7 @@ fn editor_projects_are_isolated_and_preserve_user_files() {
     assert!(output.contains("Checked 2"));
     assert_eq!(fs::read_to_string(&config).unwrap(), custom);
     assert_eq!(fs::read_to_string(app.join("rules.ts")).unwrap(), "old");
-    let sdk = fs::read_to_string(root.join(".anvix/editor/rules.ts")).unwrap();
-    for &(_, source) in anvix_runtime::sdk::SOURCES {
-        assert!(sdk.contains(source));
-    }
+    assert!(!root.join(".anvix/editor/rules.ts").exists());
     for &(file, source) in anvix_runtime::sdk::MODULES {
         assert_eq!(
             fs::read_to_string(root.join(".anvix/editor/modules").join(file)).unwrap(),
@@ -1857,10 +2044,7 @@ fn editor_projects_are_isolated_and_preserve_user_files() {
     }
     let child = app.join("lib/tsconfig.json");
     let value: serde_json::Value = serde_json::from_slice(&fs::read(&child).unwrap()).unwrap();
-    assert_eq!(
-        value["files"],
-        serde_json::json!(["BUILD.ts", "../../.anvix/editor/rules.ts"])
-    );
+    assert_eq!(value["files"], serde_json::json!(["BUILD.ts"]));
     assert_eq!(
         value["compilerOptions"]["paths"]["anvix/*"],
         serde_json::json!(["../../.anvix/editor/modules/*.ts"])
@@ -1939,14 +2123,16 @@ fn affected_selects_transitive_consumers_and_keeps_unchanged_dependencies() {
     fs::create_dir(dir.join("lib")).unwrap();
     fs::write(
         dir.join("lib/BUILD.ts"),
-        r#"
+        r#"import { genRule } from "anvix/core";
+
         genRule({name:"source",srcs:["in"],tool:"cp",args:["{src:0}","{out}"],out:"result"});
     "#,
     )
     .unwrap();
     fs::write(dir.join("lib/in"), "one").unwrap();
     fs::write(dir.join("other"), "unchanged").unwrap();
-    fs::write(dir.join("BUILD.ts"), r#"
+    fs::write(dir.join("BUILD.ts"), r#"import { commandTest, genRule } from "anvix/core";
+
         const other = genRule({ name:"other",srcs:["other"],tool:"cp",args:["{src:0}","{out}"],out:"result"});
         const app = genRule({ name:"app",deps:["//lib:source",other],tool:"cp",args:["{dep:0}","{out}"],out:"result"});
         commandTest({name:"check",deps:[app],tool:"true",args:[]});
@@ -1990,7 +2176,8 @@ fn shared_cache_restores_across_worktrees_and_rejects_corruption() {
         let dir = tmp.path().join(name);
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("input"), input).unwrap();
-        fs::write(dir.join("BUILD.ts"),r#"
+        fs::write(dir.join("BUILD.ts"),r#"import { genRule } from "anvix/core";
+
             const a = genRule({name:"seed",srcs:["input"],tool:"cp",args:["{src:0}","{out}"],out:"data"});
             genRule({name:"copy",deps:[a],tool:"cp",args:["{dep:0}","{out}"],out:"sub/data"});
         "#).unwrap();
@@ -2070,7 +2257,8 @@ fn cargo_external_sources_follow_patches_without_a_bootstrap_script() {
     fs::write(
         d.join("WORKSPACE.ts"),
         format!(
-            r#"
+            r#"import {{ workspace }} from "anvix/workspace";
+
 import {{git}} from "anvix/git";
 workspace({{name:"demo"}});
 git.repository({{name:"dep",url:"file://{}",commit:"{sha}",patches:["dep.patch"]}});
@@ -2087,9 +2275,19 @@ git.repository({{name:"dep",url:"file://{}",commit:"{sha}",patches:["dep.patch"]
     )
     .unwrap();
     let script = d.join("BUILD.ts");
-    fs::write(&script, r#"cargoWorkspace({externalSources:["missing"]});"#).unwrap();
+    fs::write(
+        &script,
+        r#"import { workspace as cargoWorkspace } from "anvix/cargo";
+cargoWorkspace({externalSources:["missing"]});"#,
+    )
+    .unwrap();
     assert!(cli(d, &["check"], false).contains("unknown external source missing"));
-    fs::write(&script, r#"cargoWorkspace({externalSources:["dep"]});"#).unwrap();
+    fs::write(
+        &script,
+        r#"import { workspace as cargoWorkspace } from "anvix/cargo";
+cargoWorkspace({externalSources:["dep"]});"#,
+    )
+    .unwrap();
     let patch = |n| {
         fs::write(d.join("dep.patch"),format!("diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-pub const VALUE:u8=1;\n+pub const VALUE:u8={n};\n")).unwrap()
     };
@@ -2124,7 +2322,8 @@ fn affected_reindexes_alias_and_file_group_edges_after_pruning() {
     let d = tmp.path();
     fs::write(
         d.join("BUILD.ts"),
-        r#"
+        r#"import { alias, fileGroup } from "anvix/core";
+
 fileGroup({ name: "abandoned", srcs: ["unused"] });
 const source = fileGroup({ name: "source", srcs: ["input"] });
 const published = alias({ name: "published", actual: source });
@@ -2155,7 +2354,9 @@ fileGroup({ name: "output", srcs: [published, published] });
 fn explicit_non_cargo_build_defers_metadata_but_still_checks_types() {
     let tmp = tempdir().unwrap();
     let d = tmp.path();
-    let rules = r#"
+    let rules = r#"import { alias, genRule } from "anvix/core";
+import { binary as cargoBinary } from "anvix/cargo";
+
         genRule({name:"media",tool:"touch",out:"media",args:["{out}"]});
         const player=cargoBinary({name:"player",bin:"player",deps:[":media"]});
         alias({name:"launcher",actual:player});
@@ -2212,7 +2413,9 @@ fn main(){
     .unwrap();
     fs::write(dir.join("message"), "one").unwrap();
     fs::write(dir.join("data"), "sdk").unwrap();
-    let rules = r#"
+    let rules = r#"import { genRule } from "anvix/core";
+import { binary as cargoBinary } from "anvix/cargo";
+
 const sdk=genRule({name:"sdk",tool:"cp",srcs:["data"],args:["data","{out}"],out:"sdk"});
 cargoBinary({name:"runner",freshness:"depInfo",deps:[sdk],env:{SDK:"{dep:0}",CARGO_TARGET_DIR:".anvix/cargo"}});
 "#;
@@ -2275,7 +2478,8 @@ fn verified_trees_recheck_directory_entries_modes_and_manifest() {
     use std::os::unix::fs::PermissionsExt;
     let tmp = tempdir().unwrap();
     let d = tmp.path();
-    fs::write(d.join("BUILD.ts"),r#"genRule({name:"tree",tool:"sh",srcs:[],out:"ready",args:["-c","mkdir {dir}/lib && echo abc > {dir}/lib/data && chmod 644 {dir}/lib/data && touch {out}"]});"#).unwrap();
+    fs::write(d.join("BUILD.ts"),r#"import { genRule } from "anvix/core";
+genRule({name:"tree",tool:"sh",srcs:[],out:"ready",args:["-c","mkdir {dir}/lib && echo abc > {dir}/lib/data && chmod 644 {dir}/lib/data && touch {out}"]});"#).unwrap();
     let build = || cli(d, &["build", ":tree"], true);
     let first = build();
     let output = output_path(&first, "//:tree");

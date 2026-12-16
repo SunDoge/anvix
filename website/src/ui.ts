@@ -11,6 +11,10 @@ const zh = {
   copy: "复制安装命令",
   copied: "已复制",
   manual: "请手动复制命令",
+  principles: "核心设计原则",
+  explicit: ["显式", "由用户选择工具、依赖和构建方式。任何参数都不应暗中切换构建后端。"],
+  clear: ["明确", "每个 provider 定义自己的类型和配置，尽量在 TypeScript 类型检查时拒绝非法组合。"],
+  composable: ["可组合", "规则返回类型化的 Artifact 或 Provider，用变量、函数和模块组合这些值。"],
   guides: "探索指南",
   projects: "按项目开始",
   typescript: ["TypeScript 构建脚本", "用类型检查发现配置错误，把可复用的构建规则拆成模块。"],
@@ -25,6 +29,19 @@ const zh = {
 const en: {
   [K in keyof typeof zh]: (typeof zh)[K] extends string ? string : readonly [string, string];
 } = {
+  principles: "Core design principles",
+  explicit: [
+    "Explicit",
+    "You choose the tools, dependencies, and build method. An option must never silently switch backends.",
+  ],
+  clear: [
+    "Clear",
+    "Each provider defines its own types and options so TypeScript can catch invalid combinations early.",
+  ],
+  composable: [
+    "Composable",
+    "Combine typed Artifact or Provider values returned by rules using variables, functions, and modules.",
+  ],
   nav: "Main navigation",
   start: "Guides",
   cli: "CLI reference",

@@ -17,6 +17,25 @@ anvix build --debug --cargo-native --target aarch64-unknown-linux-gnu --zig :app
 
 `--target=TRIPLE` also works. The platform appears in plans, traces and C/C++ compile_commands.json. Watch mode retains the selection. Omitting the flag preserves rule defaults. With `--target`, `run` and `test` refuse execution. Use a target device or emulator. Migrate lowercase build.ts projects to BUILD.ts or Cargo discovery.
 
+## Linux glibc baseline
+
+Set the glibc baseline for a Rust binary or library in `BUILD.ts`. Select a Linux GNU target in the rule or via `--target`. Select cargo-zigbuild explicitly. Only its builder options accept `glibc`.
+
+```ts
+import { zigbuild } from "anvix/cargo";
+import { rust } from "anvix/rust";
+
+rust.binary({
+  name: "demo",
+  target: "x86_64-unknown-linux-gnu",
+  builder: zigbuild({ glibc: "2.35" }),
+});
+```
+
+For one-off builds use `anvix build --target x86_64-unknown-linux-gnu --zig --glibc 2.35` or `--target x86_64-unknown-linux-gnu.2.35 --zig`. The CLI baseline also applies to Zig and Zig C/C++ and must agree with rule settings. For multi-platform projects condition the setting on `target.os === "linux" && target.abi === "gnu"`. Check prebuilt shared libraries separately.
+
+## Backend behavior
+
 | Rule  | Behavior                                                                                                                                                                                                                                                          |
 | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Cargo | Passes `--target` to Cargo and rejects conflicting rule targets. `--zig` uses cargo-zigbuild and still locates artifacts via Cargo JSON.                                                                                                                          |
@@ -25,14 +44,25 @@ anvix build --debug --cargo-native --target aarch64-unknown-linux-gnu --zig :app
 | Go    | `goBinary` and discovered projects set GOOS, GOARCH and CGO_ENABLED=0 from the triple. Only pure Go cross-builds work.                                                                                                                                            |
 | Zig   | `zigBinary` passes `-target` and build.zig projects receive `-Dtarget`. For example, aarch64-unknown-linux-gnu maps to aarch64-linux-gnu.                                                                                                                         |
 
-In BUILD.ts, `__host` identifies the machine running Anvix. `__target` has type `string | undefined`. Here the generator builds and runs on the host, then its generated C source compiles for the target.
+## Host and target platforms
+
+Import read-only values from `anvix/platform` in `BUILD.ts` or a rule module. Run `anvix tsconfig` after upgrading to refresh editor completion.
+
+- `host` describes the platform running Anvix. `target` follows the graph's `--target` selection and defaults to `host`. Both expose `os`, `arch`, `abi` and the complete `triple`. For example, `x86_64-pc-windows-gnu` has OS `windows` and ABI `gnu`.
+- `config.profile` is `debug` or `release`. `config.package` is the package path. `config.cross` records an explicit `--target`, even when it matches the host. `config.zig` reflects the CLI flag. A rule's own builder or target does not change these values.
+
+The generator builds and runs on the host. Its generated C source compiles for the target.
 
 ```ts
+import { genRule } from "anvix/core";
+import { binary as ccBinary, library as ccLibrary } from "anvix/cc";
+import { config, host, target } from "anvix/platform";
+
 const generator = ccBinary({ name: "generator", srcs: ["generator.c"] });
 const generated = genRule({
   name: "source",
   tool: generator,
-  args: ["{out}", __target ?? __host.arch],
+  args: ["{out}", config.cross ? target.triple : host.arch],
   out: "generated.c",
 });
 ccLibrary({ name: "core", srcs: [], deps: [generated] });
@@ -57,7 +87,7 @@ rustup target add x86_64-pc-windows-gnu aarch64-apple-darwin x86_64-apple-darwin
 ./anvix build --target aarch64-unknown-linux-gnu --zig //release:archive
 ```
 
-Use `:anvix` for just the executable. For `//release:archive`, Anvix builds a host packaging tool that runs `bundle --binary` to copy the target executable and license. The last line prints the cache path to `anvix-<triple>.tar.gz`. Releases build native Linux x86_64 and all four cross-builds on one Ubuntu runner.
+Use `:anvix` for just the executable. For `//release:archive`, Anvix builds a host packaging tool that runs `bundle --binary` to copy the target executable and license. The last line prints the cache path to `anvix-<triple>.tar.gz`. Both Linux releases use the glibc baseline declared in the root `BUILD.ts`.
 
 macOS and Windows support is experimental. Both run in the foreground by default and reject explicit Linux daemon requests. Windows manages services with Job Objects and rehashes files to verify caches. Linux retains inotify, reflink and daemon optimizations.
 

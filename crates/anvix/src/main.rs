@@ -20,7 +20,7 @@ mod uv;
 mod workspace;
 
 use anvix_cache::{self as cache, action, fingerprint, key};
-use anvix_package::{archive, runtime as runtime_libs};
+use anvix_package::{archive, archive::signing, runtime as runtime_libs};
 use anvix_platform as platform;
 use anvix_platform::{files, files::safe};
 use anvix_runtime::sdk;
@@ -226,14 +226,12 @@ fn asset(a: &Asset) -> Result<PathBuf> {
     }
 }
 fn init_graph(script: &str) -> Result<()> {
-    let mut config: serde_json::Value = serde_json::from_str(sdk::TEMPLATE)?;
-    config["include"] = serde_json::json!(["BUILD.ts", "rules.ts", "rules/**/*.ts"]);
-    config["compilerOptions"]["noEmit"] = true.into();
-    create_files([
-        ("BUILD.ts", script),
-        ("rules.ts", sdk::RULES),
-        ("tsconfig.json", &serde_json::to_string_pretty(&config)?),
-    ])
+    ensure!(
+        !Path::new("tsconfig.json").exists(),
+        "refusing to overwrite tsconfig.json"
+    );
+    create_files([("BUILD.ts", script)])?;
+    editor::generate(Path::new("."), true)
 }
 fn init() -> Result<()> {
     if projects::implicit(Path::new(".")) {
@@ -244,7 +242,7 @@ fn init() -> Result<()> {
         )?);
     }
     if uv::implicit(Path::new(".")) {
-        return init_graph("uvWorkspace();\n");
+        return init_graph("import { workspace } from 'anvix/uv';\nworkspace();\n");
     }
     if !Path::new("Cargo.toml").exists() {
         let name = env::current_dir()?
@@ -255,7 +253,10 @@ fn init() -> Result<()> {
             .to_owned();
         let empty = fs::read_dir(".")?.next().is_none();
         let script = format!(
-            r#"ccBinary({{
+            r#"import {{ binary }} from "anvix/cc";
+import {{ glob }} from "anvix/core";
+
+binary({{
   name: "{name}",
   srcs: glob(["**/*.c", "**/*.cc", "**/*.cpp", "**/*.cxx"]),
 }});
@@ -281,10 +282,10 @@ fn init() -> Result<()> {
         || bins.len() != 1
         || packages[0].manifest_path.as_std_path() != Path::new("Cargo.toml").canonicalize()?
     {
-        return init_graph("cargoWorkspace();\n");
+        return init_graph("import { workspace } from 'anvix/cargo';\nworkspace();\n");
     }
     let script = format!(
-        "build({{\n  bin: {},\n  cpp: [],\n  assets: {{}}\n}});\n",
+        "import {{ build }} from 'anvix/legacy';\n\nbuild({{\n  bin: {},\n  cpp: [],\n  assets: {{}}\n}});\n",
         serde_json::to_string(&bins[0].name)?
     );
     let files = [
@@ -294,7 +295,7 @@ fn init() -> Result<()> {
     ];
     create_files(files)
 }
-fn create_files(files: [(&str, &str); 3]) -> Result<()> {
+fn create_files<const N: usize>(files: [(&str, &str); N]) -> Result<()> {
     for (path, _) in files {
         ensure!(!Path::new(path).exists(), "refusing to overwrite {path}");
     }
@@ -303,8 +304,8 @@ fn create_files(files: [(&str, &str); 3]) -> Result<()> {
         fs::File::create_new(path)?.write_all(body.as_bytes())?;
     }
     println!(
-        "Created {}, {} and {}. Add .anvix/ to .gitignore.",
-        files[0].0, files[1].0, files[2].0
+        "Created {}. Add .anvix/ to .gitignore.",
+        files.map(|(path, _)| path).join(", ")
     );
     Ok(())
 }
@@ -512,10 +513,12 @@ fn execute_inner(
             .or_else(|| selection.affected.then(|| "HEAD".to_owned())),
     };
     let release = selection.release || !selection.debug;
-    let cross = options.cross.target.map(|target| Cross {
-        target,
-        zig: options.cross.zig,
-    });
+    let cross = options
+        .cross
+        .target
+        .as_deref()
+        .map(|target| Cross::new(target, options.cross.zig, options.cross.glibc.as_deref()))
+        .transpose()?;
     let mut args = selection.targets.into_iter().peekable();
     if args.peek().is_some_and(|s| {
         !s.starts_with("//")
@@ -820,6 +823,7 @@ fn clean() -> Result<()> {
     for (parent, version) in [
         ("cache", "blake3-v1"),
         ("cas", "blake3"),
+        ("signed", "v1"),
         ("external", "by-name"),
         ("external", "trees"),
     ] {

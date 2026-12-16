@@ -52,7 +52,9 @@ fn completion_uses_the_index_without_running_the_project() {
     assert!(!complete("anvix run :app -- --").contains("--debug"));
     fs::write(
         d.join("BUILD.ts"),
-        r#"
+        r#"import { commandTest } from "anvix/core";
+import { binary as ccBinary } from "anvix/cc";
+
        ccBinary({name:"app",srcs:["main.c"]});
        commandTest({name:"unit",tool:"true",args:[]});
     "#,
@@ -74,7 +76,8 @@ fn forwarded_flags_belong_to_the_program() {
     let d = tmp.path();
     fs::write(
         d.join("BUILD.ts"),
-        r#"commandRun({name:"echo",tool:"printf",args:["<%s>\n"]});"#,
+        r#"import { commandRun } from "anvix/core";
+commandRun({name:"echo",tool:"printf",args:["<%s>\n"]});"#,
     )
     .unwrap();
     let log = invoke(
@@ -108,7 +111,8 @@ fn diagnostics_are_filtered_and_do_not_pollute_stdout_or_require_traces() {
     let dir = tmp.path();
     fs::write(
         dir.join("BUILD.ts"),
-        r#"genRule({name:"hello",tool:"touch",args:["{out}"],out:"hello"});"#,
+        r#"import { genRule } from "anvix/core";
+genRule({name:"hello",tool:"touch",args:["{out}"],out:"hello"});"#,
     )
     .unwrap();
     let build = |filter: &str| {
@@ -155,7 +159,8 @@ fn structured_output_and_cache_explanations() {
     let tmp = tempdir().unwrap();
     let d = tmp.path();
     fs::write(d.join("input"), "one").unwrap();
-    fs::write(d.join("BUILD.ts"), r#"
+    fs::write(d.join("BUILD.ts"), r#"import { commandTest, genRule } from "anvix/core";
+
         genRule({name:"copy",srcs:["input"],tool:"sh",args:["-c","echo tool-output; cp {src:0} {out}"],out:"result"});
         commandTest({name:"check",tool:"true",args:[]});
         genRule({name:"bad",tool:"sh",args:["-c","echo failed-tool; exit 7"],out:"missing"});
@@ -251,14 +256,16 @@ fn query_expressions_follow_edges_and_respect_the_universe() {
     let tmp = tempdir().unwrap();
     let d = tmp.path();
     fs::create_dir_all(d.join("lib/shared")).unwrap();
-    fs::write(d.join("BUILD.ts"), r#"
+    fs::write(d.join("BUILD.ts"), r#"import { commandTest, genRule } from "anvix/core";
+
 genRule({name:"app", deps:["//lib:left", "//lib:right",":other"], tool:"touch",args:["ran","{out}"],out:"app"});
 genRule({name:"other", tool:"touch",args:["ran","{out}"],out:"other"});
 commandTest({name:"unit",deps:["//lib:left"],tool:"true",args:[]});
 "#).unwrap();
     fs::write(
         d.join("lib/BUILD.ts"),
-        r#"
+        r#"import { genRule } from "anvix/core";
+
 for (const name of ["left","right"]) {
   genRule({name, deps:["//lib/shared:base"],tool:"touch",args:["{out}"],out:name});
 }
@@ -267,7 +274,8 @@ for (const name of ["left","right"]) {
     .unwrap();
     fs::write(
         d.join("lib/shared/BUILD.ts"),
-        r#"
+        r#"import { genRule } from "anvix/core";
+
 genRule({name:"base",tool:"touch",args:["{out}"],out:"base"});
 "#,
     )
@@ -363,7 +371,8 @@ fn recursive_selection_skips_siblings_and_nested_workspaces() {
     fs::write(d.join("pkg/vendor/.anvixroot"), "").unwrap();
     fs::write(
         d.join("pkg/inner/BUILD.ts"),
-        r#"
+        r#"import { commandTest, genRule } from "anvix/core";
+
 genRule({name:"ok",tool:"touch",args:["{out}"],out:"ok"});
 commandTest({name:"unit",tool:"true",args:[]});
 "#,
