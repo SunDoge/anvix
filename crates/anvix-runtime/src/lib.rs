@@ -5,7 +5,7 @@ pub mod sdk;
 use anyhow::{Context as _, Result};
 use rquickjs::{
     CatchResultExt, Context, Module, Runtime,
-    loader::{BuiltinLoader, BuiltinResolver, Resolver},
+    loader::{BuiltinLoader, BuiltinResolver, ImportAttributes, Resolver},
 };
 use rquickjs::{Function, Object};
 use std::{cell::RefCell, rc::Rc};
@@ -24,10 +24,11 @@ impl Resolver for Imports {
         ctx: &rquickjs::Ctx<'js>,
         base: &str,
         name: &str,
+        attributes: Option<ImportAttributes<'js>>,
     ) -> rquickjs::Result<String> {
         if base.starts_with("npm/") {
             // Standalone packages may only import their own relative modules.
-            let path = self.builtin.resolve(ctx, base, name)?;
+            let path = self.builtin.resolve(ctx, base, name, attributes)?;
             if name.starts_with('.')
                 && self.entries.keys().any(|pkg| {
                     let prefix = format!("npm/{pkg}/");
@@ -41,7 +42,7 @@ impl Resolver for Imports {
         if let Some(path) = self.entries.get(name) {
             return Ok(path.clone());
         }
-        let path = self.builtin.resolve(ctx, base, name)?;
+        let path = self.builtin.resolve(ctx, base, name, attributes)?;
         if path.starts_with("npm/") {
             return Err(rquickjs::Error::new_resolving(base, name));
         }
