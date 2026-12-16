@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0](https://github.com/SunDoge/anvix/compare/v0.2.2...v0.3.0) - 2026-12-16
+
+### Added
+
+- add single-host systemd deployments, package checksums and typed build helpers
+- *(test)* add a typed rule test runner with platform analysis, snapshots and coverage
+- [**breaking**] require explicit SDK imports and support pinned npm rules, signing and glibc targets
+
+### Fixed
+
+- *(runtime)* forward import attributes to the rquickjs 0.15 resolver
+
+### Other
+
+- *(engine)* batch typed rule declarations, load SDK modules on demand and reuse unchanged build roots
+- Merge pull request #12 from SunDoge/dependabot/cargo/base64-0.23.1
+- Merge pull request #14 from SunDoge/dependabot/cargo/notify-9.0.0
+- *(deps)* bump notify from 8.2.2 to 9.0.0
+- *(deps)* bump base64 from 0.22.1 to 0.23.1
+
 ## [0.2.2](https://github.com/SunDoge/anvix/compare/v0.2.1...v0.2.2) - 2026-12-15
 
 ### Added
