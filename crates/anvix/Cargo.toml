@@ -43,7 +43,7 @@ jobserver = "0.1.35"
 yaml-rust2 = { version = "0.13.2", default-features = false }
 sha2.workspace = true
 hex.workspace = true
-base64 = "0.22"
+base64 = "0.23"
 tar.workspace = true
 flate2.workspace = true
 zip.workspace = true
