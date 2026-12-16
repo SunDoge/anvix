@@ -21,6 +21,7 @@ rustBinary({ name: "cli", package: "cli" });
 
 | 模块                                                  | 导出的规则                                  |
 | ----------------------------------------------------- | ------------------------------------------- |
+| `anvix/hash` | `blake3`, `sha256`, `sha512` |
 | `anvix/core` | `genRule`, `glob`, `fileGroup`, `alias`, `packageDefaults`, `rule`, `toolBuild`, `commandRun`, `commandTest`, `Artifact`, `Executable`, `Provider`, `Label` |
 | `anvix/npm` | `npm` |
 | `anvix/test` | `ruleTest`, `test`, `it`, `describe`, `expect`, `mock`, `spyOn` |
@@ -181,7 +182,21 @@ const releaseId = blake3(JSON.stringify([version, channel]));
 
 Anvix 在分析时跟踪读取的文件。任一文件发生变化后，下次构建会重新分析。路径以当前构建包为基准，即使读取发生在共享规则中也是如此。只接受包内的 UTF-8 普通文件，单文件上限为 8 MiB。TOML 日期和时间转换为字符串，超出 JavaScript 安全整数范围的 TOML 整数会报错。
 
-`anvix/path` 提供 `join`、`normalize`、`relative`、`dirname`、`basename` 和 `extname`，只处理以 `/` 分隔的相对路径，不访问磁盘。`satisfies` 按 Cargo 版本要求匹配，`compare` 忽略构建元数据并返回 -1、0 或 1。`blake3` 对 UTF-8 文本计算摘要，返回小写十六进制字符串。
+`anvix/path` 提供 `join`、`normalize`、`relative`、`dirname`、`basename` 和 `extname`，只处理以 `/` 分隔的相对路径，不访问磁盘。`satisfies` 按 Cargo 版本要求匹配，`compare` 忽略构建元数据并返回 -1、0 或 1。
+
+## 计算文本和字节摘要
+
+`anvix/hash` 由 Rust 实现，返回小写十六进制字符串。字符串按 UTF-8 编码，`Uint8Array` 只计算当前视图内的字节，包括零字节。传入路径字符串会计算路径文本的摘要。要为构建产物生成校验文件，请使用 [anvix package](/packaging/)。
+
+```ts
+import { blake3, sha256, sha512 } from "anvix/hash";
+
+const bytes = new Uint8Array([0, 97, 98, 99, 0]);
+const abc = bytes.subarray(1, 4);
+const same = sha256(abc) === sha256("abc"); // true
+const digest = sha512(bytes);
+const key = blake3(abc);
+```
 
 ## 检查范围与执行环境
 

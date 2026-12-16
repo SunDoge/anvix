@@ -1,10 +1,11 @@
 use anyhow::{Result, ensure};
 use relative_path::RelativePath;
 use rquickjs::{
-    Array, CatchResultExt, Ctx, Exception, Function, IntoJs, Object, Result as JsResult, Value,
-    function::Rest, object::Property,
+    Array, CatchResultExt, Ctx, Exception, FromJs, Function, IntoJs, Object, Result as JsResult,
+    Value, function::Rest, object::Property,
 };
 use semver::{Version, VersionReq};
+use sha2::{Digest, Sha256, Sha512};
 use std::{fs::File, io::Read, path::Path};
 
 type Track = fn(Option<&Path>);
@@ -145,11 +146,26 @@ pub(super) fn bindings<'js>(ctx: &Ctx<'js>, package: &Path, track: Track) -> JsR
     bind!("satisfies", |s: String, req: String| {
         VersionReq::parse(&req)?.matches(&Version::parse(&s)?)
     });
-    obj.set(
-        "blake3",
-        Function::new(ctx.clone(), |s: rquickjs::CString<'js, rquickjs::Utf8>| {
-            blake3::hash(s.as_bytes()).to_hex().to_string()
-        })?,
-    )?;
+    let bind_hash = |name: &str, digest: fn(&[u8]) -> String| {
+        obj.set(
+            name,
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, value: Value<'js>| {
+                if value.is_string() {
+                    let text = rquickjs::CString::<rquickjs::Utf8>::from_js(&ctx, value)?;
+                    return Ok(digest(text.as_bytes()));
+                }
+                let view = rquickjs::TypedArray::<u8>::from_value(value)
+                    .map_err(|_| Exception::throw_type(&ctx, "expected a string or Uint8Array"))?;
+                // SAFETY: The view stays rooted and hashing is synchronous Rust code.
+                // No JS can mutate or detach this buffer while its bytes are borrowed.
+                let bytes = unsafe { view.as_bytes() }
+                    .ok_or_else(|| Exception::throw_type(&ctx, "detached Uint8Array"))?;
+                Ok::<_, rquickjs::Error>(digest(bytes))
+            })?,
+        )
+    };
+    bind_hash("blake3", |bytes| blake3::hash(bytes).to_hex().to_string())?;
+    bind_hash("sha256", |bytes| hex::encode(Sha256::digest(bytes)))?;
+    bind_hash("sha512", |bytes| hex::encode(Sha512::digest(bytes)))?;
     Ok(obj)
 }

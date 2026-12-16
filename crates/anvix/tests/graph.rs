@@ -2870,3 +2870,31 @@ fn configuration_reads_reject_escape_and_report_parse_failures() {
         check("link.json");
     }
 }
+
+#[test]
+fn native_hashes_accept_utf8_and_exact_byte_views() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let script = d.join("BUILD.ts");
+    fs::write(&script, r#"import {blake3, sha256, sha512} from "anvix/hash";
+import {fileGroup} from "anvix/core";
+fileGroup({name:"check",srcs:["BUILD.ts"]});
+const view = new Uint8Array([1,0,255,128,2]).subarray(1,4);
+if (sha256(view) !== "f742b965f156c10374bc23aea96e3a8aff8facd6fc079defeaa30219ad86f211") throw Error("SHA-256");
+if (sha512(view) !== "2b60394e2123658df234eb52f83e93b28277add493936ba37e80bb0003a9136a03d471e70b3345e69a365053e9bf459a13c98e169fbbd5d88ab5dad5642c4d20") throw Error("SHA-512");
+if (blake3(view) !== "d3a5f7c25d72dc13b0743e12358d240c5179bb8277ccb9b116e025b4ebf7cf19") throw Error("BLAKE3");
+for (const hash of [sha256, sha512, blake3]) {
+  if (hash("") !== hash(new Uint8Array(0))) throw Error("empty");
+  if (hash("中\0🚀") !== hash(new Uint8Array([228,184,173,0,240,159,154,128]))) throw Error("UTF-8");
+  let rejected = false;
+  try { hash(new Uint16Array(2) as unknown as Uint8Array); } catch { rejected = true; }
+  if (!rejected) throw Error("expected runtime validation");
+}"#).unwrap();
+    cli(d, &["check"], true);
+    fs::write(
+        &script,
+        r#"import {sha256} from "anvix/hash"; sha256([1,2,3]);"#,
+    )
+    .unwrap();
+    assert!(cli(d, &["check"], false).contains("TS2345"));
+}

@@ -246,10 +246,12 @@ dependencies = [
  "anyhow",
  "blake3",
  "bytemuck",
+ "hex",
  "lasso",
  "relative-path",
  "rquickjs",
  "semver",
+ "sha2",
  "target-lexicon",
  "toml",
 ]

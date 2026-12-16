@@ -166,6 +166,8 @@ declare const __anvixNative: {
   relative(from: string, to: string): string;
   compare(a: string, b: string): -1 | 0 | 1;
   satisfies(version: string, requirement: string): boolean;
-  blake3(text: string): string;
+  blake3(input: string | Uint8Array): string;
+  sha256(input: string | Uint8Array): string;
+  sha512(input: string | Uint8Array): string;
 };
 export const native = Object.freeze(__anvixNative);

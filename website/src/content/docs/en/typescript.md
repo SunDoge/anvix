@@ -21,6 +21,7 @@ rustBinary({ name: "cli", package: "cli" });
 
 | Module                                                | Exported rules                              |
 | ----------------------------------------------------- | ------------------------------------------- |
+| `anvix/hash` | `blake3`, `sha256`, `sha512` |
 | `anvix/core` | `genRule`, `glob`, `fileGroup`, `alias`, `packageDefaults`, `rule`, `toolBuild`, `commandRun`, `commandTest`, `Artifact`, `Executable`, `Provider`, `Label` |
 | `anvix/npm` | `npm` |
 | `anvix/test` | `ruleTest`, `test`, `it`, `describe`, `expect`, `mock`, `spyOn` |
@@ -181,7 +182,21 @@ const releaseId = blake3(JSON.stringify([version, channel]));
 
 Anvix tracks both files during analysis and repeats analysis on the next build if either changes. Paths resolve from the current build package, even inside a shared rule. Readers accept regular UTF-8 files inside the package up to 8 MiB each. TOML dates and times become strings. TOML integers outside the JavaScript safe range raise an error.
 
-`anvix/path` provides `join`, `normalize`, `relative`, `dirname`, `basename` and `extname` for slash-separated relative paths without accessing the filesystem. `satisfies` uses Cargo requirements. `compare` ignores build metadata and returns -1, 0 or 1. `blake3` returns a lowercase hexadecimal digest of UTF-8 text.
+`anvix/path` provides `join`, `normalize`, `relative`, `dirname`, `basename` and `extname` for slash-separated relative paths without accessing the filesystem. `satisfies` uses Cargo requirements. `compare` ignores build metadata and returns -1, 0 or 1.
+
+## Hash text and bytes
+
+The native Rust helpers in `anvix/hash` return lowercase hexadecimal strings. Strings are encoded as UTF-8. A `Uint8Array` hashes exactly the bytes in its view, including zero bytes. Passing a path hashes the path text. To export checksums for built files, use [anvix package](/en/packaging/).
+
+```ts
+import { blake3, sha256, sha512 } from "anvix/hash";
+
+const bytes = new Uint8Array([0, 97, 98, 99, 0]);
+const abc = bytes.subarray(1, 4);
+const same = sha256(abc) === sha256("abc"); // true
+const digest = sha512(bytes);
+const key = blake3(abc);
+```
 
 ## Scope and runtime
 
