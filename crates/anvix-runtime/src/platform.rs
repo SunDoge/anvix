@@ -10,7 +10,8 @@ pub fn describe_target<'js>(ctx: Ctx<'js>, triple: String) -> Result<Object<'js>
     describe(&ctx, &triple)
 }
 
-fn describe<'js>(ctx: &Ctx<'js>, triple: &str) -> Result<Object<'js>> {
+/// OS, architecture and ABI shared by both build frontends.
+pub fn target_parts(triple: &str) -> (&'static str, &str, String) {
     let parsed = triple
         .parse::<Triple>()
         .unwrap_or_else(|_| Triple::unknown());
@@ -28,10 +29,19 @@ fn describe<'js>(ctx: &Ctx<'js>, triple: &str) -> Result<Object<'js>> {
         (Os::Emscripten, _) => "emscripten",
         _ => "unknown",
     };
+    (
+        os,
+        triple.split('-').next().unwrap_or("unknown"),
+        parsed.environment.to_string(),
+    )
+}
+
+fn describe<'js>(ctx: &Ctx<'js>, triple: &str) -> Result<Object<'js>> {
+    let (os, arch, abi) = target_parts(triple);
     let platform = Object::new(ctx.clone())?;
     platform.set("os", os)?;
-    platform.set("arch", triple.split('-').next().unwrap_or("unknown"))?;
-    platform.set("abi", parsed.environment.to_string())?;
+    platform.set("arch", arch)?;
+    platform.set("abi", abi)?;
     platform.set("triple", triple)?;
     Ok(platform)
 }

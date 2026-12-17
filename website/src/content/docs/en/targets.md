@@ -42,9 +42,17 @@ anvix check
 anvix build :default
 ```
 
-The context exposes `package`, `host`, `target`, `release` and `zig`. The first check validates the file without running the entry point. The second evaluates rules and checks the graph. The VM declares actions. Tools run as ordinary Anvix actions with the user's permissions, so review build files before building.
+The context exposes `package`, `host`, `target`, `host_os`, `target_os`, `target_arch`, `target_abi`, `release` and `zig`. The first check validates the file without running the entry point. The second evaluates rules and checks the graph. The VM declares actions. Tools run as ordinary Anvix actions with the user's permissions, so review build files before building.
 
-Supported variants are `WriteFile`, `GenRule`, `FileGroup`, `Alias`, `CommandTest`, `CommandRun`, `CargoWorkspace` and `CargoBinary`. Use `anvix tyle sdk` for exact fields. For a Tyle language server supporting inline preludes, pass the JSON from `anvix tyle sdk --lsp` as `initializationOptions`. The [example](https://github.com/SunDoge/anvix/blob/main/examples/tyle/BUILD.tyl) uses `cp` and `cmp` to demonstrate dependencies, packaging and tests. Keep workspace declarations in `WORKSPACE.ts`.
+Supported variants are `WriteFile`, `GenRule`, `FileGroup`, `Alias`, `Archive`, `CommandTest`, `CommandRun`, `CargoWorkspace` and `CargoBinary`. Use `anvix tyle sdk` for exact fields. For a Tyle language server supporting inline preludes, pass the JSON from `anvix tyle sdk --lsp` as `initializationOptions`. The [example](https://github.com/SunDoge/anvix/blob/main/examples/tyle/BUILD.tyl) uses `cp` and `cmp` to demonstrate dependencies, packaging and tests. Keep workspace declarations in `WORKSPACE.ts`.
+
+### Migrate a package to Tyle
+
+Anvix builds its own [release archive](https://github.com/SunDoge/anvix/blob/main/release/BUILD.tyl) in Tyle. The root TypeScript rule still produces `//:dist`. The Tyle rule consumes it by label, so CI continues to request `//release:archive`.
+
+Choose `ArchiveFormat::TarGz`, `TarXz` or `Zip`. Each `ArchiveFile` maps a source file or target label to a relative destination. Set `tree` to `Option<str>::None` for individual files. With `Option<str>::Some(label)`, the archive also includes files beside the generated marker, excluding the marker itself. List the executable separately when it serves as the marker.
+
+Replace one package's `BUILD.ts` with `BUILD.tyl`, keep public labels stable, and compare `anvix plan` and archive contents for each target before migrating the next package.
 
 ## Run the example
 

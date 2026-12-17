@@ -4,6 +4,7 @@ mod commands;
 pub use commands::{Command, CommandKind};
 mod native;
 mod platform;
+pub use platform::target_parts;
 
 pub fn host_triple() -> String {
     target_lexicon::HOST.to_string()

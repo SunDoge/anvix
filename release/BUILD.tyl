@@ -1,0 +1,13 @@
+// The distribution tree contains the notices beside the executable.
+pub fn build(ctx: BuildContext) -> Array<Rule> {
+    if ctx.host_os != "linux" { return Array<Rule>(); }
+    let binary = if ctx.target_os == "windows" { "anvix.exe" } else { "anvix" };
+    let dist = "//:dist";
+    return Array<Rule>(Rule::Archive {
+        name: "archive",
+        format: ArchiveFormat::TarGz,
+        files: Array<ArchiveFile>(ArchiveFile { path: binary, source: dist }),
+        tree: Option<str>::Some(dist),
+        out: "anvix-" + ctx.target + ".tar.gz",
+    });
+}

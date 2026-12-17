@@ -42,9 +42,17 @@ anvix check
 anvix build :default
 ```
 
-上下文包含 `package`、`host`、`target`、`release` 和 `zig`。第一条检查命令只验证文件和入口签名，第二条会求值并校验构建图。VM 只声明动作。工具执行时仍拥有当前用户的权限，构建前请审查脚本。
+上下文包含 `package`、`host`、`target`、`host_os`、`target_os`、`target_arch`、`target_abi`、`release` 和 `zig`。第一条检查命令只验证文件和入口签名，第二条会求值并校验构建图。VM 只声明动作。工具执行时仍拥有当前用户的权限，构建前请审查脚本。
 
-支持 `WriteFile`、`GenRule`、`FileGroup`、`Alias`、`CommandTest`、`CommandRun`、`CargoWorkspace` 和 `CargoBinary`。用 `anvix tyle sdk` 查看字段。对支持内联声明的 Tyle 语言服务器，可将 `anvix tyle sdk --lsp` 的 JSON 输出作为 `initializationOptions`。[完整示例](https://github.com/SunDoge/anvix/blob/main/examples/tyle/BUILD.tyl) 用 `cp` 和 `cmp` 演示依赖、打包和测试。工作区声明继续使用 `WORKSPACE.ts`。
+支持 `WriteFile`、`GenRule`、`FileGroup`、`Alias`、`Archive`、`CommandTest`、`CommandRun`、`CargoWorkspace` 和 `CargoBinary`。用 `anvix tyle sdk` 查看字段。对支持内联声明的 Tyle 语言服务器，可将 `anvix tyle sdk --lsp` 的 JSON 输出作为 `initializationOptions`。[完整示例](https://github.com/SunDoge/anvix/blob/main/examples/tyle/BUILD.tyl) 用 `cp` 和 `cmp` 演示依赖、打包和测试。工作区声明继续使用 `WORKSPACE.ts`。
+
+### 逐包迁移到 Tyle
+
+Anvix 自身的[发布归档](https://github.com/SunDoge/anvix/blob/main/release/BUILD.tyl)已使用 Tyle。根目录的 TypeScript 规则继续生成 `//:dist`。Tyle 通过标签引用它，CI 仍然构建 `//release:archive`。
+
+归档格式可选 `ArchiveFormat::TarGz`、`TarXz` 或 `Zip`。每个 `ArchiveFile` 把源文件或目标标签映射到包内相对路径。只打包指定文件时，设置 `tree: Option<str>::None`。设置 `Option<str>::Some(label)` 会额外收集生成的标记文件所在目录中的其他文件。若可执行文件本身就是标记文件，需要单独将它列入 `files`。
+
+每次将一个包的 `BUILD.ts` 换为 `BUILD.tyl`，保留公开标签。对比各平台迁移前后的 `anvix plan` 和归档内容，再迁移下一个包。
 
 ## 运行仓库中的示例
 

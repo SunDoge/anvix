@@ -138,3 +138,68 @@ fn explicit_tyle_build_takes_precedence_over_cargo_discovery() {
     .unwrap();
     assert!(cli(dir, &["query"], true).contains("//:platform"));
 }
+
+#[test]
+fn tyle_archive_packages_generated_files_and_checks_the_layout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let path = dir.join("BUILD.tyl");
+    let src = r#"pub fn build(ctx: BuildContext) -> Array<Rule> {
+        let info = Rule::WriteFile {name:"info", out:"info.txt", content:ctx.target_arch};
+        let file = ArchiveFile {path:"docs/info.txt", source:":info"};
+        let pkg = Rule::Archive {name:"pkg", out:"sdk.zip", format:ArchiveFormat::Zip,
+            files:Array<ArchiveFile>(file), tree:Option<str>::None};
+        return Array<Rule>(info, pkg);
+    }"#;
+    fs::write(&path, src).unwrap();
+    cli(dir, &["package", "--out-dir", "out", ":pkg"], true);
+    assert!(dir.join("out/sdk.zip.sha256").is_file());
+    let mut zip = zip::ZipArchive::new(fs::File::open(dir.join("out/sdk.zip")).unwrap()).unwrap();
+    let file = zip.by_name("docs/info.txt").unwrap();
+    assert_eq!(
+        std::io::read_to_string(file).unwrap(),
+        anvix_runtime::host_triple().split('-').next().unwrap()
+    );
+    fs::write(&path, src.replace("(file)", "(file, file)")).unwrap();
+    assert!(cli(dir, &["check"], false).contains("duplicate archive path"));
+    fs::write(&path, src.replace("sdk.zip", "sdk.tar.gz")).unwrap();
+    assert!(cli(dir, &["check"], false).contains("expected a .zip"));
+    fs::write(&path, src.replace("ArchiveFormat::Zip", "true")).unwrap();
+    assert!(cli(dir, &["tyle", "check", "BUILD.tyl"], false).contains("BUILD.tyl:"));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn tyle_release_selects_the_target_executable_from_a_typescript_tree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("release")).unwrap();
+    fs::write(
+        dir.join("release/BUILD.tyl"),
+        include_str!("../../../release/BUILD.tyl"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("BUILD.ts"),
+        r#"import {genRule} from "anvix/core";
+genRule({name:"dist", tool:"cp", args:["a","{out}"], out:"dist/anvix"});"#,
+    )
+    .unwrap();
+    for (target, binary) in [
+        ("x86_64-pc-windows-gnu", "anvix.exe"),
+        ("aarch64-apple-darwin", "anvix"),
+    ] {
+        let plan: serde_json::Value = serde_json::from_str(&cli(
+            dir,
+            &["plan", "--target", target, "//release:archive"],
+            true,
+        ))
+        .unwrap();
+        let node = &plan["nodes"]["//release:archive"];
+        assert_eq!(node["out"], format!("anvix-{target}.tar.gz"));
+        assert_eq!(node["srcs"], serde_json::json!(["//:dist", "//:dist"]));
+        let layout: serde_json::Value =
+            serde_json::from_str(node["args"][0].as_str().unwrap()).unwrap();
+        assert_eq!(layout["paths"][0], binary);
+    }
+}

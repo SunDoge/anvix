@@ -11,12 +11,36 @@ struct BuildContext {
     package: String,
     host: String,
     target: String,
+    host_os: String,
+    target_os: String,
+    target_arch: String,
+    target_abi: String,
     release: bool,
     zig: bool,
 }
 
 #[derive(Tyle)]
+enum ArchiveFormat {
+    TarGz,
+    TarXz,
+    Zip,
+}
+
+#[derive(Tyle)]
+struct ArchiveFile {
+    path: String,
+    source: String,
+}
+
+#[derive(Tyle)]
 enum Rule {
+    Archive {
+        name: String,
+        out: String,
+        format: ArchiveFormat,
+        files: Vec<ArchiveFile>,
+        tree: Option<String>,
+    },
     WriteFile {
         name: String,
         out: String,
@@ -66,8 +90,48 @@ enum Rule {
 }
 
 impl Rule {
-    fn lower(self) -> Result<graph::Rule> {
+    fn lower(self, arch: &str) -> Result<graph::Rule> {
         let (name, srcs, deps, kind) = match self {
+            Self::Archive {
+                name,
+                out,
+                format,
+                mut files,
+                tree,
+            } => {
+                let format = match format {
+                    ArchiveFormat::TarGz => "tar.gz",
+                    ArchiveFormat::TarXz => "tar.xz",
+                    ArchiveFormat::Zip => "zip",
+                };
+                ensure!(
+                    !out.contains(['/', '\\', '\r', '\n']) && out.ends_with(&format!(".{format}")),
+                    "expected a .{format} package filename"
+                );
+                ensure!(!files.is_empty() || tree.is_some(), "empty package {name}");
+                files.sort_by(|a, b| a.path.cmp(&b.path));
+                ensure!(
+                    !files.windows(2).any(|w| w[0].path == w[1].path),
+                    "duplicate archive path in {name}"
+                );
+                let (paths, mut srcs): (Vec<_>, Vec<_>) =
+                    files.into_iter().map(|f| (f.path, f.source)).unzip();
+                srcs.extend(tree);
+                let layout = serde_json::json!({ "format": format, "arch": arch, "paths": paths });
+                (
+                    name,
+                    srcs,
+                    vec![],
+                    Kind::Genrule {
+                        tool: archive::TOOL.into(),
+                        args: vec![layout.to_string()].into(),
+                        out: out.into(),
+                        env: Default::default(),
+                        publish: vec![],
+                        package: false,
+                    },
+                )
+            }
             Self::WriteFile { name, out, content } => (
                 name,
                 vec![],
@@ -181,7 +245,14 @@ impl Rule {
 }
 
 fn sdk() -> String {
-    format!("{}\n{}\n", BuildContext::declaration(), Rule::declaration())
+    [
+        BuildContext::declaration(),
+        ArchiveFormat::declaration(),
+        ArchiveFile::declaration(),
+        Rule::declaration(),
+        String::new(),
+    ]
+    .join("\n")
 }
 
 fn compile(path: &Path) -> Result<Module> {
@@ -258,9 +329,15 @@ pub(super) fn load(
     let mut vm = Vm::new(&module, &mut slots, &mut frames);
     vm.runtime.link(&module)?;
     let host = anvix_runtime::host_triple();
+    let target = cross.map_or_else(|| host.clone(), |c| c.target.clone());
+    let (os, arch, abi) = anvix_runtime::target_parts(&target);
     let ctx = BuildContext {
         package: package.to_str().context("invalid package path")?.to_owned(),
-        target: cross.map_or_else(|| host.clone(), |c| c.target.clone()),
+        host_os: anvix_runtime::target_parts(&host).0.into(),
+        target_os: os.into(),
+        target_arch: arch.into(),
+        target_abi: abi,
+        target: target.clone(),
         host,
         release,
         zig: cross.is_some_and(|c| c.zig),
@@ -268,6 +345,6 @@ pub(super) fn load(
     build
         .call(&mut vm, (ctx,), 1_000_000)?
         .into_iter()
-        .map(Rule::lower)
+        .map(|rule| rule.lower(arch))
         .collect()
 }
