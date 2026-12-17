@@ -12,6 +12,10 @@ title: 命令行与自动补全
 | `anvix audit` | 列出通过 unsafe 声明的 Bash 目标 |
 | `anvix fetch [name]`                       | 拉取 [外部源码](/external/) 并应用补丁          |
 | `anvix update [name]`                      | 更新全部或指定的 Git 分支及标签锁               |
+| `anvix vendor edit name [--branch branch]` | 创建或启用可编辑的 Git 工作目录 |
+| `anvix vendor status [name]` | 查看本地修改和覆盖状态 |
+| `anvix vendor push name [--dry-run]` | 将当前依赖分支推送到配置的远端 |
+| `anvix vendor update name` | 快进声明的分支并更新锁定提交 |
 | `anvix override [name directory]`          | 列出或设置本地源码覆盖，用 `--remove name` 移除 |
 | `anvix patch name directory --output file` | 从暂存区生成补丁，用 `--refresh` 更新已有补丁   |
 | `anvix query`                              | 列出目标                                        |

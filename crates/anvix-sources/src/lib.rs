@@ -7,12 +7,15 @@ use std::{
     process::Command,
 };
 mod export;
+mod vendor;
 pub use export::{export_files, local_snapshot};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Repository {
     url: String,
+    #[serde(rename = "pushUrl", skip_serializing_if = "Option::is_none")]
+    push_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -120,15 +123,18 @@ impl Repository {
             git(Path::new("."), &["check-ref-format", &reference])
                 .context("invalid Git reference")?;
         }
-        let url = url::Url::parse(&self.url).context("expected an absolute Git URL")?;
-        ensure!(
-            matches!(url.scheme(), "https" | "ssh" | "file" | "http")
-                && url.password().is_none()
-                && (url.scheme() == "ssh" || url.username().is_empty())
-                && url.query().is_none()
-                && url.fragment().is_none(),
-            "use a Git URL without embedded credentials"
-        );
+        for endpoint in std::iter::once(&self.url).chain(&self.push_url) {
+            ensure!(!endpoint.contains(['\n', '\r', '\0']), "invalid Git URL");
+            let url = url::Url::parse(endpoint).context("expected an absolute Git URL")?;
+            ensure!(
+                matches!(url.scheme(), "https" | "ssh" | "file" | "http")
+                    && url.password().is_none()
+                    && (url.scheme() == "ssh" || url.username().is_empty())
+                    && url.query().is_none()
+                    && url.fragment().is_none(),
+                "use a Git URL without embedded credentials"
+            );
+        }
         for path in &self.sparse {
             ensure!(
                 path.split('/')

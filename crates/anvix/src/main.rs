@@ -360,11 +360,13 @@ fn main() -> Result<()> {
             }
             return clean();
         }
-        action @ (Fetch { .. } | Update { .. } | Override { .. } | Patch { .. }) => {
+        action
+        @ (Vendor { .. } | Fetch { .. } | Update { .. } | Override { .. } | Patch { .. }) => {
             fs::create_dir_all(".anvix")?;
             let (_lock, _index) = workspace()?;
             let config = workspace::load()?;
             return match action {
+                Vendor { command } => config.vendor(command),
                 Fetch { name } => config.fetch(name.as_deref()),
                 Update { name } => config.update(name.as_deref()),
                 Override {

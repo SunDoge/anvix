@@ -2,6 +2,8 @@ import { emit } from "anvix/internal";
 import type { SourceOptions } from "./external.ts";
 import type { Exact } from "./toolchain.ts";
 
+type GitUrl = `${"https" | "http" | "ssh" | "file"}://${string}`;
+
 type Revision =
   | { readonly commit: string; readonly branch?: never; readonly tag?: never }
   | { readonly branch: string; readonly tag?: never; readonly commit?: never }
@@ -9,7 +11,9 @@ type Revision =
 
 export type GitRepository = SourceOptions &
   Revision & {
-    readonly url: `${"https" | "http" | "ssh" | "file"}://${string}`;
+    readonly url: GitUrl;
+    /** Separate destination for pushes from an editable vendor checkout. */
+    readonly pushUrl?: GitUrl;
     readonly submodules?: "recursive";
     readonly sparse?: readonly [string, ...string[]];
     readonly lfs?: boolean;

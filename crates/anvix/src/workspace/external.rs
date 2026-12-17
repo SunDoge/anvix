@@ -305,6 +305,7 @@ impl Config {
 }
 
 mod commands;
+mod vendor;
 
 impl Config {
     pub fn prepare_package(&self, dir: &Path) -> Result<()> {

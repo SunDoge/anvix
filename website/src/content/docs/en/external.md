@@ -81,6 +81,35 @@ anvix override --remove codec
 
 Mappings live in `.anvix/overrides.json` and leave `WORKSPACE.ts` and locks intact. The next build snapshots the local directory, skipping upstream fetches and patches. Git checkouts include tracked and unignored new files. Plain directories skip `.git`, `.anvix`, `target`, `node_modules` and `.venv`. Overrides exclude symlinks and nested submodules. Rebuild manually after external edits because `watch` only monitors the workspace. Removing an override restores the locked version on the next build or `fetch`.
 
+## Edit and push a Git dependency
+
+Use `vendor edit` to work on a dependency in an independent checkout. Add `/vendor/tyle/` to the parent project's `.gitignore`. In `WORKSPACE.ts`, set `url` for reads and an optional `pushUrl` for writes. Both default to the same endpoint when you omit `pushUrl`.
+
+```ts
+import { git } from "anvix/git";
+
+git.repository({
+  name: "tyle",
+  url: "https://github.com/SunDoge/tyle.git",
+  pushUrl: "ssh://git@github.com/SunDoge/tyle.git",
+  branch: "main",
+});
+```
+
+```sh
+anvix vendor edit tyle
+anvix vendor status tyle
+git -C vendor/tyle remote -v
+```
+
+The first edit checks out the locked commit, resolving a missing branch or tag pin once. Subsequent edits reuse the checkout. To start a new checkout on a feature branch, use `anvix vendor edit tyle --branch fix-parser`. In an existing checkout use `git -C vendor/tyle switch -c fix-parser`.
+
+Edit and commit inside `vendor/tyle`. With a clean working tree, `anvix vendor push tyle` pushes only the current branch to the same branch name on the push remote. It never forces or changes the lock. Configure Git SSH access first. After merging upstream, switch back to the declared branch and run `anvix vendor update tyle` to fast-forward and refresh `anvix.lock`. Update rejects local-only commits, tags and fixed revisions.
+
+Editing enables a local override. Keep the [Cargo path dependency](/en/cargo/) under `.anvix/external/by-name/tyle/crates/tyle` and declare `externalSources: ["tyle"]`. Anvix builds refresh the snapshot. Run `anvix fetch tyle` before invoking Cargo directly after changes. To restore the pin, run `anvix override --remove tyle` then `anvix fetch tyle`. The Git checkout stays intact.
+
+Use a full Git source without patches, sparse selection, submodules, symlinks or LFS. The first edit needs network access for remote repositories. Locked mode permits status only.
+
 ## Download a single file
 
 Use `http.file` in `BUILD.ts` for the original bytes. Its return value is an `Artifact`. Pass it to another rule or run `anvix build :runtime` to obtain its path.

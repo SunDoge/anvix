@@ -1,4 +1,11 @@
 {
+  "sources": {
+    "tyle": {
+      "url": "https://github.com/SunDoge/tyle.git",
+      "reference": "refs/heads/main",
+      "commit": "c0806d9123dec07d6a004de6ee579fada12606f0"
+    }
+  },
   "format": 1,
   "hosts": {
     "x86_64-linux": {

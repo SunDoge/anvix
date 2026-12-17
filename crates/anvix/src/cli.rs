@@ -29,6 +29,11 @@ pub enum Commands {
     },
     /// Clear workspace actions and file fingerprints
     Clean(Directory),
+    /// Manage editable Git dependencies under vendor/
+    Vendor {
+        #[usage(subcommand)]
+        command: VendorCommand,
+    },
     /// Fetch pinned external sources and apply workspace patches
     Fetch { name: Option<String> },
     /// Refresh one or all Git branches and tags in anvix.lock
@@ -206,6 +211,28 @@ pub enum Commands {
     Version,
     #[usage(name = "__daemon", hide)]
     Worker { jobs: usize },
+}
+
+#[derive(Subcommands)]
+pub enum VendorCommand {
+    /// Create or resume a local checkout and enable its source override
+    Edit {
+        name: String,
+        /// Local branch for a new checkout
+        #[usage(long)]
+        branch: Option<String>,
+    },
+    /// Show checkout branches and local changes
+    Status { name: Option<String> },
+    /// Push the current branch to its configured destination without forcing
+    Push {
+        name: String,
+        /// Contact the push remote and show proposed updates without sending commits
+        #[usage(long)]
+        dry_run: bool,
+    },
+    /// Fast-forward a clean checkout and update the source lock
+    Update { name: String },
 }
 
 #[derive(Subcommands)]

@@ -81,6 +81,35 @@ anvix override --remove codec
 
 本地映射保存在 `.anvix/overrides.json`，不会修改 `WORKSPACE.ts` 或版本锁。下次构建使用本地目录的内容快照，跳过上游拉取和补丁。Git 工作副本包含已跟踪文件和未被忽略的新文件。普通目录会跳过 `.git`、`.anvix`、`target`、`node_modules` 和 `.venv`。本地覆盖不支持符号链接或嵌套子模块。修改工作区外的源码后重新执行构建，`watch` 不会自动监听外部目录。移除覆盖后，下一次构建或 `fetch` 恢复锁定版本。
 
+## 编辑并推送 Git 依赖
+
+用 `vendor edit` 在独立的 Git 工作目录开发依赖。在主项目的 `.gitignore` 中加入 `/vendor/tyle/`。在 `WORKSPACE.ts` 中用 `url` 指定拉取地址，用可选的 `pushUrl` 指定推送地址。省略 `pushUrl` 时，推送也使用 `url`。
+
+```ts
+import { git } from "anvix/git";
+
+git.repository({
+  name: "tyle",
+  url: "https://github.com/SunDoge/tyle.git",
+  pushUrl: "ssh://git@github.com/SunDoge/tyle.git",
+  branch: "main",
+});
+```
+
+```sh
+anvix vendor edit tyle
+anvix vendor status tyle
+git -C vendor/tyle remote -v
+```
+
+首次编辑会检出锁定提交，分支或标签缺少锁定记录时会先解析并写入锁文件。再次编辑会复用已有工作目录。首次创建时可用 `anvix vendor edit tyle --branch fix-parser` 指定开发分支。已有工作目录可用 `git -C vendor/tyle switch -c fix-parser` 创建新分支。
+
+在 `vendor/tyle` 内修改并提交。配置好 Git SSH 访问后，在工作区干净时执行 `anvix vendor push tyle`，只推送当前分支到同名远端分支，不强推、不更新锁文件。上游合并后切回声明的分支，执行 `anvix vendor update tyle` 快进并刷新 `anvix.lock`。本地存在上游没有的提交时会拒绝更新。标签和固定提交不支持此更新命令。
+
+编辑会启用本地覆盖。[Cargo 路径依赖](/cargo/) 继续指向 `.anvix/external/by-name/tyle/crates/tyle`，并声明 `externalSources: ["tyle"]`。Anvix 构建时会刷新快照。修改后直接调用 Cargo 前先执行 `anvix fetch tyle`。要恢复锁定版本，执行 `anvix override --remove tyle` 和 `anvix fetch tyle`。Git 工作目录会保留。
+
+使用完整的 Git 源码，不支持补丁、稀疏检出、子模块、符号链接和 LFS。首次检出远端仓库需要联网。锁定模式下只允许查看 vendor 状态。
+
 ## 下载单个文件
 
 在 `BUILD.ts` 里使用 `http.file` 保留原始字节。返回的 `Artifact` 可以直接传给其他规则，也可以用 `anvix build :runtime` 获取文件路径。

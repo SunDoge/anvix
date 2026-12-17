@@ -254,3 +254,146 @@ configSetting({name:"release",values:{profile:"release"}});"#,
 import {external} from "anvix/external";alias({name:"private",actual:external("dep").target("//src:data")});"#).unwrap();
     assert!(cli(&d, &["check", ":private"], false).contains("not visible"));
 }
+
+#[test]
+fn vendor_uses_locked_revision_and_separate_push_destination() {
+    let tmp = tempdir().unwrap();
+    let (repo, d) = fixture(tmp.path());
+    let push = tmp.path().join("push.git");
+    git(tmp.path(), &["init", "--bare", "push.git"]);
+    declare(
+        &d,
+        &repo,
+        &format!(r#"branch:"main",pushUrl:"file://{}""#, push.display()),
+    );
+    cli(&d, &["fetch", "dep"], true);
+    let old = git(&repo, &["rev-parse", "HEAD"]);
+    fs::write(repo.join("src/value"), "upstream\n").unwrap();
+    git(&repo, &["commit", "-qam", "upstream"]);
+    let upstream = git(&repo, &["rev-parse", "HEAD"]);
+    let edit = d.join("vendor/dep");
+    cli(&d, &["vendor", "edit", "dep", "--branch", "work"], true);
+    assert_eq!(git(&edit, &["rev-parse", "HEAD"]), old);
+    assert_eq!(
+        git(&edit, &["remote", "get-url", "origin"]),
+        format!("file://{}", repo.display())
+    );
+    assert_eq!(
+        git(&edit, &["remote", "get-url", "--push", "origin"]),
+        format!("file://{}", push.display())
+    );
+    fs::write(edit.join("src/value"), "edited\n").unwrap();
+    assert!(cli(&d, &["vendor", "status"], true).contains("M src/value"));
+    assert!(cli(&d, &["vendor", "push", "dep"], false).contains("commit or stash"));
+    assert_eq!(build(&d, ":copy"), "edited\n");
+    git(&edit, &["commit", "-qam", "local"]);
+    cli(&d, &["offline", "vendor", "push", "dep"], false);
+    cli(&d, &["locked", "vendor", "push", "dep"], false);
+    cli(&d, &["vendor", "push", "dep", "--dry-run"], true);
+    assert!(git(&push, &["branch", "--list"]).is_empty());
+    cli(&d, &["vendor", "push", "dep"], true);
+    assert_eq!(
+        git(&push, &["rev-parse", "refs/heads/work"]),
+        git(&edit, &["rev-parse", "HEAD"])
+    );
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), upstream);
+    cli(&d, &["vendor", "update", "dep"], false);
+    cli(&d, &["override", "--remove", "dep"], true);
+    assert_eq!(build(&d, ":copy"), "first\n");
+    cli(&d, &["offline", "vendor", "edit", "dep"], true);
+    assert_eq!(build(&d, ":copy"), "edited\n");
+    git(
+        &edit,
+        &["remote", "set-url", "--push", "origin", "file:///other"],
+    );
+    assert!(
+        cli(&d, &["vendor", "push", "dep"], false).contains("unexpected remote.origin.pushurl")
+    );
+}
+
+#[test]
+fn vendor_updates_only_clean_fast_forwards_and_keeps_local_commits() {
+    let tmp = tempdir().unwrap();
+    let (repo, d) = fixture(tmp.path());
+    declare(&d, &repo, r#"branch:"main""#);
+    let edit = d.join("vendor/dep");
+    cli(&d, &["vendor", "edit", "dep"], true);
+    let lock = d.join("anvix.lock");
+    let old = fs::read(&lock).unwrap();
+    fs::write(repo.join("src/value"), "new\n").unwrap();
+    git(&repo, &["commit", "-qam", "next"]);
+    fs::write(edit.join("extra"), "x").unwrap();
+    assert!(cli(&d, &["vendor", "update", "dep"], false).contains("commit or stash"));
+    assert_eq!(old, fs::read(&lock).unwrap());
+    fs::remove_file(edit.join("extra")).unwrap();
+    cli(&d, &["vendor", "update", "dep"], true);
+    assert_eq!(build(&d, ":copy"), "new\n");
+    let pin = fs::read_to_string(&lock).unwrap();
+    assert!(pin.contains(&git(&repo, &["rev-parse", "HEAD"])));
+    fs::write(edit.join("src/value"), "local\n").unwrap();
+    git(&edit, &["commit", "-qam", "mine"]);
+    assert!(cli(&d, &["vendor", "update", "dep"], false).contains("local commits"));
+    assert_eq!(pin, fs::read_to_string(&lock).unwrap());
+    assert_eq!(
+        fs::read_to_string(edit.join("src/value")).unwrap(),
+        "local\n"
+    );
+}
+
+#[test]
+fn vendor_rejects_unmanaged_paths_and_invalid_push_urls() {
+    let tmp = tempdir().unwrap();
+    let (repo, d) = fixture(tmp.path());
+    declare(
+        &d,
+        &repo,
+        r#"branch:"main",pushUrl:"https://secret@example.org/repo""#,
+    );
+    assert!(cli(&d, &["vendor", "edit", "dep"], false).contains("credentials"));
+    declare(&d, &repo, r#"branch:"main""#);
+    fs::create_dir(d.join("vendor")).unwrap();
+    std::os::unix::fs::symlink(&repo, d.join("vendor/dep")).unwrap();
+    cli(&d, &["vendor", "edit", "dep"], false);
+    fs::remove_file(d.join("vendor/dep")).unwrap();
+    fs::create_dir(d.join("vendor/dep")).unwrap();
+    cli(&d, &["vendor", "edit", "dep"], false);
+    assert!(!d.join("vendor/dep/.git").exists());
+    assert!(!d.join(".anvix/overrides.json").exists());
+}
+
+#[test]
+fn cargo_sees_uncommitted_vendor_edits_and_returns_to_the_pin() {
+    let tmp = tempdir().unwrap();
+    let (repo, d) = fixture(tmp.path());
+    fs::write(
+        repo.join("Cargo.toml"),
+        "[package]\nname='dep'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    fs::write(repo.join("src/lib.rs"), "pub const VALUE:u8=1;").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "library"]);
+    let id = git(&repo, &["rev-parse", "HEAD"]);
+    declare(&d, &repo, &format!(r#"commit:"{id}""#));
+    fs::write(d.join("Cargo.toml"), "[package]\nname='demo'\nversion='0.1.0'\nedition='2021'\n[dependencies]\ndep={path='.anvix/external/by-name/dep'}\n").unwrap();
+    fs::create_dir(d.join("src")).unwrap();
+    fs::write(
+        d.join("src/main.rs"),
+        r#"fn main(){println!("value={}",dep::VALUE);}"#,
+    )
+    .unwrap();
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"import {workspace} from "anvix/cargo";
+workspace({externalSources:["dep"]});"#,
+    )
+    .unwrap();
+    let run = || cli(&d, &["run", "--debug", ":demo"], true);
+    cli(&d, &["vendor", "edit", "dep"], true);
+    assert!(run().contains("value=1"));
+    fs::write(d.join("vendor/dep/src/lib.rs"), "pub const VALUE:u8=2;").unwrap();
+    assert!(run().contains("value=2"));
+    cli(&d, &["override", "--remove", "dep"], true);
+    assert!(run().contains("value=1"));
+    assert!(d.join("vendor/dep/.git").is_dir());
+}

@@ -12,6 +12,10 @@ title: CLI and shell completion
 | `anvix audit` | List unsafe Bash targets |
 | `anvix fetch [name]`                       | Fetch [external sources](/en/external/) and apply patches          |
 | `anvix update [name]`                      | Update one or all Git branch and tag pins                          |
+| `anvix vendor edit name [--branch branch]` | Create or resume an editable Git checkout |
+| `anvix vendor status [name]` | Show local edits and active overrides |
+| `anvix vendor push name [--dry-run]` | Push the current vendor branch to its configured remote |
+| `anvix vendor update name` | Fast-forward the declared branch and refresh its pin |
 | `anvix override [name directory]`          | List or set local overrides. Remove one with `--remove name`       |
 | `anvix patch name directory --output file` | Export staged changes. Use `--refresh` to replace a declared patch |
 | `anvix query`                              | List targets                                                       |
