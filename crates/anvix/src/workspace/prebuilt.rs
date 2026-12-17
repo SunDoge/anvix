@@ -1,5 +1,5 @@
 //! Immutable downloads and merged SDK trees are separate cached actions.
-use super::{archive, *};
+use super::{archive::Links, *};
 
 const DOWNLOAD: &str = "anvix:download";
 const SDK_FILE: &str = "anvix:sdk-file";
@@ -18,11 +18,13 @@ struct Spec {
     relocate_prefix: Option<String>,
     pkg_config_dirs: Vec<String>,
 }
+
 #[derive(Deserialize)]
 struct Layer {
     format: String,
     extract: Option<Extract>,
 }
+
 #[derive(Deserialize)]
 struct Extract {
     tool: String,
@@ -92,6 +94,7 @@ pub fn validate(tool: &str, args: &[String], out: &str, count: usize) -> Result<
     }
     Ok(())
 }
+
 fn executable(pkg: &Path, tool: &str) -> Result<PathBuf> {
     if tool.contains(['/', '\\']) {
         Ok(pkg.join(tool).canonicalize()?)
@@ -99,6 +102,7 @@ fn executable(pkg: &Path, tool: &str) -> Result<PathBuf> {
         find(tool)
     }
 }
+
 pub fn fingerprint(tool: &str, args: &[String], pkg: &Path) -> Result<String> {
     let mut tools = vec![];
     if tool == SDK {
@@ -110,7 +114,6 @@ pub fn fingerprint(tool: &str, args: &[String], pkg: &Path) -> Result<String> {
     }
     key("prebuilt-v1", (tool, tools))
 }
-type Links = BTreeMap<PathBuf, PathBuf>;
 
 // Copy only regular files from user extractors. Resolve links after all layers
 // are combined so a development package can reference its runtime counterpart.
@@ -131,7 +134,7 @@ fn merge(base: &Path, rel: &Path, root: &Path, links: &mut Links) -> Result<()> 
                 "invalid or duplicate SDK file {}",
                 dest.display()
             );
-            fs::create_dir_all(dest.parent().unwrap())?;
+            fs::create_dir_all(dest.parent().context("missing SDK file directory")?)?;
             fs::copy(entry.path(), dest)?;
         }
     }
@@ -165,18 +168,65 @@ fn relocate(root: &Path, dirs: &[String], prefix: &str) -> Result<()> {
     }
     Ok(())
 }
+
+impl Extract {
+    fn unpack(
+        &self,
+        pkg: &Path,
+        path: &Path,
+        dir: &Path,
+        root: &Path,
+        links: &mut Links,
+    ) -> Result<()> {
+        let archive = path.canonicalize()?;
+        let mut cmd = Command::new(executable(pkg, &self.tool)?);
+        cmd.current_dir(pkg);
+        for arg in &self.args {
+            cmd.arg(
+                arg.replace("{archive}", &archive.to_string_lossy())
+                    .replace("{dir}", &dir.to_string_lossy()),
+            );
+        }
+        run(&mut cmd)?;
+        ensure!(
+            dir.symlink_metadata()?.is_dir(),
+            "expected extractor output directory"
+        );
+        if self.roots.is_empty() {
+            merge(dir, Path::new(""), root, links)?;
+        } else {
+            let base = dir.canonicalize()?;
+            for path in &self.roots {
+                let selected = base
+                    .join(path)
+                    .canonicalize()
+                    .with_context(|| format!("missing extractor root {path}"))?;
+                ensure!(selected.starts_with(&base), "extractor root escapes output");
+                merge(&selected, Path::new(""), root, links)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub fn build(tool: &str, args: &[String], deps: &[PathBuf], pkg: &Path, dest: &Path) -> Result<()> {
+    let parent = dest.parent().context("missing prebuilt output directory")?;
     if tool == SDK_FILE {
-        let marker = &deps[0];
+        let ([marker], [relative]) = (deps, args) else {
+            bail!("expected one SDK and one relative path")
+        };
         ensure!(
             marker.file_name().is_some_and(|n| n == ".anvix-sdk"),
             "expected a prebuilt SDK"
         );
-        let base = marker.parent().unwrap().canonicalize()?;
+        let base = marker
+            .parent()
+            .context("missing SDK root")?
+            .canonicalize()?;
         let file = base
-            .join(&args[0])
+            .join(relative)
             .canonicalize()
-            .with_context(|| format!("missing SDK file {}", args[0]))?;
+            .with_context(|| format!("missing SDK file {relative}"))?;
         ensure!(
             file.starts_with(&base) && file.is_file(),
             "invalid SDK file"
@@ -186,54 +236,28 @@ pub fn build(tool: &str, args: &[String], deps: &[PathBuf], pkg: &Path, dest: &P
     }
     if tool == DOWNLOAD {
         let file = parse::<archive::Archive>(args)?.download()?;
-        fs::create_dir_all(dest.parent().unwrap())?;
+        fs::create_dir_all(parent)?;
         fs::copy(file, dest)?;
         return Ok(());
     }
     let spec: Spec = parse(args)?;
-    let temp = tempfile::tempdir_in(dest.parent().unwrap().parent().unwrap())?;
+    let sdk = parent;
+    let temp = tempfile::tempdir_in(sdk.parent().context("missing SDK staging directory")?)?;
     let root = temp.path().join("merged");
     fs::create_dir(&root)?;
     let mut links = Links::new();
     for (i, (layer, path)) in spec.layers.iter().zip(deps).enumerate() {
         if let Some(extract) = &layer.extract {
             let dir = temp.path().join(format!("layer-{i}"));
-            let archive = path.canonicalize()?;
-            let mut cmd = Command::new(executable(pkg, &extract.tool)?);
-            cmd.current_dir(pkg);
-            for arg in &extract.args {
-                cmd.arg(
-                    arg.replace("{archive}", &archive.to_string_lossy())
-                        .replace("{dir}", &dir.to_string_lossy()),
-                );
-            }
-            run(&mut cmd)?;
-            ensure!(
-                dir.symlink_metadata()?.is_dir(),
-                "expected extractor output directory"
-            );
-            if extract.roots.is_empty() {
-                merge(&dir, Path::new(""), &root, &mut links)?;
-            } else {
-                let base = dir.canonicalize()?;
-                for path in &extract.roots {
-                    let selected = base
-                        .join(path)
-                        .canonicalize()
-                        .with_context(|| format!("missing extractor root {path}"))?;
-                    ensure!(selected.starts_with(&base), "extractor root escapes output");
-                    merge(&selected, Path::new(""), &root, &mut links)?;
-                }
-            }
+            extract.unpack(pkg, path, &dir, &root, &mut links)?;
             fs::remove_dir_all(dir)?;
         } else {
             let input = fs::File::open(path)?;
             archive::unpack(&layer.format, input, &root, &mut links)?;
         }
     }
-    archive::resolve_links(&root, links.clone())?;
+    archive::resolve_links(&root, &links)?;
     let prefix = Path::new(spec.strip_prefix.as_deref().unwrap_or(""));
-    let sdk = dest.parent().unwrap();
     fs::rename(root.join(prefix), sdk).context("missing SDK stripPrefix")?;
     if let Some(p) = spec.relocate_prefix {
         relocate(sdk, &spec.pkg_config_dirs, &p)?;

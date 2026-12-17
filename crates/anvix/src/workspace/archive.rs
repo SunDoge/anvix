@@ -178,7 +178,7 @@ impl Archive {
         }
         let mut links = Links::new();
         unpack(self.format(), file, dir, &mut links)?;
-        resolve_links(dir, links)
+        resolve_links(dir, &links)
     }
 
     pub fn install(&self, spec: &str) -> Result<PathBuf> {
@@ -274,7 +274,7 @@ fn write_file(root: &Path, path: &Path, mut src: impl Read, executable: bool) ->
     Ok(())
 }
 
-type Links = BTreeMap<PathBuf, PathBuf>;
+pub(super) type Links = BTreeMap<PathBuf, PathBuf>;
 
 fn tar(format: &str, input: impl Read, root: &Path, links: &mut Links) -> Result<()> {
     match format {
@@ -309,7 +309,7 @@ pub(super) fn unpack(format: &str, file: fs::File, root: &Path, links: &mut Link
     }
 }
 
-fn unpack_zip(file: fs::File, root: &Path, links: &mut BTreeMap<PathBuf, PathBuf>) -> Result<()> {
+fn unpack_zip(file: fs::File, root: &Path, links: &mut Links) -> Result<()> {
     let mut zip = zip::ZipArchive::new(file)?;
     for i in 0..zip.len() {
         let entry = zip.by_index(i)?;
@@ -331,12 +331,7 @@ fn unpack_zip(file: fs::File, root: &Path, links: &mut BTreeMap<PathBuf, PathBuf
     Ok(())
 }
 
-pub(super) fn record_link(
-    links: &mut BTreeMap<PathBuf, PathBuf>,
-    path: &Path,
-    to: &Path,
-    relative: bool,
-) -> Result<()> {
+pub(super) fn record_link(links: &mut Links, path: &Path, to: &Path, relative: bool) -> Result<()> {
     let mut target = if relative {
         path.parent().unwrap().to_owned()
     } else {
@@ -359,11 +354,7 @@ pub(super) fn record_link(
     Ok(())
 }
 
-fn unpack_tar(
-    reader: impl Read,
-    root: &Path,
-    links: &mut BTreeMap<PathBuf, PathBuf>,
-) -> Result<()> {
+fn unpack_tar(reader: impl Read, root: &Path, links: &mut Links) -> Result<()> {
     for item in tar::Archive::new(reader).entries()? {
         let entry = item?;
         let path = entry.path()?.into_owned();
@@ -389,21 +380,23 @@ fn unpack_tar(
     Ok(())
 }
 
-pub(super) fn resolve_links(root: &Path, mut links: BTreeMap<PathBuf, PathBuf>) -> Result<()> {
-    while !links.is_empty() {
-        let mut remaining = BTreeMap::new();
-        let count = links.len();
-        for (dst, src) in links {
-            if root.join(&src).is_file() {
-                let f = fs::File::open(root.join(src))?;
+pub(super) fn resolve_links(root: &Path, links: &Links) -> Result<()> {
+    let mut pending: Vec<_> = links.iter().collect();
+    while !pending.is_empty() {
+        let count = pending.len();
+        let mut remaining = Vec::new();
+        for (dst, src) in pending {
+            let source = root.join(src);
+            if source.is_file() {
+                let f = fs::File::open(source)?;
                 let executable = platform::mode(&f.metadata()?) & 0o111 != 0;
-                write_file(root, &dst, f, executable)?;
+                write_file(root, dst, f, executable)?;
             } else {
-                remaining.insert(dst, src);
+                remaining.push((dst, src));
             }
         }
         ensure!(remaining.len() < count, "dangling or non-file tar link");
-        links = remaining;
+        pending = remaining;
     }
     Ok(())
 }
@@ -437,6 +430,22 @@ mod tests {
     }
 
     #[test]
+    fn resolve_forward_link_chains_and_reject_cycles() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        fs::write(root.join("lib.so.1.2"), b"library")?;
+        let links = Links::from([
+            ("lib.so".into(), "lib.so.1".into()),
+            ("lib.so.1".into(), "lib.so.1.2".into()),
+        ]);
+        resolve_links(root, &links)?;
+        assert_eq!(fs::read(root.join("lib.so"))?, b"library");
+        let cycle = Links::from([("a".into(), "b".into()), ("b".into(), "a".into())]);
+        assert!(resolve_links(root, &cycle).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn tar_links_are_copied_only_within_the_archive() {
         for target in ["../tool", "../../escape"] {
             let mut tar = tar::Builder::new(Vec::new());
@@ -455,7 +464,7 @@ mod tests {
                 temp.path(),
                 &mut links,
             )
-            .and_then(|_| resolve_links(temp.path(), links));
+            .and_then(|_| resolve_links(temp.path(), &links));
             let path = temp.path().join("bin/alias");
             if target == "../tool" {
                 result.unwrap();

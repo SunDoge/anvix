@@ -438,35 +438,29 @@ impl Loader<'_> {
             if let Kind::Genrule {
                 tool, args, out, ..
             } = &rule.kind
-                && workspace::prebuilt::handles(tool)
             {
-                workspace::prebuilt::validate(tool, &args.strings(), out, rule.deps.len())
-                    .with_context(|| format!("prebuilt {name}"))?;
-            }
-            if let Kind::Genrule {
-                tool, args, out, ..
-            } = &rule.kind
-                && tool.as_ref() == runtime_libs::TOOL
-            {
-                runtime_libs::validate(&args.strings(), out, rule.deps.len())
-                    .with_context(|| format!("app {name}"))?;
-            }
-            if let Kind::Genrule { tool, args, .. } = &rule.kind
-                && matches!(tool.as_ref(), archive::TOOL | archive::BUNDLE)
-            {
-                archive::validate(&args.strings(), &rule.srcs)
-                    .with_context(|| format!("package {name}"))?;
-            }
-            if let Kind::Genrule {
-                tool, args, out, ..
-            } = &rule.kind
-                && rule.kind.is_signing()
-            {
-                signing::validate(tool, &args.strings(), out, &rule.srcs)
-                    .with_context(|| format!("signing {name}"))?;
-            }
-            if rule.kind.is_deployment() {
-                deploy::spec(&rule).with_context(|| format!("deployment {name}"))?;
+                match tool.as_ref() {
+                    tool if workspace::prebuilt::handles(tool) => {
+                        workspace::prebuilt::validate(tool, &args.strings(), out, rule.deps.len())
+                            .with_context(|| format!("prebuilt {name}"))?
+                    }
+                    runtime_libs::TOOL => {
+                        runtime_libs::validate(&args.strings(), out, rule.deps.len())
+                            .with_context(|| format!("app {name}"))?
+                    }
+                    archive::TOOL | archive::BUNDLE => {
+                        archive::validate(&args.strings(), &rule.srcs)
+                            .with_context(|| format!("package {name}"))?
+                    }
+                    _ if rule.kind.is_signing() => {
+                        signing::validate(tool, &args.strings(), out, &rule.srcs)
+                            .with_context(|| format!("signing {name}"))?
+                    }
+                    deploy::TOOL => {
+                        deploy::spec(&rule).with_context(|| format!("deployment {name}"))?;
+                    }
+                    _ => {}
+                }
             }
             if let Some(cc) = rule.kind.cc() {
                 ensure!(
