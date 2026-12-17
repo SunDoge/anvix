@@ -4,6 +4,11 @@ mod commands;
 pub use commands::{Command, CommandKind};
 mod native;
 mod platform;
+
+pub fn host_triple() -> String {
+    target_lexicon::HOST.to_string()
+}
+
 pub mod sdk;
 mod utf8;
 use anyhow::{Context as _, Result};

@@ -31,7 +31,7 @@ pub struct Member {
 
 pub fn implicit(dir: &Path) -> bool {
     dir.join("pyproject.toml").is_file()
-        && !dir.join("BUILD.ts").exists()
+        && !files::has_graph(dir)
         && !dir.join("build.ts").exists()
         && !dir.join("Cargo.toml").exists()
 }

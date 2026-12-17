@@ -17,7 +17,7 @@ pub fn safe(s: &str) -> Result<()> {
 }
 
 // Case-insensitive volumes can match the legacy Cargo build.ts as BUILD.ts.
-pub fn has_graph(dir: &Path) -> bool {
+pub fn has_ts_graph(dir: &Path) -> bool {
     if !dir.join("BUILD.ts").is_file() {
         return false;
     }
@@ -27,6 +27,10 @@ pub fn has_graph(dir: &Path) -> bool {
             .is_ok_and(|entries| entries.flatten().any(|e| e.file_name() == "BUILD.ts"));
     }
     true
+}
+
+pub fn has_graph(dir: &Path) -> bool {
+    dir.join("BUILD.tyl").is_file() || has_ts_graph(dir)
 }
 
 pub fn ignored(path: &Path) -> bool {
@@ -90,7 +94,7 @@ struct Search<'a> {
 }
 
 fn boundary(dir: &Path) -> bool {
-    dir.join("BUILD.ts").exists() || dir.join(".anvixroot").exists()
+    has_graph(dir) || dir.join(".anvixroot").exists()
 }
 
 impl Search<'_> {

@@ -13,6 +13,7 @@ title: CLI and shell completion
 | `anvix fetch [name]`                       | Fetch [external sources](/en/external/) and apply patches          |
 | `anvix update [name]`                      | Update one or all Git branch and tag pins                          |
 | `anvix tyle check file.tyl` | Type-check a standalone Tyle module without executing it |
+| `anvix tyle sdk [--lsp]` | Print build declarations or LSP initialization options |
 | `anvix vendor save [name]` | Save committed vendor progress in `vendor-lock/` |
 | `anvix vendor restore [name]` | Restore saved branches and activate overrides |
 | `anvix vendor edit name [--branch branch]` | Create or resume an editable Git checkout |

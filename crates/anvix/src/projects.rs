@@ -46,9 +46,15 @@ fn dotnet(dir: &Path) -> Vec<String> {
 
 pub fn implicit(dir: &Path) -> bool {
     let dir = Path::new(".").join(dir);
-    !["BUILD.ts", "build.ts", "Cargo.toml", "pyproject.toml"]
-        .iter()
-        .any(|m| dir.join(m).exists())
+    ![
+        "BUILD.ts",
+        "BUILD.tyl",
+        "build.ts",
+        "Cargo.toml",
+        "pyproject.toml",
+    ]
+    .iter()
+    .any(|m| dir.join(m).exists())
         && (MARKERS.iter().any(|m| dir.join(m).is_file()) || !dotnet(&dir).is_empty())
 }
 

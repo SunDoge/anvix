@@ -220,6 +220,12 @@ pub enum Commands {
 
 #[derive(Subcommands)]
 pub enum TyleCommand {
+    /// Print the declarations available in BUILD.tyl
+    Sdk {
+        /// Emit Tyle LSP initializationOptions for BUILD.tyl
+        #[usage(long)]
+        lsp: bool,
+    },
     /// Compile and verify one .tyl file without executing it
     Check { file: PathBuf },
 }

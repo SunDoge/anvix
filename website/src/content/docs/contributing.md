@@ -36,7 +36,7 @@ git -C vendor/tyle var GIT_COMMITTER_IDENT
 ./anvix vendor push tyle --dry-run
 ```
 
-首次联调时复制一次锁文件即可。在 `vendor/tyle` 中编辑和提交 Tyle 文件。工作区干净时，用 `--dry-run` 预览 SSH 推送，去掉该参数才会发送提交。上游合并后切回 `main`，执行 `./anvix vendor update tyle`，再用 `anvix.lock` 中相同的 SHA 执行 `cargo update -p tyle --precise <commit>`，一起审核两个锁文件。内嵌检查器接受单个模块，构建规则仍使用 TypeScript。
+首次联调时复制一次锁文件即可。在 `vendor/tyle` 中编辑和提交 Tyle 文件。工作区干净时，用 `--dry-run` 预览 SSH 推送，去掉该参数才会发送提交。上游合并后切回 `main`，执行 `./anvix vendor update tyle`，再用 `anvix.lock` 中相同的 SHA 执行 `cargo update -p tyle --precise <commit>`，一起审核两个锁文件。内嵌检查器接受单个模块，构建入口见 [Tyle 规则](/targets/#使用-tyle-构建)。
 
 ## 核心设计原则
 

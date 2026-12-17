@@ -321,13 +321,13 @@ impl Config {
             let source = self.source(name)?;
             ensure!(
                 source.build_file,
-                "external BUILD.ts requires buildFile: true for {name}"
+                "external BUILD.ts or BUILD.tyl requires buildFile: true for {name}"
             );
             let tree = source.prepare(true)?;
             expose(name, &tree)?;
             ensure!(
                 files::has_graph(dir),
-                "missing external {}/BUILD.ts",
+                "missing external {}/BUILD.ts or BUILD.tyl",
                 dir.display()
             );
         }

@@ -364,9 +364,7 @@ fn import_workspace(
 }
 
 pub fn implicit(dir: &Path) -> bool {
-    dir.join("Cargo.toml").is_file()
-        && !dir.join("BUILD.ts").exists()
-        && !dir.join("build.ts").exists()
+    dir.join("Cargo.toml").is_file() && !files::has_graph(dir) && !dir.join("build.ts").exists()
 }
 
 pub fn discover() -> Rule {

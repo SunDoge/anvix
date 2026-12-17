@@ -174,6 +174,7 @@ pub fn select(base: &str, graph: &mut Graph, rules: &BTreeMap<String, Rule>) -> 
                 file.file_name().and_then(|s| s.to_str()),
                 Some(
                     "BUILD.ts"
+                        | "BUILD.tyl"
                         | "WORKSPACE.ts"
                         | "anvix.lock"
                         | "build.ts"

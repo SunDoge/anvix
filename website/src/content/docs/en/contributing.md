@@ -36,7 +36,7 @@ git -C vendor/tyle var GIT_COMMITTER_IDENT
 ./anvix vendor push tyle --dry-run
 ```
 
-Seed the development lock once. Edit and commit Tyle files in `vendor/tyle`. On a clean branch, preview the SSH push with `--dry-run` and omit the flag to send commits. After merging upstream, switch the checkout back to `main`, run `./anvix vendor update tyle`, then run `cargo update -p tyle --precise <commit>` with the same SHA as `anvix.lock`. Review both lockfiles together. The embedded checker accepts a single module. Build rules continue to use TypeScript.
+Seed the development lock once. Edit and commit Tyle files in `vendor/tyle`. On a clean branch, preview the SSH push with `--dry-run` and omit the flag to send commits. After merging upstream, switch the checkout back to `main`, run `./anvix vendor update tyle`, then run `cargo update -p tyle --precise <commit>` with the same SHA as `anvix.lock`. Review both lockfiles together. The embedded checker accepts a single module. See [Tyle build rules](/en/targets/#build-with-tyle) for the build entry point.
 
 ## Core design principles
 

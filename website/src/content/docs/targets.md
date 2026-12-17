@@ -4,7 +4,7 @@ title: 目标、标签与规则
 
 ## 如何引用目标
 
-标签由包路径和目标名组成。每个包都有自己的 `BUILD.ts`。在工作区根目录执行命令时，可以使用以下写法。
+标签由包路径和目标名组成。每个包使用 `BUILD.ts` 或 `BUILD.tyl`。在工作区根目录执行命令时，可以使用以下写法。
 
 | 标签             | 选择范围                                |
 | ---------------- | --------------------------------------- |
@@ -18,7 +18,33 @@ title: 目标、标签与规则
 
 递归扫描会跳过隐藏目录、`node_modules`、`target` 和有 `.anvixroot` 标记的嵌套工作区。
 
-`//lib/...` 递归选择 `lib` 及其子目录中有 `BUILD.ts` 的包。可用于 `build`、`test`、`check` 和 [依赖查询](/cli/#查询依赖关系)。扫描不会跟随符号链接。选择范围限定入口目标，构建仍会加载这些目标依赖的其他包。
+`//lib/...` 递归选择 `lib` 及其子目录中有 `BUILD.ts` 或 `BUILD.tyl` 的包。可用于 `build`、`test`、`check` 和 [依赖查询](/cli/#查询依赖关系)。扫描不会跟随符号链接。选择范围限定入口目标，构建仍会加载这些目标依赖的其他包。
+
+## 使用 Tyle 构建
+
+每个包可以单独使用一份 `BUILD.tyl`。Anvix 提供类型声明，检查公开入口的签名，然后在有执行预算的 VM 中调用入口，不授权宿主导入。返回的规则进入与 TypeScript 相同的构建图，两种语言可以通过标签互相引用。同一个包同时存在两种构建文件时会报错。
+
+```rust
+pub fn build(ctx: BuildContext) -> Array<Rule> {
+    let info = Rule::WriteFile {
+        name: "info",
+        out: "target.txt",
+        content: ctx.target,
+    };
+    return Array<Rule>(info, Rule::Alias { name: "default", actual: ":info" });
+}
+```
+
+```sh
+anvix tyle sdk
+anvix tyle check BUILD.tyl
+anvix check
+anvix build :default
+```
+
+上下文包含 `package`、`host`、`target`、`release` 和 `zig`。第一条检查命令只验证文件和入口签名，第二条会求值并校验构建图。VM 只声明动作。工具执行时仍拥有当前用户的权限，构建前请审查脚本。
+
+支持 `WriteFile`、`GenRule`、`FileGroup`、`Alias`、`CommandTest`、`CommandRun`、`CargoWorkspace` 和 `CargoBinary`。用 `anvix tyle sdk` 查看字段。对支持内联声明的 Tyle 语言服务器，可将 `anvix tyle sdk --lsp` 的 JSON 输出作为 `initializationOptions`。[完整示例](https://github.com/SunDoge/anvix/blob/main/examples/tyle/BUILD.tyl) 用 `cp` 和 `cmp` 演示依赖、打包和测试。工作区声明继续使用 `WORKSPACE.ts`。
 
 ## 运行仓库中的示例
 

@@ -138,7 +138,7 @@ pub fn load() -> Result<Config> {
                     );
                     ensure!(
                         files::has_graph(Path::new(member)),
-                        "missing {member}/BUILD.ts"
+                        "missing {member}/BUILD.ts or BUILD.tyl"
                     );
                 }
                 config.name = name;

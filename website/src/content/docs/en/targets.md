@@ -4,7 +4,7 @@ title: Targets, labels and rules
 
 ## Reference a target
 
-A label combines a package path and a target name. Each package has its own `BUILD.ts`. From the workspace root you can use these forms.
+A label combines a package path and a target name. Each package uses either `BUILD.ts` or `BUILD.tyl`. From the workspace root you can use these forms.
 
 | Label            | Selection                                             |
 | ---------------- | ----------------------------------------------------- |
@@ -18,7 +18,33 @@ Commands default to the current workspace. Pass a project directory after the co
 
 Recursive scans skip hidden directories, `node_modules`, `target` and nested workspaces marked with `.anvixroot`.
 
-Use `//lib/...` with `build`, `test`, `check` and [dependency queries](/en/cli/#query-dependencies) to select packages containing `BUILD.ts` under `lib`. Scans skip symlinks. Selection limits roots, so their dependencies can still come from other packages.
+Use `//lib/...` with `build`, `test`, `check` and [dependency queries](/en/cli/#query-dependencies) to select packages containing `BUILD.ts` or `BUILD.tyl` under `lib`. Scans skip symlinks. Selection limits roots, so their dependencies can still come from other packages.
+
+## Build with Tyle
+
+A package can use a single `BUILD.tyl`. Anvix injects the types, checks the public entry signature and calls it in a fuel-limited VM without host imports. The returned rules enter the same graph as TypeScript targets. Both languages can reference each other using labels. A package containing both build files fails analysis.
+
+```rust
+pub fn build(ctx: BuildContext) -> Array<Rule> {
+    let info = Rule::WriteFile {
+        name: "info",
+        out: "target.txt",
+        content: ctx.target,
+    };
+    return Array<Rule>(info, Rule::Alias { name: "default", actual: ":info" });
+}
+```
+
+```sh
+anvix tyle sdk
+anvix tyle check BUILD.tyl
+anvix check
+anvix build :default
+```
+
+The context exposes `package`, `host`, `target`, `release` and `zig`. The first check validates the file without running the entry point. The second evaluates rules and checks the graph. The VM declares actions. Tools run as ordinary Anvix actions with the user's permissions, so review build files before building.
+
+Supported variants are `WriteFile`, `GenRule`, `FileGroup`, `Alias`, `CommandTest`, `CommandRun`, `CargoWorkspace` and `CargoBinary`. Use `anvix tyle sdk` for exact fields. For a Tyle language server supporting inline preludes, pass the JSON from `anvix tyle sdk --lsp` as `initializationOptions`. The [example](https://github.com/SunDoge/anvix/blob/main/examples/tyle/BUILD.tyl) uses `cp` and `cmp` to demonstrate dependencies, packaging and tests. Keep workspace declarations in `WORKSPACE.ts`.
 
 ## Run the example
 

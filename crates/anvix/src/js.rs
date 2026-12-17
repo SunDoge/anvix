@@ -338,7 +338,7 @@ pub fn expand(config: Workspace, pkg: &str) -> Result<Vec<Rule>> {
                 !first.contains(['*', '?', '['])
                     && !files::ignored(Path::new(pattern))
                     && first != "package.json"
-                    && first != "BUILD.ts",
+                    && !matches!(first, "BUILD.ts" | "BUILD.tyl"),
                 "unsafe output pattern {pattern}"
             );
         }

@@ -20,7 +20,7 @@ fn write(path: &Path, text: &str) -> Result<()> {
 }
 
 fn projects(dir: &Path, out: &mut Vec<(PathBuf, bool)>) -> Result<()> {
-    let graph = files::has_graph(dir) || dir.join("WORKSPACE.ts").is_file();
+    let graph = files::has_ts_graph(dir) || dir.join("WORKSPACE.ts").is_file();
     if graph || dir.join("build.ts").is_file() && dir.join("Cargo.toml").is_file() {
         out.push((dir.to_owned(), graph));
     }

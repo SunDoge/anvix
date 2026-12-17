@@ -343,20 +343,14 @@ fn main() -> Result<()> {
         }
         Toolchains { json } => return toolchain::list(json),
         Bundle { directory, binary } => return toolchain::bundle(&directory, binary),
-        Tyle {
-            command: cli::TyleCommand::Check { file },
-        } => {
-            let bytes = fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
-            tyle::Module::compile(bytes).with_context(|| format!("checking {}", file.display()))?;
-            return Ok(());
-        }
+        Tyle { command } => return frontend::tyle_build::command(command),
         Tsrs { args } => return typescript::driver(args),
         Init(dir) => {
             if let Some(dir) = dir.directory {
                 env::set_current_dir(dir)?;
             }
             ensure!(
-                !Path::new("BUILD.ts").exists() && !Path::new("build.ts").exists(),
+                !files::has_graph(Path::new(".")) && !Path::new("build.ts").exists(),
                 "refusing to overwrite existing build script"
             );
             return init();
@@ -593,6 +587,7 @@ fn execute_inner(
                 || [
                     "WORKSPACE.ts",
                     "BUILD.ts",
+                    "BUILD.tyl",
                     "build.ts",
                     "Cargo.toml",
                     "pyproject.toml",
@@ -749,11 +744,11 @@ fn execute_inner(
     }
     ensure!(
         matches!(op, "check" | "plan" | "build" | "run"),
-        "{op} requires BUILD.ts"
+        "{op} requires BUILD.ts or BUILD.tyl"
     );
     ensure!(
         !scope.active() && cross.is_none() && !native && !explicit_daemon && release,
-        "build options require BUILD.ts or an automatically discovered project"
+        "build options require BUILD.ts, BUILD.tyl or an automatically discovered project"
     );
     ensure!(
         args.peek().is_none() || op == "run",

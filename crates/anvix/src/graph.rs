@@ -362,7 +362,16 @@ impl Loader<'_> {
         } else {
             self.scripts
                 .load(dir, &self.graph.workspace)
-                .with_context(|| format!("loading //{pkg}:BUILD.ts"))?
+                .with_context(|| {
+                    format!(
+                        "loading //{pkg}:{}",
+                        if dir.join("BUILD.tyl").is_file() {
+                            "BUILD.tyl"
+                        } else {
+                            "BUILD.ts"
+                        }
+                    )
+                })?
         };
         // Explicit Cargo rules already declare their labels and edges. Only
         // workspace imports need metadata to discover targets up front.

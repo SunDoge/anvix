@@ -1,3 +1,4 @@
+pub mod tyle_build;
 use super::*;
 use crate::graph::Rule;
 use anvix_runtime::evaluate;
@@ -303,9 +304,16 @@ impl Scripts {
             ensure!(active.len() < 8, "configSetting package nesting too deep");
             active.push(package.to_owned());
         }
-        let rules = compile(package, "BUILD.ts", generated, Some(self));
+        let entry = package.join("BUILD.tyl");
+        incremental::track(|s| s.add(&entry));
+        let rules = if entry.is_file() {
+            incremental::track(|s| s.add(&package.join("BUILD.ts")));
+            tyle_build::load(package, self.cross.as_ref(), self.release)
+        } else {
+            compile(package, "BUILD.ts", generated, Some(self)).and_then(decode_rules)
+        };
         self.active.borrow_mut().pop();
-        let rules = decode_rules(rules?)?;
+        let rules = rules?;
         let mut settings = BTreeMap::new();
         let mut names = std::collections::BTreeSet::new();
         for rule in &rules {
