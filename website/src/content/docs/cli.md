@@ -14,12 +14,12 @@ title: 命令行与自动补全
 | `anvix update [name]`                      | 更新全部或指定的 Git 分支及标签锁               |
 | `anvix tyle check file.tyl` | 编译并验证单个 Tyle 模块，不执行脚本 |
 | `anvix tyle sdk [--lsp]` | 打印构建类型声明或 LSP 初始化选项 |
-| `anvix vendor save [name]` | 将已提交的依赖进度保存至 `vendor-lock/` |
-| `anvix vendor restore [name]` | 恢复保存的分支进度并启用本地覆盖 |
-| `anvix vendor edit name [--branch branch]` | 创建或启用可编辑的 Git 工作目录 |
-| `anvix vendor status [name]` | 查看本地修改和覆盖状态 |
-| `anvix vendor push name [--dry-run]` | 将当前依赖分支推送到配置的远端 |
-| `anvix vendor update name` | 快进声明的分支并更新锁定提交 |
+| `anvix repo save [name]` | 将已提交的依赖进度保存至 `repo-lock/` |
+| `anvix repo restore [name]` | 恢复保存的分支进度并启用本地覆盖 |
+| `anvix repo edit name [--branch branch]` | 创建或启用可编辑的 Git 工作目录 |
+| `anvix repo status [name]` | 查看本地修改和覆盖状态 |
+| `anvix repo push name [--dry-run]` | 将当前依赖分支推送到配置的远端 |
+| `anvix repo update name` | 快进声明的分支并更新锁定提交 |
 | `anvix override [name directory]`          | 列出或设置本地源码覆盖，用 `--remove name` 移除 |
 | `anvix patch name directory --output file` | 从暂存区生成补丁，用 `--refresh` 更新已有补丁   |
 | `anvix query`                              | 列出目标                                        |

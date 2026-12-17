@@ -25,6 +25,8 @@ fn help_spec_and_completions_are_self_contained() {
     assert!(!invoke(d, &["--help"], true).contains("__daemon"));
     assert!(invoke(d, &["--version"], true).contains(env!("CARGO_PKG_VERSION")));
     assert!(invoke(d, &["__usage_spec__"], true).contains("cmd build"));
+    assert!(invoke(d, &["repo", "--help"], true).contains("anvix repo"));
+    invoke(d, &["vendor", "status"], false);
     for shell in ["fish", "bash", "zsh", "nu", "powershell", "elvish"] {
         assert!(invoke(d, &["completion", shell], true).contains("__complete_word__"));
     }
@@ -49,6 +51,7 @@ fn completion_uses_the_index_without_running_the_project() {
     assert!(complete("anvix build --ca").contains("--cargo-native"));
     assert!(complete("anvix build --target aar").contains("aarch64-unknown-linux-gnu"));
     assert!(complete("anvix trace d").contains("diff"));
+    assert!(complete("anvix repo st").contains("status"));
     assert!(!complete("anvix run :app -- --").contains("--debug"));
     fs::write(
         d.join("BUILD.ts"),

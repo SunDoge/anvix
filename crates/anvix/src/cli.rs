@@ -29,10 +29,10 @@ pub enum Commands {
     },
     /// Clear workspace actions and file fingerprints
     Clean(Directory),
-    /// Manage editable Git dependencies under vendor/
-    Vendor {
+    /// Manage independent Git repositories under repos/
+    Repo {
         #[usage(subcommand)]
-        command: VendorCommand,
+        command: RepoCommand,
     },
     /// Fetch pinned external sources and apply workspace patches
     Fetch { name: Option<String> },
@@ -231,7 +231,7 @@ pub enum TyleCommand {
 }
 
 #[derive(Subcommands)]
-pub enum VendorCommand {
+pub enum RepoCommand {
     /// Create or resume a local checkout and enable its source override
     Edit {
         name: String,
@@ -239,9 +239,9 @@ pub enum VendorCommand {
         #[usage(long)]
         branch: Option<String>,
     },
-    /// Save committed progress from one or all active vendor checkouts
+    /// Save committed progress from one or all active repository checkouts
     Save { name: Option<String> },
-    /// Restore one or all saved vendor revisions without rewriting local history
+    /// Restore one or all saved repo revisions without rewriting local history
     Restore { name: Option<String> },
     /// Show checkout branches and local changes
     Status { name: Option<String> },

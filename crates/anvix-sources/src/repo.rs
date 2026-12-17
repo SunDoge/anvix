@@ -6,22 +6,22 @@ fn text(dir: &Path, args: &[&str]) -> Result<String> {
 }
 
 impl Repository {
-    pub fn vendor_create(&self, dir: &Path, commit: &str, branch: Option<&str>) -> Result<()> {
-        ensure!(!offline(), "offline: cannot create a vendor checkout");
-        ensure!(oid(commit), "invalid vendor commit");
+    pub fn repo_create(&self, dir: &Path, commit: &str, branch: Option<&str>) -> Result<()> {
+        ensure!(!offline(), "offline: cannot create a repository checkout");
+        ensure!(oid(commit), "invalid repo commit");
         ensure!(
             self.sparse.is_empty()
                 && self.submodules.is_none()
                 && !self.lfs
                 && self.symlinks.is_none(),
-            "vendor requires a full Git source without submodules, LFS or symlink conversion"
+            "repo requires a full Git source without submodules, LFS or symlink conversion"
         );
         let branch = branch.or(self.branch.as_deref()).unwrap_or("anvix-edit");
         ensure!(
             !branch.starts_with('-') && branch != "HEAD",
-            "invalid vendor branch"
+            "invalid repo branch"
         );
-        let parent = dir.parent().context("missing vendor parent")?;
+        let parent = dir.parent().context("missing repo parent")?;
         fs::create_dir_all(parent)?;
         let stage = tempfile::tempdir_in(parent)?;
         let tmp = stage.path();
@@ -36,23 +36,23 @@ impl Repository {
         }
         git(tmp, &["fetch", "--no-tags", "origin", commit])?;
         git(tmp, &["checkout", "-q", "-b", branch, commit])?;
-        git(tmp, &["config", "anvix.vendor", "true"])?;
-        self.vendor_verify(tmp)?;
+        git(tmp, &["config", "anvix.repo", "true"])?;
+        self.repo_verify(tmp)?;
         ensure!(
             !dir.try_exists()? && !dir.is_symlink(),
-            "vendor path already exists"
+            "repo path already exists"
         );
         fs::rename(tmp, dir)?;
         Ok(())
     }
 
-    pub fn vendor_verify(&self, dir: &Path) -> Result<()> {
+    pub fn repo_verify(&self, dir: &Path) -> Result<()> {
         let meta = dir.join(".git");
         ensure!(
             !dir.is_symlink()
                 && !meta.is_symlink()
                 && meta.is_dir()
-                && text(dir, &["config", "--local", "--get", "anvix.vendor"])
+                && text(dir, &["config", "--local", "--get", "anvix.repo"])
                     .as_deref()
                     .ok()
                     == Some("true"),
@@ -75,13 +75,13 @@ impl Repository {
         Ok(())
     }
 
-    pub fn vendor_status(&self, dir: &Path) -> Result<String> {
-        self.vendor_verify(dir)?;
+    pub fn repo_status(&self, dir: &Path) -> Result<String> {
+        self.repo_verify(dir)?;
         text(dir, &["status", "--short", "--branch"])
     }
 
-    fn vendor_branch(&self, dir: &Path) -> Result<String> {
-        self.vendor_verify(dir)?;
+    fn repo_branch(&self, dir: &Path) -> Result<String> {
+        self.repo_verify(dir)?;
 
         ensure!(
             git(dir, &["status", "--porcelain", "--untracked-files=normal"])?.is_empty(),
@@ -91,9 +91,9 @@ impl Repository {
         text(dir, &["symbolic-ref", "--short", "HEAD"]).context("expected a checked out branch")
     }
 
-    pub fn vendor_push(&self, dir: &Path, dry_run: bool) -> Result<String> {
-        ensure!(!offline(), "offline: cannot push vendor checkout");
-        let branch = self.vendor_branch(dir)?;
+    pub fn repo_push(&self, dir: &Path, dry_run: bool) -> Result<String> {
+        ensure!(!offline(), "offline: cannot push repository checkout");
+        let branch = self.repo_branch(dir)?;
         let target = format!("HEAD:refs/heads/{branch}");
         let mut args = vec!["push", "--porcelain", "--no-follow-tags"];
         if dry_run {
@@ -103,16 +103,16 @@ impl Repository {
         text(dir, &args)
     }
 
-    pub fn vendor_update(&self, dir: &Path) -> Result<Pin> {
-        let branch = self.vendor_branch(dir)?;
+    pub fn repo_update(&self, dir: &Path) -> Result<Pin> {
+        let branch = self.repo_branch(dir)?;
         ensure!(
             self.branch.as_ref() == Some(&branch),
-            "vendor update requires the declared branch"
+            "repo update requires the declared branch"
         );
         let pin = self.resolve()?;
         git(dir, &["fetch", "--no-tags", "origin", &pin.commit])?;
         git(dir, &["merge-base", "--is-ancestor", "HEAD", &pin.commit])
-            .context("vendor has local commits; push or reconcile them before updating")?;
+            .context("repo has local commits; push or reconcile them before updating")?;
         git(
             dir,
             &["merge", "--ff-only", "--no-overwrite-ignore", &pin.commit],
@@ -141,26 +141,26 @@ fn digest(path: &Path) -> Result<String> {
 }
 
 impl Repository {
-    pub fn vendor_head(&self, dir: &Path) -> Result<String> {
-        self.vendor_verify(dir)?;
+    pub fn repo_head(&self, dir: &Path) -> Result<String> {
+        self.repo_verify(dir)?;
         text(dir, &["rev-parse", "HEAD"])
     }
 
-    pub fn vendor_save(&self, dir: &Path, base: String, stage: &Path) -> Result<Revision> {
-        let branch = self.vendor_branch(dir)?;
+    pub fn repo_save(&self, dir: &Path, base: String, stage: &Path) -> Result<Revision> {
+        let branch = self.repo_branch(dir)?;
         let head = text(dir, &["rev-parse", "HEAD"])?;
-        ensure!(oid(&base) && oid(&head), "invalid vendor revision");
+        ensure!(oid(&base) && oid(&head), "invalid repo revision");
         let bundle = if head == base {
             None
         } else {
             git(dir, &["merge-base", "--is-ancestor", &base, &head])
-                .context("vendor HEAD does not descend from the locked commit")?;
+                .context("repo HEAD does not descend from the locked commit")?;
             let tmp = stage.canonicalize()?.join("pending.bundle");
             let file = tmp.to_str().context("invalid bundle path")?;
             git(dir, &["bundle", "create", file, &format!("{base}..HEAD")])?;
             ensure!(
                 text(dir, &["bundle", "list-heads", file])? == format!("{head} HEAD"),
-                "vendor HEAD changed while saving"
+                "repo HEAD changed while saving"
             );
             let id = digest(&tmp)?;
             fs::rename(tmp, stage.join(format!("{id}.bundle")))?;
@@ -175,13 +175,7 @@ impl Repository {
         })
     }
 
-    pub fn vendor_restore(
-        &self,
-        dir: &Path,
-        base: &str,
-        rev: &Revision,
-        root: &Path,
-    ) -> Result<()> {
+    pub fn repo_restore(&self, dir: &Path, base: &str, rev: &Revision, root: &Path) -> Result<()> {
         ensure!(
             self.url == rev.url
                 && base == rev.base
@@ -198,17 +192,17 @@ impl Repository {
             let path = root.join(format!("{id}.bundle"));
             ensure!(
                 !path.is_symlink() && path.is_file() && digest(&path)? == *id,
-                "missing or damaged vendor bundle {id}"
+                "missing or damaged repo bundle {id}"
             );
             Some(path.canonicalize()?)
         } else {
             None
         };
         if !dir.try_exists()? {
-            self.vendor_create(dir, base, Some(&rev.branch))?;
+            self.repo_create(dir, base, Some(&rev.branch))?;
         }
         ensure!(
-            self.vendor_branch(dir)? == rev.branch,
+            self.repo_branch(dir)? == rev.branch,
             "switch to the saved branch {} before restoring",
             rev.branch
         );
@@ -223,7 +217,7 @@ impl Repository {
             git(dir, &["merge-base", "--is-ancestor", base, &rev.head])?;
         }
         git(dir, &["merge-base", "--is-ancestor", "HEAD", &rev.head])
-            .context("refusing to overwrite local vendor commits")?;
+            .context("refusing to overwrite local repo commits")?;
         git(
             dir,
             &["merge", "--ff-only", "--no-overwrite-ignore", &rev.head],

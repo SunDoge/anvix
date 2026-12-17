@@ -29,7 +29,10 @@ fn projects(dir: &Path, out: &mut Vec<(PathBuf, bool)>) -> Result<()> {
         if ent.file_type()?.is_dir()
             && !files::ignored(&ent.path())
             && !ent.file_name().to_string_lossy().starts_with('.')
-            && !matches!(ent.file_name().to_str(), Some("dist" | "out" | "vendor"))
+            && !matches!(
+                ent.file_name().to_str(),
+                Some("dist" | "out" | "vendor" | "repos")
+            )
         {
             projects(&ent.path(), out)?;
         }

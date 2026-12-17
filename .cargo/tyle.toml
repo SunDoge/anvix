@@ -1,6 +1,6 @@
-# Opt in with cargo build --config .cargo/tyle.toml after anvix vendor edit tyle.
+# Opt in with cargo build --config .cargo/tyle.toml after anvix repo edit tyle.
 [patch."https://github.com/SunDoge/tyle.git"]
-tyle = { path = "vendor/tyle/crates/tyle" }
+tyle = { path = "repos/tyle/crates/tyle" }
 
 [resolver]
 lockfile-path = ".anvix/tyle-dev/Cargo.lock"

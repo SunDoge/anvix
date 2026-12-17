@@ -7,9 +7,9 @@ use std::{
     process::Command,
 };
 mod export;
-mod vendor;
+mod repo;
 pub use export::{export_files, local_snapshot};
-pub use vendor::Revision;
+pub use repo::Revision;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

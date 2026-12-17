@@ -10,4 +10,4 @@ bin/
 /website/.wrangler/
 /website/.dev.vars*
 /website/.env*
-/vendor/tyle/
+/repos/

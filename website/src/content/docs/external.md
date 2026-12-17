@@ -83,7 +83,7 @@ anvix override --remove codec
 
 ## 编辑并推送 Git 依赖
 
-用 `vendor edit` 在独立的 Git 工作目录开发依赖。在主项目的 `.gitignore` 中加入 `/vendor/tyle/`。在 `WORKSPACE.ts` 中用 `url` 指定拉取地址，用可选的 `pushUrl` 指定推送地址。省略 `pushUrl` 时，推送也使用 `url`。
+用 `repo edit` 在独立的 Git 工作目录开发依赖。在主项目的 `.gitignore` 中加入 `/repos/tyle/`。在 `WORKSPACE.ts` 中用 `url` 指定拉取地址，用可选的 `pushUrl` 指定推送地址。省略 `pushUrl` 时，推送也使用 `url`。
 
 ```ts
 import { git } from "anvix/git";
@@ -97,31 +97,33 @@ git.repository({
 ```
 
 ```sh
-anvix vendor edit tyle
-anvix vendor status tyle
-git -C vendor/tyle remote -v
+anvix repo edit tyle
+anvix repo status tyle
+git -C repos/tyle remote -v
 ```
 
-首次编辑会检出锁定提交，分支或标签缺少锁定记录时会先解析并写入锁文件。再次编辑会复用已有工作目录。首次创建时可用 `anvix vendor edit tyle --branch fix-parser` 指定开发分支。已有工作目录可用 `git -C vendor/tyle switch -c fix-parser` 创建新分支。
+首次编辑会检出锁定提交，分支或标签缺少锁定记录时会先解析并写入锁文件。再次编辑会复用已有工作目录。首次创建时可用 `anvix repo edit tyle --branch fix-parser` 指定开发分支。已有工作目录可用 `git -C repos/tyle switch -c fix-parser` 创建新分支。
 
-在 `vendor/tyle` 内修改并提交。配置好 Git SSH 访问后，在工作区干净时执行 `anvix vendor push tyle`，只推送当前分支到同名远端分支，不强推、不更新锁文件。上游合并后切回声明的分支，执行 `anvix vendor update tyle` 快进并刷新 `anvix.lock`。本地存在上游没有的提交时会拒绝更新。标签和固定提交不支持此更新命令。
+在 `repos/tyle` 内修改并提交。配置好 Git SSH 访问后，在工作区干净时执行 `anvix repo push tyle`，只推送当前分支到同名远端分支，不强推、不更新锁文件。上游合并后切回声明的分支，执行 `anvix repo update tyle` 快进并刷新 `anvix.lock`。本地存在上游没有的提交时会拒绝更新。标签和固定提交不支持此更新命令。
 
 编辑会启用本地覆盖。[Cargo 路径依赖](/cargo/) 继续指向 `.anvix/external/by-name/tyle/crates/tyle`，并声明 `externalSources: ["tyle"]`。Anvix 构建时会刷新快照。修改后直接调用 Cargo 前先执行 `anvix fetch tyle`。要恢复锁定版本，执行 `anvix override --remove tyle` 和 `anvix fetch tyle`。Git 工作目录会保留。
 
-使用完整的 Git 源码，不支持补丁、稀疏检出、子模块、符号链接和 LFS。首次检出远端仓库需要联网。锁定模式下只允许查看 vendor 状态。
+使用完整的 Git 源码，不支持补丁、稀疏检出、子模块、符号链接和 LFS。首次检出远端仓库需要联网。锁定模式下只允许查看仓库状态。
 
-### 跨仓库保存开发进度
+### 可选的离线交接
 
-先在各依赖仓库中提交修改。省略名称会保存所有启用中的 vendor 工作目录，指定名称只保存该仓库。保存和恢复均不会自动创建提交或推送。
+日常协作时，先将各仓库的提交推到上游，再更新主仓库的锁文件。只有需要向其他工作目录传递尚未推送的提交时，才需要保存 Git bundle。
+
+先在各依赖仓库中提交修改。省略名称会保存所有已启用的仓库工作目录，指定名称只保存该仓库。保存和恢复均不会自动创建提交或推送。
 
 ```sh
-anvix vendor status
-anvix vendor save
-git add vendor-lock/ WORKSPACE.ts anvix.lock
+anvix repo status
+anvix repo save
+git add repo-lock/ WORKSPACE.ts anvix.lock
 git diff --cached --stat
 ```
 
-主仓库提交时包含清单和它引用的 bundle。在另一份工作目录执行 `anvix vendor restore`，Anvix 会拉取基线、验证 BLAKE3 摘要、导入缺少的 Git 对象并启用本地覆盖，保留原始提交 SHA。增量包包含基线之后的提交历史，可能包括中途提交过的私有文件，分享前请审查。基线需保持在上游可获取。当前提交与基线相同时无需 bundle。
+主仓库提交时包含清单和它引用的 bundle。在另一份工作目录执行 `anvix repo restore`，Anvix 会拉取基线、验证 BLAKE3 摘要、导入缺少的 Git 对象并启用本地覆盖，保留原始提交 SHA。增量包包含基线之后的提交历史，可能包括中途提交过的私有文件，分享前请审查。基线需保持在上游可获取。当前提交与基线相同时无需 bundle。
 
 已有目录必须干净、分支匹配且可以快进。恢复按仓库逐个执行，失败前已恢复的仓库会保留进度，处理冲突后可以重试。再次保存不会清理旧 bundle，当前状态只需 `manifest.json` 引用的文件。
 

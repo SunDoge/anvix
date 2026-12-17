@@ -256,7 +256,7 @@ import {external} from "anvix/external";alias({name:"private",actual:external("d
 }
 
 #[test]
-fn vendor_uses_locked_revision_and_separate_push_destination() {
+fn repo_uses_locked_revision_and_separate_push_destination() {
     let tmp = tempdir().unwrap();
     let (repo, d) = fixture(tmp.path());
     let push = tmp.path().join("push.git");
@@ -271,8 +271,8 @@ fn vendor_uses_locked_revision_and_separate_push_destination() {
     fs::write(repo.join("src/value"), "upstream\n").unwrap();
     git(&repo, &["commit", "-qam", "upstream"]);
     let upstream = git(&repo, &["rev-parse", "HEAD"]);
-    let edit = d.join("vendor/dep");
-    cli(&d, &["vendor", "edit", "dep", "--branch", "work"], true);
+    let edit = d.join("repos/dep");
+    cli(&d, &["repo", "edit", "dep", "--branch", "work"], true);
     assert_eq!(git(&edit, &["rev-parse", "HEAD"]), old);
     assert_eq!(
         git(&edit, &["remote", "get-url", "origin"]),
@@ -283,56 +283,54 @@ fn vendor_uses_locked_revision_and_separate_push_destination() {
         format!("file://{}", push.display())
     );
     fs::write(edit.join("src/value"), "edited\n").unwrap();
-    assert!(cli(&d, &["vendor", "status"], true).contains("M src/value"));
-    assert!(cli(&d, &["vendor", "push", "dep"], false).contains("commit or stash"));
+    assert!(cli(&d, &["repo", "status"], true).contains("M src/value"));
+    assert!(cli(&d, &["repo", "push", "dep"], false).contains("commit or stash"));
     assert_eq!(build(&d, ":copy"), "edited\n");
     git(&edit, &["commit", "-qam", "local"]);
-    cli(&d, &["offline", "vendor", "push", "dep"], false);
-    cli(&d, &["locked", "vendor", "push", "dep"], false);
-    cli(&d, &["vendor", "push", "dep", "--dry-run"], true);
+    cli(&d, &["offline", "repo", "push", "dep"], false);
+    cli(&d, &["locked", "repo", "push", "dep"], false);
+    cli(&d, &["repo", "push", "dep", "--dry-run"], true);
     assert!(git(&push, &["branch", "--list"]).is_empty());
-    cli(&d, &["vendor", "push", "dep"], true);
+    cli(&d, &["repo", "push", "dep"], true);
     assert_eq!(
         git(&push, &["rev-parse", "refs/heads/work"]),
         git(&edit, &["rev-parse", "HEAD"])
     );
     assert_eq!(git(&repo, &["rev-parse", "HEAD"]), upstream);
-    cli(&d, &["vendor", "update", "dep"], false);
+    cli(&d, &["repo", "update", "dep"], false);
     cli(&d, &["override", "--remove", "dep"], true);
     assert_eq!(build(&d, ":copy"), "first\n");
-    cli(&d, &["offline", "vendor", "edit", "dep"], true);
+    cli(&d, &["offline", "repo", "edit", "dep"], true);
     assert_eq!(build(&d, ":copy"), "edited\n");
     git(
         &edit,
         &["remote", "set-url", "--push", "origin", "file:///other"],
     );
-    assert!(
-        cli(&d, &["vendor", "push", "dep"], false).contains("unexpected remote.origin.pushurl")
-    );
+    assert!(cli(&d, &["repo", "push", "dep"], false).contains("unexpected remote.origin.pushurl"));
 }
 
 #[test]
-fn vendor_updates_only_clean_fast_forwards_and_keeps_local_commits() {
+fn repo_updates_only_clean_fast_forwards_and_keeps_local_commits() {
     let tmp = tempdir().unwrap();
     let (repo, d) = fixture(tmp.path());
     declare(&d, &repo, r#"branch:"main""#);
-    let edit = d.join("vendor/dep");
-    cli(&d, &["vendor", "edit", "dep"], true);
+    let edit = d.join("repos/dep");
+    cli(&d, &["repo", "edit", "dep"], true);
     let lock = d.join("anvix.lock");
     let old = fs::read(&lock).unwrap();
     fs::write(repo.join("src/value"), "new\n").unwrap();
     git(&repo, &["commit", "-qam", "next"]);
     fs::write(edit.join("extra"), "x").unwrap();
-    assert!(cli(&d, &["vendor", "update", "dep"], false).contains("commit or stash"));
+    assert!(cli(&d, &["repo", "update", "dep"], false).contains("commit or stash"));
     assert_eq!(old, fs::read(&lock).unwrap());
     fs::remove_file(edit.join("extra")).unwrap();
-    cli(&d, &["vendor", "update", "dep"], true);
+    cli(&d, &["repo", "update", "dep"], true);
     assert_eq!(build(&d, ":copy"), "new\n");
     let pin = fs::read_to_string(&lock).unwrap();
     assert!(pin.contains(&git(&repo, &["rev-parse", "HEAD"])));
     fs::write(edit.join("src/value"), "local\n").unwrap();
     git(&edit, &["commit", "-qam", "mine"]);
-    assert!(cli(&d, &["vendor", "update", "dep"], false).contains("local commits"));
+    assert!(cli(&d, &["repo", "update", "dep"], false).contains("local commits"));
     assert_eq!(pin, fs::read_to_string(&lock).unwrap());
     assert_eq!(
         fs::read_to_string(edit.join("src/value")).unwrap(),
@@ -341,7 +339,7 @@ fn vendor_updates_only_clean_fast_forwards_and_keeps_local_commits() {
 }
 
 #[test]
-fn vendor_rejects_unmanaged_paths_and_invalid_push_urls() {
+fn repo_rejects_unmanaged_paths_and_invalid_push_urls() {
     let tmp = tempdir().unwrap();
     let (repo, d) = fixture(tmp.path());
     declare(
@@ -349,20 +347,20 @@ fn vendor_rejects_unmanaged_paths_and_invalid_push_urls() {
         &repo,
         r#"branch:"main",pushUrl:"https://secret@example.org/repo""#,
     );
-    assert!(cli(&d, &["vendor", "edit", "dep"], false).contains("credentials"));
+    assert!(cli(&d, &["repo", "edit", "dep"], false).contains("credentials"));
     declare(&d, &repo, r#"branch:"main""#);
-    fs::create_dir(d.join("vendor")).unwrap();
-    std::os::unix::fs::symlink(&repo, d.join("vendor/dep")).unwrap();
-    cli(&d, &["vendor", "edit", "dep"], false);
-    fs::remove_file(d.join("vendor/dep")).unwrap();
-    fs::create_dir(d.join("vendor/dep")).unwrap();
-    cli(&d, &["vendor", "edit", "dep"], false);
-    assert!(!d.join("vendor/dep/.git").exists());
+    fs::create_dir(d.join("repos")).unwrap();
+    std::os::unix::fs::symlink(&repo, d.join("repos/dep")).unwrap();
+    cli(&d, &["repo", "edit", "dep"], false);
+    fs::remove_file(d.join("repos/dep")).unwrap();
+    fs::create_dir(d.join("repos/dep")).unwrap();
+    cli(&d, &["repo", "edit", "dep"], false);
+    assert!(!d.join("repos/dep/.git").exists());
     assert!(!d.join(".anvix/overrides.json").exists());
 }
 
 #[test]
-fn cargo_sees_uncommitted_vendor_edits_and_returns_to_the_pin() {
+fn cargo_sees_uncommitted_repo_edits_and_returns_to_the_pin() {
     let tmp = tempdir().unwrap();
     let (repo, d) = fixture(tmp.path());
     fs::write(
@@ -389,61 +387,61 @@ workspace({externalSources:["dep"]});"#,
     )
     .unwrap();
     let run = || cli(&d, &["run", "--debug", ":demo"], true);
-    cli(&d, &["vendor", "edit", "dep"], true);
+    cli(&d, &["repo", "edit", "dep"], true);
     assert!(run().contains("value=1"));
-    fs::write(d.join("vendor/dep/src/lib.rs"), "pub const VALUE:u8=2;").unwrap();
+    fs::write(d.join("repos/dep/src/lib.rs"), "pub const VALUE:u8=2;").unwrap();
     assert!(run().contains("value=2"));
     cli(&d, &["override", "--remove", "dep"], true);
     assert!(run().contains("value=1"));
-    assert!(d.join("vendor/dep/.git").is_dir());
+    assert!(d.join("repos/dep/.git").is_dir());
 }
 
 #[test]
-fn vendor_progress_roundtrips_multiple_repositories_and_preserves_commit_identity() {
+fn repo_progress_roundtrips_multiple_repositories_and_preserves_commit_identity() {
     let tmp = tempdir().unwrap();
     let (repo, d) = fixture(tmp.path());
     declare(&d, &repo, r#"branch:"main""#);
-    cli(&d, &["vendor", "edit", "dep"], true);
-    cli(&d, &["vendor", "edit", "stable", "--branch", "topic"], true);
-    let dir = d.join("vendor/dep");
-    let stable = d.join("vendor/stable");
+    cli(&d, &["repo", "edit", "dep"], true);
+    cli(&d, &["repo", "edit", "stable", "--branch", "topic"], true);
+    let dir = d.join("repos/dep");
+    let stable = d.join("repos/stable");
     fs::write(dir.join("src/value"), "saved\n").unwrap();
     git(&dir, &["commit", "-qam", "unpublished"]);
     let head = git(&dir, &["rev-parse", "HEAD"]);
     fs::write(stable.join("untracked"), "unfinished").unwrap();
-    assert!(cli(&d, &["vendor", "save"], false).contains("commit or stash"));
-    assert!(!d.join("vendor-lock/manifest.json").exists());
+    assert!(cli(&d, &["repo", "save"], false).contains("commit or stash"));
+    assert!(!d.join("repo-lock/manifest.json").exists());
     fs::remove_file(stable.join("untracked")).unwrap();
-    cli(&d, &["offline", "vendor", "save"], true);
+    cli(&d, &["offline", "repo", "save"], true);
     let other = tmp.path().join("other");
     fs::create_dir(&other).unwrap();
     for f in ["WORKSPACE.ts", "BUILD.ts", "anvix.lock"] {
         fs::copy(d.join(f), other.join(f)).unwrap();
     }
-    fs::rename(d.join("vendor-lock"), other.join("vendor-lock")).unwrap();
-    assert!(cli(&other, &["vendor", "status"], true).contains(&head));
-    cli(&other, &["locked", "vendor", "restore"], false);
-    cli(&other, &["vendor", "restore"], true);
-    assert_eq!(git(&other.join("vendor/dep"), &["rev-parse", "HEAD"]), head);
+    fs::rename(d.join("repo-lock"), other.join("repo-lock")).unwrap();
+    assert!(cli(&other, &["repo", "status"], true).contains(&head));
+    cli(&other, &["locked", "repo", "restore"], false);
+    cli(&other, &["repo", "restore"], true);
+    assert_eq!(git(&other.join("repos/dep"), &["rev-parse", "HEAD"]), head);
     assert_eq!(
-        git(&other.join("vendor/stable"), &["branch", "--show-current"]),
+        git(&other.join("repos/stable"), &["branch", "--show-current"]),
         "topic"
     );
     assert_eq!(build(&other, ":copy"), "saved\n");
-    cli(&other, &["offline", "vendor", "restore", "dep"], true);
-    let local = other.join("vendor/dep");
+    cli(&other, &["offline", "repo", "restore", "dep"], true);
+    let local = other.join("repos/dep");
     fs::write(local.join("src/value"), "newer").unwrap();
-    assert!(cli(&other, &["vendor", "restore", "dep"], false).contains("commit or stash"));
+    assert!(cli(&other, &["repo", "restore", "dep"], false).contains("commit or stash"));
     git(&local, &["commit", "-qam", "local"]);
-    assert!(cli(&other, &["vendor", "restore", "dep"], false).contains("overwrite local"));
-    let bundle = fs::read_dir(other.join("vendor-lock"))
+    assert!(cli(&other, &["repo", "restore", "dep"], false).contains("overwrite local"));
+    let bundle = fs::read_dir(other.join("repo-lock"))
         .unwrap()
         .flatten()
         .find(|e| e.path().extension().unwrap() == "bundle")
         .unwrap()
         .path();
     fs::write(bundle, b"bad").unwrap();
-    assert!(cli(&other, &["vendor", "restore", "dep"], false).contains("damaged vendor bundle"));
+    assert!(cli(&other, &["repo", "restore", "dep"], false).contains("damaged repo bundle"));
     assert_eq!(
         fs::read_to_string(local.join("src/value")).unwrap(),
         "newer"

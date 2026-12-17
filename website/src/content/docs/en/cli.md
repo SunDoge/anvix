@@ -14,12 +14,12 @@ title: CLI and shell completion
 | `anvix update [name]`                      | Update one or all Git branch and tag pins                          |
 | `anvix tyle check file.tyl` | Type-check a standalone Tyle module without executing it |
 | `anvix tyle sdk [--lsp]` | Print build declarations or LSP initialization options |
-| `anvix vendor save [name]` | Save committed vendor progress in `vendor-lock/` |
-| `anvix vendor restore [name]` | Restore saved branches and activate overrides |
-| `anvix vendor edit name [--branch branch]` | Create or resume an editable Git checkout |
-| `anvix vendor status [name]` | Show local edits and active overrides |
-| `anvix vendor push name [--dry-run]` | Push the current vendor branch to its configured remote |
-| `anvix vendor update name` | Fast-forward the declared branch and refresh its pin |
+| `anvix repo save [name]` | Save committed repo progress in `repo-lock/` |
+| `anvix repo restore [name]` | Restore saved branches and activate overrides |
+| `anvix repo edit name [--branch branch]` | Create or resume an editable Git checkout |
+| `anvix repo status [name]` | Show local edits and active overrides |
+| `anvix repo push name [--dry-run]` | Push the current repo branch to its configured remote |
+| `anvix repo update name` | Fast-forward the declared branch and refresh its pin |
 | `anvix override [name directory]`          | List or set local overrides. Remove one with `--remove name`       |
 | `anvix patch name directory --output file` | Export staged changes. Use `--refresh` to replace a declared patch |
 | `anvix query`                              | List targets                                                       |

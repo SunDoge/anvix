@@ -27,16 +27,18 @@ title: 从源码构建 Anvix
 常规 Cargo 构建通过 HTTPS 获取 `Cargo.lock` 锁定的 Tyle 提交，无需预装 Anvix 或预先检出源码。要用本地修改的 Tyle 编译 Anvix，显式启用下面的 Cargo 补丁配置。独立锁文件可避免本地路径影响发布构建。
 
 ```sh
-./anvix vendor edit tyle
+./anvix repo edit tyle
+# 先独立测试 Tyle，再验证 Anvix 内嵌的编译器。
+cargo test --locked --manifest-path repos/tyle/Cargo.toml -p tyle-cli --test lsp
 mkdir -p .anvix/tyle-dev
 cp Cargo.lock .anvix/tyle-dev/Cargo.lock
-cargo run --config .cargo/tyle.toml -- tyle check vendor/tyle/examples/gui.tyl
-git -C vendor/tyle var GIT_AUTHOR_IDENT
-git -C vendor/tyle var GIT_COMMITTER_IDENT
-./anvix vendor push tyle --dry-run
+cargo run --config .cargo/tyle.toml -- tyle check repos/tyle/examples/gui.tyl
+git -C repos/tyle var GIT_AUTHOR_IDENT
+git -C repos/tyle var GIT_COMMITTER_IDENT
+./anvix repo push tyle --dry-run
 ```
 
-首次联调时复制一次锁文件即可。在 `vendor/tyle` 中编辑和提交 Tyle 文件。工作区干净时，用 `--dry-run` 预览 SSH 推送，去掉该参数才会发送提交。上游合并后切回 `main`，执行 `./anvix vendor update tyle`，再用 `anvix.lock` 中相同的 SHA 执行 `cargo update -p tyle --precise <commit>`，一起审核两个锁文件。内嵌检查器接受单个模块，构建入口见 [Tyle 规则](/targets/#使用-tyle-构建)。
+首次联调时复制一次锁文件即可。在 `repos/tyle` 中编辑和提交 Tyle 文件。工作区干净时，用 `--dry-run` 预览 SSH 推送，去掉该参数才会发送提交。上游合并后切回 `main`，执行 `./anvix repo update tyle`，再用 `anvix.lock` 中相同的 SHA 执行 `cargo update -p tyle --precise <commit>`，一起审核两个锁文件。内嵌检查器接受单个模块，构建入口见 [Tyle 规则](/targets/#使用-tyle-构建)。
 
 ## 核心设计原则
 

@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/*"]
 default-members = ["crates/anvix"]
-exclude = ["examples/player", "examples/score", "vendor/tyle"]
+exclude = ["examples/player", "examples/score", "repos/tyle"]
 
 [workspace.package]
 version = "0.3.1"

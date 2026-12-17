@@ -24,19 +24,21 @@ For the CLI alone, run `./anvix build :anvix`. The full `./anvix build` also pac
 
 ## Develop with Tyle
 
-A normal Cargo build fetches Tyle over HTTPS at the commit recorded in `Cargo.lock`. It works without an existing Anvix binary or a vendor checkout. To compile Anvix against local Tyle changes, opt into the Cargo patch below. The separate lockfile keeps local paths out of the release lock.
+A normal Cargo build fetches Tyle over HTTPS at the commit recorded in `Cargo.lock`. It works without an existing Anvix binary or a local Tyle checkout. To compile Anvix against local Tyle changes, opt into the Cargo patch below. The separate lockfile keeps local paths out of the release lock.
 
 ```sh
-./anvix vendor edit tyle
+./anvix repo edit tyle
+# Test Tyle independently before testing the embedded compiler.
+cargo test --locked --manifest-path repos/tyle/Cargo.toml -p tyle-cli --test lsp
 mkdir -p .anvix/tyle-dev
 cp Cargo.lock .anvix/tyle-dev/Cargo.lock
-cargo run --config .cargo/tyle.toml -- tyle check vendor/tyle/examples/gui.tyl
-git -C vendor/tyle var GIT_AUTHOR_IDENT
-git -C vendor/tyle var GIT_COMMITTER_IDENT
-./anvix vendor push tyle --dry-run
+cargo run --config .cargo/tyle.toml -- tyle check repos/tyle/examples/gui.tyl
+git -C repos/tyle var GIT_AUTHOR_IDENT
+git -C repos/tyle var GIT_COMMITTER_IDENT
+./anvix repo push tyle --dry-run
 ```
 
-Seed the development lock once. Edit and commit Tyle files in `vendor/tyle`. On a clean branch, preview the SSH push with `--dry-run` and omit the flag to send commits. After merging upstream, switch the checkout back to `main`, run `./anvix vendor update tyle`, then run `cargo update -p tyle --precise <commit>` with the same SHA as `anvix.lock`. Review both lockfiles together. The embedded checker accepts a single module. See [Tyle build rules](/en/targets/#build-with-tyle) for the build entry point.
+Seed the development lock once. Edit and commit Tyle files in `repos/tyle`. On a clean branch, preview the SSH push with `--dry-run` and omit the flag to send commits. After merging upstream, switch the checkout back to `main`, run `./anvix repo update tyle`, then run `cargo update -p tyle --precise <commit>` with the same SHA as `anvix.lock`. Review both lockfiles together. The embedded checker accepts a single module. See [Tyle build rules](/en/targets/#build-with-tyle) for the build entry point.
 
 ## Core design principles
 

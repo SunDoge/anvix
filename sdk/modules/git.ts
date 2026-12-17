@@ -12,7 +12,7 @@ type Revision =
 export type GitRepository = SourceOptions &
   Revision & {
     readonly url: GitUrl;
-    /** Separate destination for pushes from an editable vendor checkout. */
+    /** Separate destination for pushes from an editable checkout. */
     readonly pushUrl?: GitUrl;
     readonly submodules?: "recursive";
     readonly sparse?: readonly [string, ...string[]];
