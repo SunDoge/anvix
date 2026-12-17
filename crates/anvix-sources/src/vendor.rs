@@ -82,7 +82,7 @@ impl Repository {
 
     fn vendor_branch(&self, dir: &Path) -> Result<String> {
         self.vendor_verify(dir)?;
-        ensure!(!offline(), "offline: cannot sync vendor checkout");
+
         ensure!(
             git(dir, &["status", "--porcelain", "--untracked-files=normal"])?.is_empty(),
             "commit or stash changes in {} first",
@@ -92,6 +92,7 @@ impl Repository {
     }
 
     pub fn vendor_push(&self, dir: &Path, dry_run: bool) -> Result<String> {
+        ensure!(!offline(), "offline: cannot push vendor checkout");
         let branch = self.vendor_branch(dir)?;
         let target = format!("HEAD:refs/heads/{branch}");
         let mut args = vec!["push", "--porcelain", "--no-follow-tags"];
@@ -117,5 +118,116 @@ impl Repository {
             &["merge", "--ff-only", "--no-overwrite-ignore", &pin.commit],
         )?;
         Ok(pin)
+    }
+}
+
+/// The fetch URL and base identify the upstream history. The bundle carries
+/// only the objects needed to advance that history to this exact commit.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Revision {
+    url: String,
+    pub base: String,
+    pub branch: String,
+    pub head: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<String>,
+}
+
+fn digest(path: &Path) -> Result<String> {
+    let mut hash = blake3::Hasher::new();
+    hash.update_reader(fs::File::open(path)?)?;
+    Ok(hash.finalize().to_string())
+}
+
+impl Repository {
+    pub fn vendor_head(&self, dir: &Path) -> Result<String> {
+        self.vendor_verify(dir)?;
+        text(dir, &["rev-parse", "HEAD"])
+    }
+
+    pub fn vendor_save(&self, dir: &Path, base: String, stage: &Path) -> Result<Revision> {
+        let branch = self.vendor_branch(dir)?;
+        let head = text(dir, &["rev-parse", "HEAD"])?;
+        ensure!(oid(&base) && oid(&head), "invalid vendor revision");
+        let bundle = if head == base {
+            None
+        } else {
+            git(dir, &["merge-base", "--is-ancestor", &base, &head])
+                .context("vendor HEAD does not descend from the locked commit")?;
+            let tmp = stage.canonicalize()?.join("pending.bundle");
+            let file = tmp.to_str().context("invalid bundle path")?;
+            git(dir, &["bundle", "create", file, &format!("{base}..HEAD")])?;
+            ensure!(
+                text(dir, &["bundle", "list-heads", file])? == format!("{head} HEAD"),
+                "vendor HEAD changed while saving"
+            );
+            let id = digest(&tmp)?;
+            fs::rename(tmp, stage.join(format!("{id}.bundle")))?;
+            Some(id)
+        };
+        Ok(Revision {
+            url: self.url.clone(),
+            base,
+            head,
+            branch,
+            bundle,
+        })
+    }
+
+    pub fn vendor_restore(
+        &self,
+        dir: &Path,
+        base: &str,
+        rev: &Revision,
+        root: &Path,
+    ) -> Result<()> {
+        ensure!(
+            self.url == rev.url
+                && base == rev.base
+                && oid(base)
+                && oid(&rev.head)
+                && rev.bundle.is_some() == (rev.head != rev.base),
+            "saved revision does not match the locked Git source"
+        );
+        let file = if let Some(id) = &rev.bundle {
+            ensure!(
+                id.len() == 64 && id.bytes().all(|c| c.is_ascii_hexdigit()),
+                "invalid bundle digest"
+            );
+            let path = root.join(format!("{id}.bundle"));
+            ensure!(
+                !path.is_symlink() && path.is_file() && digest(&path)? == *id,
+                "missing or damaged vendor bundle {id}"
+            );
+            Some(path.canonicalize()?)
+        } else {
+            None
+        };
+        if !dir.try_exists()? {
+            self.vendor_create(dir, base, Some(&rev.branch))?;
+        }
+        ensure!(
+            self.vendor_branch(dir)? == rev.branch,
+            "switch to the saved branch {} before restoring",
+            rev.branch
+        );
+        if let Some(file) = file {
+            let path = file.to_str().context("invalid bundle path")?;
+            ensure!(
+                text(dir, &["bundle", "list-heads", path])? == format!("{} HEAD", rev.head),
+                "bundle HEAD mismatch"
+            );
+            git(dir, &["bundle", "verify", path])?;
+            git(dir, &["bundle", "unbundle", path])?;
+            git(dir, &["merge-base", "--is-ancestor", base, &rev.head])?;
+        }
+        git(dir, &["merge-base", "--is-ancestor", "HEAD", &rev.head])
+            .context("refusing to overwrite local vendor commits")?;
+        git(
+            dir,
+            &["merge", "--ff-only", "--no-overwrite-ignore", &rev.head],
+        )?;
+        Ok(())
     }
 }

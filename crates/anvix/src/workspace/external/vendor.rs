@@ -1,5 +1,6 @@
 //! Connect editable Git checkouts to the ordinary external-source override path.
 use super::*;
+mod progress;
 use crate::cli::VendorCommand;
 
 fn directory(name: &str) -> PathBuf {
@@ -13,19 +14,17 @@ impl Config {
             !Path::new("vendor").is_symlink(),
             "refusing symlinked vendor directory"
         );
+        if !matches!(command, Status { .. }) {
+            ensure!(
+                env::var("ANVIX_LOCKED").as_deref() != Ok("1"),
+                "vendor changes forbidden in locked mode"
+            );
+        }
         let name = match &command {
-            Status { name: None } => {
-                for name in self.sources.keys().filter(|n| directory(n).exists()) {
-                    self.vendor(Status {
-                        name: Some(name.clone()),
-                    })?;
-                }
-                return Ok(());
-            }
-            Status { name: Some(n) }
-            | Edit { name: n, .. }
-            | Push { name: n, .. }
-            | Update { name: n } => n.as_str(),
+            Status { name } => return self.vendor_status(name.as_deref()),
+            Save { name } => return self.vendor_save(name.as_deref()),
+            Restore { name } => return self.vendor_restore(name.as_deref()),
+            Edit { name, .. } | Push { name, .. } | Update { name } => name.as_str(),
         };
         let source = self.source(name)?;
         ensure!(
@@ -36,23 +35,6 @@ impl Config {
             bail!("vendor requires a Git source")
         };
         let dir = directory(name);
-        if let Status { .. } = command {
-            let state = if source.local.as_ref() == Some(&dir.canonicalize()?) {
-                "active"
-            } else {
-                "inactive"
-            };
-            println!(
-                "{name} {state} {}\n{}",
-                dir.display(),
-                repo.vendor_status(&dir)?
-            );
-            return Ok(());
-        }
-        ensure!(
-            env::var("ANVIX_LOCKED").as_deref() != Ok("1"),
-            "vendor changes forbidden in locked mode"
-        );
         ensure!(
             source.patches.is_empty(),
             "vendor does not apply a patch stack; use a separate checkout and anvix patch"
@@ -83,11 +65,7 @@ impl Config {
                         lock::save_sources(BTreeMap::from([(name.into(), pin)]), false)?;
                     }
                 }
-                let tree = git::local_snapshot(&dir, Path::new(".anvix/external/trees"), hash)?;
-                self.set_override(Some(name), Some(&dir), false)?;
-                expose(name, &tree)?;
-                println!("{name} {}", dir.display());
-                Ok(())
+                self.enable_vendor(name, &dir)
             }
             Push { dry_run, .. } => {
                 println!("{}", repo.vendor_push(&dir, dry_run)?);
@@ -99,7 +77,14 @@ impl Config {
                 lock::save_sources(BTreeMap::from([(name.into(), pin)]), false)?;
                 self.fetch(Some(name))
             }
-            Status { .. } => unreachable!(),
+            Status { .. } | Save { .. } | Restore { .. } => unreachable!(),
         }
+    }
+    fn enable_vendor(&self, name: &str, dir: &Path) -> Result<()> {
+        let tree = git::local_snapshot(dir, Path::new(".anvix/external/trees"), hash)?;
+        self.set_override(Some(name), Some(dir), false)?;
+        expose(name, &tree)?;
+        println!("{name} {}", dir.display());
+        Ok(())
     }
 }

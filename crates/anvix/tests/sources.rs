@@ -397,3 +397,55 @@ workspace({externalSources:["dep"]});"#,
     assert!(run().contains("value=1"));
     assert!(d.join("vendor/dep/.git").is_dir());
 }
+
+#[test]
+fn vendor_progress_roundtrips_multiple_repositories_and_preserves_commit_identity() {
+    let tmp = tempdir().unwrap();
+    let (repo, d) = fixture(tmp.path());
+    declare(&d, &repo, r#"branch:"main""#);
+    cli(&d, &["vendor", "edit", "dep"], true);
+    cli(&d, &["vendor", "edit", "stable", "--branch", "topic"], true);
+    let dir = d.join("vendor/dep");
+    let stable = d.join("vendor/stable");
+    fs::write(dir.join("src/value"), "saved\n").unwrap();
+    git(&dir, &["commit", "-qam", "unpublished"]);
+    let head = git(&dir, &["rev-parse", "HEAD"]);
+    fs::write(stable.join("untracked"), "unfinished").unwrap();
+    assert!(cli(&d, &["vendor", "save"], false).contains("commit or stash"));
+    assert!(!d.join("vendor-lock/manifest.json").exists());
+    fs::remove_file(stable.join("untracked")).unwrap();
+    cli(&d, &["offline", "vendor", "save"], true);
+    let other = tmp.path().join("other");
+    fs::create_dir(&other).unwrap();
+    for f in ["WORKSPACE.ts", "BUILD.ts", "anvix.lock"] {
+        fs::copy(d.join(f), other.join(f)).unwrap();
+    }
+    fs::rename(d.join("vendor-lock"), other.join("vendor-lock")).unwrap();
+    assert!(cli(&other, &["vendor", "status"], true).contains(&head));
+    cli(&other, &["locked", "vendor", "restore"], false);
+    cli(&other, &["vendor", "restore"], true);
+    assert_eq!(git(&other.join("vendor/dep"), &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        git(&other.join("vendor/stable"), &["branch", "--show-current"]),
+        "topic"
+    );
+    assert_eq!(build(&other, ":copy"), "saved\n");
+    cli(&other, &["offline", "vendor", "restore", "dep"], true);
+    let local = other.join("vendor/dep");
+    fs::write(local.join("src/value"), "newer").unwrap();
+    assert!(cli(&other, &["vendor", "restore", "dep"], false).contains("commit or stash"));
+    git(&local, &["commit", "-qam", "local"]);
+    assert!(cli(&other, &["vendor", "restore", "dep"], false).contains("overwrite local"));
+    let bundle = fs::read_dir(other.join("vendor-lock"))
+        .unwrap()
+        .flatten()
+        .find(|e| e.path().extension().unwrap() == "bundle")
+        .unwrap()
+        .path();
+    fs::write(bundle, b"bad").unwrap();
+    assert!(cli(&other, &["vendor", "restore", "dep"], false).contains("damaged vendor bundle"));
+    assert_eq!(
+        fs::read_to_string(local.join("src/value")).unwrap(),
+        "newer"
+    );
+}

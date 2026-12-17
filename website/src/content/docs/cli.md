@@ -13,6 +13,8 @@ title: 命令行与自动补全
 | `anvix fetch [name]`                       | 拉取 [外部源码](/external/) 并应用补丁          |
 | `anvix update [name]`                      | 更新全部或指定的 Git 分支及标签锁               |
 | `anvix tyle check file.tyl` | 编译并验证单个 Tyle 模块，不执行脚本 |
+| `anvix vendor save [name]` | 将已提交的依赖进度保存至 `vendor-lock/` |
+| `anvix vendor restore [name]` | 恢复保存的分支进度并启用本地覆盖 |
 | `anvix vendor edit name [--branch branch]` | 创建或启用可编辑的 Git 工作目录 |
 | `anvix vendor status [name]` | 查看本地修改和覆盖状态 |
 | `anvix vendor push name [--dry-run]` | 将当前依赖分支推送到配置的远端 |

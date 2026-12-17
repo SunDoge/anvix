@@ -9,6 +9,7 @@ use std::{
 mod export;
 mod vendor;
 pub use export::{export_files, local_snapshot};
+pub use vendor::Revision;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

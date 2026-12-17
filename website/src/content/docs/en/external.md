@@ -110,6 +110,21 @@ Editing enables a local override. Keep the [Cargo path dependency](/en/cargo/) u
 
 Use a full Git source without patches, sparse selection, submodules, symlinks or LFS. The first edit needs network access for remote repositories. Locked mode permits status only.
 
+### Save progress across repositories
+
+Commit your edits inside each checkout first. Save all active checkouts together, or pass a source name to save just that checkout. Saving and restoring never push or create Git commits.
+
+```sh
+anvix vendor status
+anvix vendor save
+git add vendor-lock/ WORKSPACE.ts anvix.lock
+git diff --cached --stat
+```
+
+Include the manifest and referenced bundles in the parent commit. In another checkout run `anvix vendor restore` to fetch each base, verify the BLAKE3 digest, import the missing Git objects and activate the local override. The original commit IDs are preserved. Each bundle contains history since the locked base, including any private files committed along the way. Review it before sharing. Keep the base reachable upstream. A revision equal to the base needs no bundle.
+
+Restore requires a clean, matching branch that can fast-forward. It processes repositories one at a time. If one fails, earlier restores remain active. Resolve the conflict and retry. Saving again retains existing files in `vendor-lock/`. Only the bundles referenced in `manifest.json` are needed for the current state.
+
 ## Download a single file
 
 Use `http.file` in `BUILD.ts` for the original bytes. Its return value is an `Artifact`. Pass it to another rule or run `anvix build :runtime` to obtain its path.

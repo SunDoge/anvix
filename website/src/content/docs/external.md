@@ -110,6 +110,21 @@ git -C vendor/tyle remote -v
 
 使用完整的 Git 源码，不支持补丁、稀疏检出、子模块、符号链接和 LFS。首次检出远端仓库需要联网。锁定模式下只允许查看 vendor 状态。
 
+### 跨仓库保存开发进度
+
+先在各依赖仓库中提交修改。省略名称会保存所有启用中的 vendor 工作目录，指定名称只保存该仓库。保存和恢复均不会自动创建提交或推送。
+
+```sh
+anvix vendor status
+anvix vendor save
+git add vendor-lock/ WORKSPACE.ts anvix.lock
+git diff --cached --stat
+```
+
+主仓库提交时包含清单和它引用的 bundle。在另一份工作目录执行 `anvix vendor restore`，Anvix 会拉取基线、验证 BLAKE3 摘要、导入缺少的 Git 对象并启用本地覆盖，保留原始提交 SHA。增量包包含基线之后的提交历史，可能包括中途提交过的私有文件，分享前请审查。基线需保持在上游可获取。当前提交与基线相同时无需 bundle。
+
+已有目录必须干净、分支匹配且可以快进。恢复按仓库逐个执行，失败前已恢复的仓库会保留进度，处理冲突后可以重试。再次保存不会清理旧 bundle，当前状态只需 `manifest.json` 引用的文件。
+
 ## 下载单个文件
 
 在 `BUILD.ts` 里使用 `http.file` 保留原始字节。返回的 `Artifact` 可以直接传给其他规则，也可以用 `anvix build :runtime` 获取文件路径。

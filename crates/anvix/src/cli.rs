@@ -233,6 +233,10 @@ pub enum VendorCommand {
         #[usage(long)]
         branch: Option<String>,
     },
+    /// Save committed progress from one or all active vendor checkouts
+    Save { name: Option<String> },
+    /// Restore one or all saved vendor revisions without rewriting local history
+    Restore { name: Option<String> },
     /// Show checkout branches and local changes
     Status { name: Option<String> },
     /// Push the current branch to its configured destination without forcing
