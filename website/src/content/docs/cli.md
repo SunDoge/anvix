@@ -17,7 +17,9 @@ title: 命令行与自动补全
 | `anvix repo save [name]` | 将已提交的依赖进度保存至 `repo-lock/` |
 | `anvix repo restore [name]` | 恢复保存的分支进度并启用本地覆盖 |
 | `anvix repo edit name [--branch branch]` | 创建或启用可编辑的 Git 工作目录 |
-| `anvix repo status [name]` | 查看本地修改和覆盖状态 |
+| `anvix repo status [name] [--fetch]` | 查看本地修改、锁定提交和领先、落后数量 |
+| `anvix repo pin [name] [--cargo-package package]` | 锁定本地提交，可同时更新 Cargo Git 依赖 |
+| `anvix repo publish [--dry-run]` | 按依赖顺序推送启用的仓库，最后推送主仓库 |
 | `anvix repo push name [--dry-run]` | 将当前依赖分支推送到配置的远端 |
 | `anvix repo update name` | 快进声明的分支并更新锁定提交 |
 | `anvix override [name directory]`          | 列出或设置本地源码覆盖，用 `--remove name` 移除 |

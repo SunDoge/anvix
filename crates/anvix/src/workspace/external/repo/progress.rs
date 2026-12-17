@@ -26,7 +26,7 @@ fn base(name: &str, repo: &git::Repository) -> Result<String> {
         .commit)
 }
 
-fn active(source: &Source, dir: &Path) -> bool {
+pub(super) fn active(source: &Source, dir: &Path) -> bool {
     source
         .local
         .as_ref()
@@ -34,7 +34,7 @@ fn active(source: &Source, dir: &Path) -> bool {
 }
 
 impl Config {
-    fn managed_repo(&self, name: &str) -> Result<&git::Repository> {
+    pub(super) fn managed_repo(&self, name: &str) -> Result<&git::Repository> {
         let source = self.source(name)?;
         ensure!(
             !name.eq_ignore_ascii_case(".git") && source.patches.is_empty(),
@@ -46,7 +46,7 @@ impl Config {
         Ok(repo)
     }
 
-    pub(super) fn repo_status(&self, only: Option<&str>) -> Result<()> {
+    pub(super) fn repo_status(&self, only: Option<&str>, fetch: bool) -> Result<()> {
         let saved = read()?;
         let names = match only {
             Some(name) => BTreeSet::from([name]),
@@ -72,8 +72,10 @@ impl Config {
                 "inactive"
             };
             let head = repo.repo_head(&dir)?;
+            let distance = repo.repo_distance(&dir, fetch)?;
+            let locked = base(name, repo)?;
             println!(
-                "{name} {state} {} HEAD={head} saved={stored}\n{}",
+                "{name} {state} {} HEAD={head} saved={stored} pin={locked} {distance}\n{}",
                 dir.display(),
                 repo.repo_status(&dir)?
             );

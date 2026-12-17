@@ -110,9 +110,25 @@ git -C repos/tyle remote -v
 
 使用完整的 Git 源码，不支持补丁、稀疏检出、子模块、符号链接和 LFS。首次检出远端仓库需要联网。锁定模式下只允许查看仓库状态。
 
+### 积累本地提交
+
+先在各仓库内提交修改。用 `repo pin` 锁定所有已启用的仓库，或指定一个名称。每个仓库都需要位于声明的分支上且工作区干净。命令把本地 HEAD 写入 `anvix.lock`，不生成 bundle。状态默认与本地缓存的 origin 分支比较，使用 `--fetch` 刷新。
+
+```sh
+anvix repo status tyle --fetch
+anvix repo pin tyle --cargo-package tyle
+git add anvix.lock Cargo.lock
+git commit -m "build: pin local Tyle changes"
+anvix repo publish --dry-run
+```
+
+若已有 Cargo Git 依赖，指定单个仓库名并用 `--cargo-package` 指定包名。Anvix 仅对本次 Cargo 更新设置 Git 地址映射，`Cargo.lock` 保留原地址。Cargo 可能刷新注册表索引。请一起检查两个锁文件。推送之前，其他机器也需要在本地缓存或检出目录中持有这些提交。
+
+每批改动都可以重复上述操作。预览只读取本地 Git 数据。提交锁文件并确保各仓库干净后，`anvix repo publish` 会预检 origin 推送目标，按依赖顺序推送启用的仓库，最后推送主仓库当前分支。依赖关系来自已提交的 `anvix.lock`，包括本地中间提交。根工作区须声明其中涉及的 Git 地址。推送使用方之前，Anvix 会验证锁定提交能从读取地址获取。失败会中止后续推送，已推送的仓库保持原状，解决问题后可以重试。直接执行 Git 推送会绕过这些检查。
+
 ### 可选的离线交接
 
-日常协作时，先将各仓库的提交推到上游，再更新主仓库的锁文件。只有需要向其他工作目录传递尚未推送的提交时，才需要保存 Git bundle。
+如需通过 bundle 向其他工作目录传递未推送的提交，请先保存 bundle，再使用 `repo pin` 推进锁定基线。
 
 先在各依赖仓库中提交修改。省略名称会保存所有已启用的仓库工作目录，指定名称只保存该仓库。保存和恢复均不会自动创建提交或推送。
 

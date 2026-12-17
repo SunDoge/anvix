@@ -243,8 +243,26 @@ pub enum RepoCommand {
     Save { name: Option<String> },
     /// Restore one or all saved repo revisions without rewriting local history
     Restore { name: Option<String> },
-    /// Show checkout branches and local changes
-    Status { name: Option<String> },
+    /// Lock one or all active Git branches at their local HEAD without fetching
+    Pin {
+        name: Option<String>,
+        /// Also run Cargo update for this Git package using the local checkout
+        #[usage(long)]
+        cargo_package: Option<String>,
+    },
+    /// Publish pinned branches in dependency order, then the workspace
+    Publish {
+        /// Show the local plan without contacting remotes
+        #[usage(long)]
+        dry_run: bool,
+    },
+    /// Show local changes and commits ahead of or behind origin
+    Status {
+        name: Option<String>,
+        /// Refresh remote tracking branches first
+        #[usage(long)]
+        fetch: bool,
+    },
     /// Push the current branch to its configured destination without forcing
     Push {
         name: String,

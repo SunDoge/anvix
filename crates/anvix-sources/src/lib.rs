@@ -9,7 +9,7 @@ use std::{
 mod export;
 mod repo;
 pub use export::{export_files, local_snapshot};
-pub use repo::Revision;
+pub use repo::{Publication, Revision};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -225,3 +225,227 @@ impl Repository {
         Ok(())
     }
 }
+
+impl Repository {
+    pub fn repo_pin(&self, dir: &Path) -> Result<Pin> {
+        let branch = self.repo_branch(dir)?;
+        ensure!(
+            self.branch.as_ref() == Some(&branch),
+            "repo pin requires the declared branch"
+        );
+        let commit = text(dir, &["rev-parse", "HEAD"])?;
+        ensure!(oid(&commit), "invalid repo revision");
+        Ok(Pin {
+            url: self.url.clone(),
+            reference: format!("refs/heads/{branch}"),
+            commit,
+        })
+    }
+
+    pub fn repo_distance(&self, dir: &Path, fetch: bool) -> Result<String> {
+        self.repo_verify(dir)?;
+        let branch = text(dir, &["branch", "--show-current"])?;
+        if branch.is_empty() {
+            return Ok("detached".into());
+        }
+        if fetch {
+            ensure!(!offline(), "offline: cannot refresh repository status");
+            git(
+                dir,
+                &[
+                    "fetch",
+                    "--no-tags",
+                    "origin",
+                    &format!("refs/heads/{branch}"),
+                ],
+            )?;
+        }
+        let Some(base) = tracking(dir, &branch)? else {
+            return Ok("upstream=unknown (run repo status --fetch)".into());
+        };
+        let counts = text(
+            dir,
+            &[
+                "rev-list",
+                "--left-right",
+                "--count",
+                &format!("HEAD...{base}"),
+            ],
+        )?;
+        let (ahead, behind) = counts
+            .split_once('\t')
+            .context("invalid Git revision counts")?;
+        Ok(format!("origin/{branch} ahead={ahead} behind={behind}"))
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    // Verify fetchability from the read endpoint, even when pushes go elsewhere.
+    pub fn verify_remote(&self, commit: &str) -> Result<()> {
+        ensure!(!offline() && oid(commit), "invalid or offline remote check");
+        let tmp = tempfile::tempdir()?;
+        git(tmp.path(), &["init", "--bare", "--quiet", "--template="])?;
+        git(
+            tmp.path(),
+            &["fetch", "--no-tags", "--depth=1", "--", &self.url, commit],
+        )
+        .with_context(|| format!("{commit} is unavailable from {}", self.url))?;
+        git(
+            tmp.path(),
+            &["cat-file", "-e", &format!("{commit}^{{commit}}")],
+        )?;
+        Ok(())
+    }
+}
+
+fn tracking(dir: &Path, branch: &str) -> Result<Option<String>> {
+    let reference = format!("refs/remotes/origin/{branch}");
+    let refs = text(
+        dir,
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            &reference,
+        ],
+    )?;
+    Ok(refs
+        .lines()
+        .filter_map(|s| s.split_once(' '))
+        .find(|(r, _)| *r == reference)
+        .map(|(_, id)| id.into()))
+}
+
+impl Pin {
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+}
+
+/// Freeze the exact revision to publish. Never resolve a moving HEAD at push time.
+pub struct Publication {
+    dir: PathBuf,
+    branch: String,
+    pub head: String,
+    destination: String,
+}
+
+impl Publication {
+    pub fn new(dir: &Path) -> Result<Self> {
+        ensure!(
+            dir.join(".git").exists(),
+            "expected Git root at {}",
+            dir.display()
+        );
+        ensure!(
+            git(dir, &["status", "--porcelain", "--untracked-files=normal"])?.is_empty(),
+            "commit or stash changes in {} first",
+            dir.display()
+        );
+        let branch = text(dir, &["branch", "--show-current"])?;
+        ensure!(!branch.is_empty(), "expected a checked out branch");
+        let head = text(dir, &["rev-parse", "HEAD"])?;
+        let destination = text(dir, &["remote", "get-url", "--push", "--all", "origin"])?;
+        ensure!(
+            !destination.contains('\n'),
+            "expected one origin push destination"
+        );
+        ensure!(oid(&head), "invalid HEAD");
+        Ok(Self {
+            dir: dir.to_owned(),
+            branch,
+            head,
+            destination,
+        })
+    }
+
+    pub fn contains(&self, commit: &str) -> Result<()> {
+        ensure!(oid(commit), "invalid pinned commit");
+        git(
+            &self.dir,
+            &["merge-base", "--is-ancestor", commit, &self.head],
+        )
+        .with_context(|| format!("unreachable pin {commit} in {}", self.dir.display()))?;
+        Ok(())
+    }
+
+    pub fn branch(&self) -> &str {
+        &self.branch
+    }
+
+    // Read committed locks, including intermediate pins in a batch of local commits.
+    pub fn locks(&self) -> Result<Vec<Vec<u8>>> {
+        let mut args = vec!["rev-list", "--full-history", &self.head];
+        let exclude;
+        if let Some(base) = tracking(&self.dir, &self.branch)? {
+            self.contains(&base)
+                .context("local branch is behind or diverged from origin")?;
+            exclude = format!("^{base}");
+            args.push(&exclude);
+        }
+        args.extend(["--", "anvix.lock"]);
+        let changes = text(&self.dir, &args)?;
+        let mut locks = Vec::new();
+        for rev in
+            std::iter::once(self.head.as_str()).chain(changes.lines().filter(|r| *r != self.head))
+        {
+            if !git(&self.dir, &["ls-tree", rev, "--", "anvix.lock"])?.is_empty() {
+                locks.push(git(
+                    &self.dir,
+                    &["cat-file", "blob", &format!("{rev}:anvix.lock")],
+                )?);
+            }
+        }
+        Ok(locks)
+    }
+
+    pub fn push(&self, preview: bool) -> Result<()> {
+        ensure!(!offline(), "offline: cannot publish");
+        let current = Self::new(&self.dir)?;
+        ensure!(
+            self.head == current.head
+                && self.branch == current.branch
+                && self.destination == current.destination,
+            "repository changed during publication"
+        );
+        let target = format!("{}:refs/heads/{}", self.head, self.branch);
+        let mut args = vec![
+            "push",
+            "--porcelain",
+            "--no-follow-tags",
+            "--recurse-submodules=no",
+        ];
+        if preview {
+            args.extend(["--dry-run", "--no-verify"]);
+        }
+        args.extend(["origin", &target]);
+        git(&self.dir, &args)?;
+        Ok(())
+    }
+}
+
+impl Pin {
+    pub fn use_local_git(&self, cmd: &mut Command, dir: &Path) -> Result<()> {
+        let url = url::Url::from_file_path(dir.canonicalize()?)
+            .map_err(|_| anyhow::anyhow!("invalid checkout path"))?;
+        let count = env::var("GIT_CONFIG_COUNT")
+            .unwrap_or_else(|_| "0".into())
+            .parse::<u32>()?;
+        cmd.env("CARGO_NET_GIT_FETCH_WITH_CLI", "true")
+            .env("GIT_ALLOW_PROTOCOL", "file")
+            .env(
+                "GIT_CONFIG_COUNT",
+                count
+                    .checked_add(1)
+                    .context("invalid Git config count")?
+                    .to_string(),
+            )
+            .env(
+                format!("GIT_CONFIG_KEY_{count}"),
+                format!("url.{url}.insteadOf"),
+            )
+            .env(format!("GIT_CONFIG_VALUE_{count}"), &self.url);
+        Ok(())
+    }
+}

@@ -110,9 +110,25 @@ Editing enables a local override. Keep the [Cargo path dependency](/en/cargo/) u
 
 Use a full Git source without patches, sparse selection, submodules, symlinks or LFS. The first edit needs network access for remote repositories. Locked mode permits status only.
 
+### Batch local commits
+
+Commit changes inside each checkout first. Use `repo pin` for all active checkouts or name one. Each must be clean and on its declared branch. Pinning writes the local HEAD to `anvix.lock` without creating a bundle. Status compares against cached origin branches. Use `--fetch` to refresh them.
+
+```sh
+anvix repo status tyle --fetch
+anvix repo pin tyle --cargo-package tyle
+git add anvix.lock Cargo.lock
+git commit -m "build: pin local Tyle changes"
+anvix repo publish --dry-run
+```
+
+For an existing Cargo Git dependency, pass one repository name and `--cargo-package` with its package name. Anvix runs Cargo update with a process-local Git URL mapping. Cargo keeps the original URL in `Cargo.lock` and may refresh the registry index. Review both lockfiles. Other machines need the unpublished commits in their local caches or checkouts until publication.
+
+Repeat for each batch. The dry run uses only local Git data. With clean worktrees and committed locks, `anvix repo publish` checks the origin destinations, pushes active repositories in dependency order, then pushes the workspace branch. Edges come from committed `anvix.lock` files, including intermediate local revisions. Declare those Git URLs in the root workspace. Anvix checks that pinned commits can be fetched from their read URLs before pushing each consumer. A failure stops later pushes. Earlier pushes remain visible. Resolve the problem and retry. Ordinary Git pushes bypass these checks.
+
 ### Optional offline handoff
 
-For routine collaboration, push each repository first and update the parent lockfile after the commits are available upstream. Use bundles only when another checkout needs unpublished commits.
+To share unpublished commits using bundles, save them before advancing the locked base with `repo pin`.
 
 Commit your edits inside each checkout first. Save all active checkouts together, or pass a source name to save just that checkout. Saving and restoring never push or create Git commits.
 

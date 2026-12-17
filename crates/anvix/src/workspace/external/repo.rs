@@ -1,6 +1,7 @@
 //! Connect editable Git checkouts to the ordinary external-source override path.
 use super::*;
 mod progress;
+mod publish;
 use crate::cli::RepoCommand;
 
 fn directory(name: &str) -> PathBuf {
@@ -21,7 +22,12 @@ impl Config {
             );
         }
         let name = match &command {
-            Status { name } => return self.repo_status(name.as_deref()),
+            Status { name, fetch } => return self.repo_status(name.as_deref(), *fetch),
+            Pin {
+                name,
+                cargo_package,
+            } => return self.repo_pin(name.as_deref(), cargo_package.as_deref()),
+            Publish { dry_run } => return self.repo_publish(*dry_run),
             Save { name } => return self.repo_save(name.as_deref()),
             Restore { name } => return self.repo_restore(name.as_deref()),
             Edit { name, .. } | Push { name, .. } | Update { name } => name.as_str(),
@@ -77,7 +83,9 @@ impl Config {
                 lock::save_sources(BTreeMap::from([(name.into(), pin)]), false)?;
                 self.fetch(Some(name))
             }
-            Status { .. } | Save { .. } | Restore { .. } => unreachable!(),
+            Pin { .. } | Publish { .. } | Status { .. } | Save { .. } | Restore { .. } => {
+                unreachable!()
+            }
         }
     }
     fn enable_repo(&self, name: &str, dir: &Path) -> Result<()> {

@@ -447,3 +447,155 @@ fn repo_progress_roundtrips_multiple_repositories_and_preserves_commit_identity(
         "newer"
     );
 }
+
+fn commit_all(dir: &Path, message: &str) -> String {
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-qm", message]);
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn repo_pins_local_history_and_publishes_dependencies_before_parent() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let (seed, d) = fixture(root);
+    for name in ["lib", "service"] {
+        git(root, &["clone", "--bare", seed.to_str().unwrap(), name]);
+    }
+    git(root, &["init", "--bare", "app.git"]);
+    git(&d, &["init", "-b", "main"]);
+    git(
+        &d,
+        &[
+            "remote",
+            "add",
+            "origin",
+            root.join("app.git").to_str().unwrap(),
+        ],
+    );
+    fs::write(d.join(".gitignore"), "/repos/\n/.anvix/\n").unwrap();
+    fs::write(
+        d.join("WORKSPACE.ts"),
+        format!(
+            r#"import {{git}} from "anvix/git";
+import {{workspace}} from "anvix/workspace"; workspace({{name:"app"}});
+git.repository({{name:"lib",url:"file://{0}/lib",branch:"main"}});
+git.repository({{name:"service",url:"file://{0}/service",branch:"main"}});"#,
+            root.display()
+        ),
+    )
+    .unwrap();
+    for name in ["lib", "service"] {
+        cli(&d, &["repo", "edit", name], true);
+    }
+    let lib = d.join("repos/lib");
+    let service = d.join("repos/service");
+    let old = git(&lib, &["rev-parse", "HEAD"]);
+    cli(&d, &["repo", "status", "lib", "--fetch"], true);
+    for version in ["one", "two"] {
+        fs::write(lib.join("src/value"), version).unwrap();
+        assert!(cli(&d, &["repo", "pin"], false).contains("commit or stash"));
+        let sha = commit_all(&lib, version);
+        cli(&d, &["locked", "repo", "pin"], false);
+        assert!(cli(&d, &["offline", "repo", "pin", "lib"], true).contains(&sha));
+        let mut pins: serde_json::Value =
+            serde_json::from_slice(&fs::read(d.join("anvix.lock")).unwrap()).unwrap();
+        pins["sources"].as_object_mut().unwrap().remove("service");
+        fs::write(service.join("anvix.lock"), pins.to_string()).unwrap();
+        commit_all(&service, version);
+        cli(&d, &["repo", "pin"], true);
+        commit_all(&d, version);
+    }
+    assert!(cli(&d, &["offline", "repo", "status"], true).contains("ahead=2 behind=0"));
+    assert!(!d.join("repo-lock").exists());
+    let plan = cli(&d, &["offline", "repo", "publish", "--dry-run"], true);
+    assert!(plan.find("plan lib ").unwrap() < plan.find("plan service ").unwrap());
+    assert!(plan.find("plan service ").unwrap() < plan.find("plan . ").unwrap());
+    assert_eq!(git(&root.join("lib"), &["rev-parse", "HEAD"]), old);
+    cli(&d, &["offline", "repo", "publish"], false);
+    cli(&d, &["repo", "publish"], true);
+    for (local, remote) in [(&lib, "lib"), (&service, "service"), (&d, "app.git")] {
+        assert_eq!(
+            git(local, &["rev-parse", "HEAD"]),
+            git(&root.join(remote), &["rev-parse", "refs/heads/main"])
+        );
+    }
+    fs::write(lib.join("src/value"), "three").unwrap();
+    commit_all(&lib, "three");
+    assert!(cli(&d, &["repo", "publish", "--dry-run"], false).contains("repo pin lib"));
+    let mut pins: serde_json::Value =
+        serde_json::from_slice(&fs::read(d.join("anvix.lock")).unwrap()).unwrap();
+    pins["sources"].as_object_mut().unwrap().remove("lib");
+    fs::write(lib.join("anvix.lock"), pins.to_string()).unwrap();
+    commit_all(&lib, "depend on service");
+    cli(&d, &["repo", "pin"], true);
+    commit_all(&d, "cycle");
+    assert!(cli(&d, &["repo", "publish", "--dry-run"], false).contains("dependency cycle"));
+}
+
+#[test]
+fn repo_pin_cargo_reads_an_unpublished_git_revision_locally() {
+    let tmp = tempdir().unwrap();
+    let (seed, d) = fixture(tmp.path());
+    for (dir, name) in [(&seed, "dep"), (&d, "app")] {
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/lib.rs"), "").unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            format!("[package]\nname='{name}'\nversion='0.1.0'\nedition='2024'\n"),
+        )
+        .unwrap();
+    }
+    commit_all(&seed, "crate");
+    let url = format!("file://{}", seed.display());
+    fs::write(d.join("Cargo.toml"),format!("[package]\nname='app'\nversion='0.1.0'\nedition='2024'\n[dependencies]\ndep={{git='{url}',branch='main'}}\n")).unwrap();
+    declare(&d, &seed, r#"branch:"main""#);
+    cli(&d, &["repo", "edit", "dep"], true);
+    assert!(
+        Command::new("cargo")
+            .current_dir(&d)
+            .arg("generate-lockfile")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let dir = d.join("repos/dep");
+    fs::write(dir.join("src/lib.rs"), "pub fn new() {}").unwrap();
+    let sha = commit_all(&dir, "unpublished");
+    let before = fs::read(d.join("anvix.lock")).unwrap();
+    cli(&d, &["repo", "pin", "dep", "--cargo-package", "app"], false);
+    assert_eq!(before, fs::read(d.join("anvix.lock")).unwrap());
+    cli(&d, &["repo", "pin", "dep", "--cargo-package", "dep"], true);
+    assert!(
+        fs::read_to_string(d.join("Cargo.lock"))
+            .unwrap()
+            .contains(&format!("{url}?branch=main#{sha}"))
+    );
+    assert!(
+        fs::read_to_string(d.join("anvix.lock"))
+            .unwrap()
+            .contains(&sha)
+    );
+    assert_ne!(git(&seed, &["rev-parse", "HEAD"]), sha);
+}
+
+#[test]
+fn repo_publish_checks_intermediate_parent_pins_before_pushing() {
+    let tmp = tempdir().unwrap();
+    let (seed, d) = fixture(tmp.path());
+    declare(&d, &seed, r#"branch:"main""#);
+    git(&d, &["init", "-b", "main"]);
+    git(&d, &["remote", "add", "origin", "file:///unused"]);
+    fs::write(d.join(".gitignore"), "/repos/\n/.anvix/\n").unwrap();
+    cli(&d, &["repo", "edit", "dep"], true);
+    let lock = d.join("anvix.lock");
+    let good = fs::read_to_string(&lock).unwrap();
+    let old = git(&seed, &["rev-parse", "HEAD"]);
+    fs::write(&lock, good.replace(&old, &"a".repeat(40))).unwrap();
+    commit_all(&d, "bad pin");
+    fs::write(&lock, good).unwrap();
+    commit_all(&d, "good pin");
+    assert!(
+        cli(&d, &["offline", "repo", "publish", "--dry-run"], false).contains("unreachable pin")
+    );
+}

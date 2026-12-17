@@ -17,7 +17,9 @@ title: CLI and shell completion
 | `anvix repo save [name]` | Save committed repo progress in `repo-lock/` |
 | `anvix repo restore [name]` | Restore saved branches and activate overrides |
 | `anvix repo edit name [--branch branch]` | Create or resume an editable Git checkout |
-| `anvix repo status [name]` | Show local edits and active overrides |
+| `anvix repo status [name] [--fetch]` | Show local edits, pin and ahead/behind counts |
+| `anvix repo pin [name] [--cargo-package package]` | Pin local commits, optionally updating a Cargo Git package |
+| `anvix repo publish [--dry-run]` | Publish active repositories in dependency order, then the workspace |
 | `anvix repo push name [--dry-run]` | Push the current repo branch to its configured remote |
 | `anvix repo update name` | Fast-forward the declared branch and refresh its pin |
 | `anvix override [name directory]`          | List or set local overrides. Remove one with `--remove name`       |
