@@ -60,6 +60,10 @@ pub fn select(graph: &mut Graph, options: &Options) -> Result<Selection> {
             .map(|label| Path::new(graph::package(label)))
             .collect::<BTreeSet<_>>();
         for pkg in packages {
+            ensure!(
+                frontend::build_file(pkg)? != "BUILD.tyl",
+                "coverage is only available for TypeScript rule tests"
+            );
             let entries = graph
                 .nodes
                 .iter()
@@ -97,8 +101,62 @@ pub fn select(graph: &mut Graph, options: &Options) -> Result<Selection> {
     })
 }
 
+fn tyle_tests(path: &Path, options: &Options) -> Result<Report> {
+    use tyle::{
+        Value, Vm,
+        vm::{Frame, Slot},
+    };
+    let (module, tests) = frontend::tyle_build::compile(path)?;
+    ensure!(
+        !tests.is_empty(),
+        "no #[test] functions in {}",
+        path.display()
+    );
+    let pattern = options
+        .pattern
+        .as_deref()
+        .map(regex::Regex::new)
+        .transpose()?;
+    let mut results = Vec::new();
+    let mut frames = [Frame::default(); 64];
+    let count = module
+        .slots_for_depth(frames.len())
+        .context("Tyle frame size overflow")?;
+    let mut slots = vec![Slot::default(); count.min(1 << 20)];
+    for name in tests {
+        if pattern.as_ref().is_some_and(|p| !p.is_match(&name)) {
+            continue;
+        }
+        let mut vm = Vm::new(&module, &mut slots, &mut frames);
+        vm.runtime.link(&module)?;
+        let error = match vm.call(&name, &[], 1_000_000) {
+            Ok(Value::Bool(true)) => None,
+            Ok(_) => Some("test returned false".into()),
+            Err(e) => Some(e.to_string()),
+        };
+        let status = if error.is_some() {
+            Status::Fail
+        } else {
+            Status::Pass
+        };
+        results.push(Case {
+            name,
+            status,
+            error,
+        });
+    }
+    Ok(Report {
+        results,
+        snapshots: Default::default(),
+        hits: Default::default(),
+    })
+}
+
 fn file(graph: &Graph, label: &str, src: &str, release: bool, options: &Options) -> Result<Report> {
     let dir = Path::new(graph::package(label));
+    if src == "BUILD.tyl" {
+        return tyle_tests(&dir.join(src), options);
+    }
     let modules = graph
         .checked
         .get(dir)

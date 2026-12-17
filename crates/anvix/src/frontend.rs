@@ -263,6 +263,21 @@ fn decode_rules(output: anvix_runtime::Output) -> Result<Vec<Rule>> {
 // reaches it. Share the checked evaluation within this one configuration.
 type ExternalLoader = dyn Fn(&str) -> Result<String>;
 
+pub fn build_file(package: &Path) -> Result<&'static str> {
+    let prefer_tyle = match env::var("ANVIX_FRONTEND").as_deref() {
+        Ok("tyle") => true,
+        Ok("ts") | Err(env::VarError::NotPresent) => false,
+        _ => bail!("ANVIX_FRONTEND must be ts or tyle"),
+    };
+    Ok(
+        if package.join("BUILD.tyl").is_file() && (prefer_tyle || !files::has_ts_graph(package)) {
+            "BUILD.tyl"
+        } else {
+            "BUILD.ts"
+        },
+    )
+}
+
 pub struct Scripts {
     pub checked: Option<RefCell<BTreeMap<PathBuf, typescript::Modules>>>,
     npm: std::sync::Arc<workspace::npm::Packages>,
@@ -304,10 +319,11 @@ impl Scripts {
             ensure!(active.len() < 8, "configSetting package nesting too deep");
             active.push(package.to_owned());
         }
-        let entry = package.join("BUILD.tyl");
-        incremental::track(|s| s.add(&entry));
-        let rules = if entry.is_file() {
-            incremental::track(|s| s.add(&package.join("BUILD.ts")));
+        incremental::track(|s| {
+            s.add(&package.join("BUILD.ts"))?;
+            s.add(&package.join("BUILD.tyl"))
+        });
+        let rules = if build_file(package)? == "BUILD.tyl" {
             tyle_build::load(package, self.cross.as_ref(), self.release)
         } else {
             compile(package, "BUILD.ts", generated, Some(self)).and_then(decode_rules)

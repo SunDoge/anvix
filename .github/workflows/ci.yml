@@ -52,6 +52,20 @@ jobs:
         run: cargo build --locked --release --target-dir target
       - name: Type-check build files
         run: ./anvix check
+      - name: Verify Tyle rule tests and compare both build frontends
+        run: |
+          set -euo pipefail
+          ANVIX_FRONTEND=tyle ./anvix check
+          ANVIX_FRONTEND=tyle ./anvix test :rules
+          for frontend in ts tyle; do
+            export ANVIX_FRONTEND="$frontend"
+            # The two frontends run their own rule test sources.
+            ./anvix plan //... | jq -S 'del(.nodes["//:rules"].srcs)' > "$RUNNER_TEMP/$frontend.json"
+            for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-gnu x86_64-apple-darwin aarch64-apple-darwin; do
+              ./anvix plan --target "$target" --zig //release:archive | jq -S . >> "$RUNNER_TEMP/$frontend.json"
+            done
+          done
+          diff -u "$RUNNER_TEMP/ts.json" "$RUNNER_TEMP/tyle.json"
       - name: Test workspace, self-hosting, distribution and C++ example
         run: ./anvix test
 

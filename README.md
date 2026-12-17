@@ -6,6 +6,8 @@ Define targets in TypeScript or try [Tyle](https://github.com/SunDoge/tyle) one 
 
 Use one CLI to discover targets with `anvix query --json`, find targets affected by your edits with `anvix affected`, and understand cache decisions with `anvix explain`.
 
+This repository maintains both [BUILD.ts](BUILD.ts) and [BUILD.tyl](BUILD.tyl). TypeScript is the default when both exist. Run `ANVIX_FRONTEND=tyle ./anvix build :anvix` to build the same CLI with Tyle rules.
+
 ## Core design principles
 
 - **Explicit.** Users choose tools, dependencies, and build methods. An option must never silently switch the build backend.

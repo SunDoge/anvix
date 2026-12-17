@@ -22,7 +22,7 @@ title: 目标、标签与规则
 
 ## 使用 Tyle 构建
 
-每个包可以单独使用一份 `BUILD.tyl`。Anvix 提供类型声明，检查公开入口的签名，然后在有执行预算的 VM 中调用入口，不授权宿主导入。返回的规则进入与 TypeScript 相同的构建图，两种语言可以通过标签互相引用。同一个包同时存在两种构建文件时会报错。
+每个包可以单独使用一份 `BUILD.tyl`。Anvix 提供类型声明，检查公开入口的签名，然后在有执行预算的 VM 中调用入口，不授权宿主导入。返回的规则进入与 TypeScript 相同的构建图，两种语言可以通过标签互相引用。同一个包可同时保留两种构建文件，默认选择 `BUILD.ts`。设置 `ANVIX_FRONTEND=tyle` 可选择 `BUILD.tyl`，也可以用 `ANVIX_FRONTEND=ts` 显式选择 TypeScript。只有一种构建文件的包始终使用该文件。每次只检查并执行选中的入口，出错时直接停止。
 
 ```rust
 pub fn build(ctx: BuildContext) -> Array<Rule> {
@@ -42,17 +42,30 @@ anvix check
 anvix build :default
 ```
 
-上下文包含 `package`、`host`、`target`、`host_os`、`target_os`、`target_arch`、`target_abi`、`release` 和 `zig`。第一条检查命令只验证文件和入口签名，第二条会求值并校验构建图。VM 只声明动作。工具执行时仍拥有当前用户的权限，构建前请审查脚本。
+上下文包含 `package`、`host`、`target`、`host_os`、`target_os`、`target_arch`、`target_abi`、`target_env_key`、`cross`、`release` 和 `zig`。第一条检查命令只验证文件和入口签名，第二条会求值并校验构建图。VM 只声明动作。工具执行时仍拥有当前用户的权限，构建前请审查脚本。
 
-支持 `WriteFile`、`GenRule`、`FileGroup`、`Alias`、`Archive`、`CommandTest`、`CommandRun`、`CargoWorkspace` 和 `CargoBinary`。用 `anvix tyle sdk` 查看字段。对支持内联声明的 Tyle 语言服务器，可将 `anvix tyle sdk --lsp` 的 JSON 输出作为 `initializationOptions`。[完整示例](https://github.com/SunDoge/anvix/blob/main/examples/tyle/BUILD.tyl) 用 `cp` 和 `cmp` 演示依赖、打包和测试。工作区声明继续使用 `WORKSPACE.ts`。
+支持 `WriteFile`、`GenRule`、`FileGroup`、`Alias`、`Archive`、`CommandTest`、`ManualTest`、`RuleTest`、`RustBinary`、`CommandRun`、`CargoWorkspace` 和 `CargoBinary`。用 `anvix tyle sdk` 查看字段。对支持内联声明的 Tyle 语言服务器，可将 `anvix tyle sdk --lsp` 的 JSON 输出作为 `initializationOptions`。[完整示例](https://github.com/SunDoge/anvix/blob/main/examples/tyle/BUILD.tyl) 用 `cp` 和 `cmp` 演示依赖、打包和测试。工作区声明继续使用 `WORKSPACE.ts`。
 
-### 逐包迁移到 Tyle
+### 并行维护两套构建规则
 
-Anvix 自身的[发布归档](https://github.com/SunDoge/anvix/blob/main/release/BUILD.tyl)已使用 Tyle。根目录的 TypeScript 规则继续生成 `//:dist`。Tyle 通过标签引用它，CI 仍然构建 `//release:archive`。
+Anvix 的[根目录目标](https://github.com/SunDoge/anvix/blob/main/BUILD.tyl)和[发布规则](https://github.com/SunDoge/anvix/blob/main/release/BUILD.tyl)都有双语言实现，共用 `//:dist` 和 `//release:archive` 等标签。CI 会比较五个发布平台的构建计划。
+
+```sh
+./anvix check
+ANVIX_FRONTEND=tyle ./anvix check
+ANVIX_FRONTEND=tyle ./anvix test :rules
+ANVIX_FRONTEND=tyle ./anvix build :anvix
+```
+
+用 `Rule::RustBinary` 显式选择 Cargo 或 Zigbuild，并传入任务级环境变量。`Rule::ManualTest` 只在指定目标时运行。返回 `Rule::RuleTest { name: "rules" }` 可以执行当前文件中带 `#[test]` 的无参数函数，每个函数返回 `bool`，在独立 VM 中执行。用 `-t` 按名称筛选。覆盖率统计目前仅支持 TypeScript。
+
+设置 `ANVIX_FRONTEND=tyle ANVIX_TYLE_PROFILE=1` 可将原生 profiler 的统计写入构建 trace。`anvix trace show` 会显示 VM 和绑定耗时，以及堆扩容的次数、字节数与耗时。用 `anvix trace json` 读取原始计数。Profiler 默认关闭，开启时需要启用 trace 记录。
+
+批量生成规则时，使用 `(0..count).map(make_rule).collect()` 按顺序构造 `Array<Rule>`。循环反复调用 `push` 会为每次追加复制数组前缀。
 
 归档格式可选 `ArchiveFormat::TarGz`、`TarXz` 或 `Zip`。每个 `ArchiveFile` 把源文件或目标标签映射到包内相对路径。只打包指定文件时，设置 `tree: Option<str>::None`。设置 `Option<str>::Some(label)` 会额外收集生成的标记文件所在目录中的其他文件。若可执行文件本身就是标记文件，需要单独将它列入 `files`。
 
-每次将一个包的 `BUILD.ts` 换为 `BUILD.tyl`，保留公开标签。对比各平台迁移前后的 `anvix plan` 和归档内容，再迁移下一个包。
+更新任一实现时，保持公开标签一致，并对比各平台的 `anvix plan` 和归档内容。
 
 ## 运行仓库中的示例
 

@@ -360,18 +360,10 @@ impl Loader<'_> {
         } else if uv::implicit(dir) {
             vec![uv::discover()]
         } else {
+            let file = frontend::build_file(dir)?;
             self.scripts
                 .load(dir, &self.graph.workspace)
-                .with_context(|| {
-                    format!(
-                        "loading //{pkg}:{}",
-                        if dir.join("BUILD.tyl").is_file() {
-                            "BUILD.tyl"
-                        } else {
-                            "BUILD.ts"
-                        }
-                    )
-                })?
+                .with_context(|| format!("loading //{pkg}:{file}"))?
         };
         // Explicit Cargo rules already declare their labels and edges. Only
         // workspace imports need metadata to discover targets up front.
@@ -426,10 +418,14 @@ impl Loader<'_> {
             if matches!(rule.kind, Kind::RuleTest { .. }) {
                 ensure!(
                     !rule.srcs.is_empty() && rule.deps.is_empty(),
-                    "{name}: ruleTest needs TypeScript sources and no build dependencies"
+                    "{name}: ruleTest needs test sources and no build dependencies"
                 );
                 let mut seen = BTreeSet::new();
                 for file in &rule.srcs {
+                    if file == "BUILD.tyl" && frontend::build_file(dir)? == "BUILD.tyl" {
+                        ensure!(rule.srcs.len() == 1, "expected a single Tyle test module");
+                        continue;
+                    }
                     ensure!(
                         file.starts_with("rules/")
                             && file.ends_with(".ts")

@@ -1,0 +1,95 @@
+// Keep the public targets in sync with BUILD.ts during the transition.
+fn cli(ctx: BuildContext) -> Rule {
+    let builder = if ctx.cross && ctx.target_os == "linux" && ctx.target_abi == "gnu" {
+        CargoBuilder::Zigbuild { glibc: Option<str>::Some("2.35") }
+    } else {
+        CargoBuilder::Cargo
+    };
+    // Only Linux hosts need framework imports when targeting macOS.
+    let env = if ctx.host_os == "linux" && ctx.target_os == "macos" {
+        Array<EnvVar>(EnvVar {
+            key: "CARGO_TARGET_" + ctx.target_env_key + "_RUSTFLAGS",
+            value: "-Lframework=crates/anvix-platform/darwin",
+        })
+    } else {
+        Array<EnvVar>()
+    };
+    Rule::RustBinary {
+        name: "anvix", package: "anvix", bin: "anvix",
+        locked: true, builder: builder, env: env,
+    }
+}
+
+fn distribution(os: str, cross: bool) -> Rule {
+    // The first dependency runs on the host. The second is the target binary.
+    let args = Array<str>("bundle", "{dir}/dist");
+    let deps = Array<str>(":anvix");
+    Rule::GenRule {
+        name: "dist",
+        tool: "{dep:0}",
+        args: if cross { args.push("--binary").push("{dep:1}") } else { args },
+        deps: if cross { deps.push(":anvix") } else { deps },
+        srcs: Array<str>(),
+        out: if os == "windows" { "dist/anvix.exe" } else { "dist/anvix" },
+        package: false,
+    }
+}
+
+fn check(name: str, tool: str, args: Array<str>, dep: str) -> Rule {
+    Rule::CommandTest {
+        name: name, tool: tool, args: args, deps: Array<str>(dep), srcs: Array<str>(),
+    }
+}
+
+fn cargo_check(name: str, args: Array<str>, deps: Array<str>) -> Rule {
+    Rule::ManualTest {
+        name: name, tool: "cargo", args: args, deps: deps, srcs: Array<str>(),
+    }
+}
+
+fn smoke(full: bool) -> Rule {
+    let args = Array<str>("{src:0}", "--anvix", "{dep:0}");
+    Rule::ManualTest {
+        name: if full { "smoke_full" } else { "smoke" },
+        tool: "python3",
+        srcs: Array<str>("tests/smoke.py"),
+        args: if full { args.push("--score").push("--vulkan") } else { args },
+        deps: Array<str>(":anvix"),
+    }
+}
+
+pub fn build(ctx: BuildContext) -> Array<Rule> {
+    let tests = Array<str>("test", "--locked", "--profile", "{profile}", "--test");
+    let rules = Array<Rule>(
+        cli(ctx),
+        check("tests", "cargo", Array<str>("test", "--workspace", "--locked", "--profile", "{profile}"), ":anvix"),
+        check("graph_example", "{dep:0}", Array<str>("test", "examples/graph", "//..."), ":anvix"),
+        distribution(ctx.target_os, ctx.cross),
+        check("selfhost", "{dep:0}", Array<str>("build", ":anvix"), ":anvix"),
+        cargo_check("fmt", Array<str>("fmt", "--all", "--check"), Array<str>()),
+        cargo_check("lint", Array<str>("clippy", "--workspace", "--locked", "--all-targets", "--", "-D", "warnings"), Array<str>()),
+        smoke(false),
+        smoke(true),
+        cargo_check("toolchains", tests.push("toolchains").push("--").push("--ignored"), Array<str>(":anvix")),
+        cargo_check("cross", tests.push("graph").push("cross_arm64_artifacts").push("--").push("--ignored"), Array<str>(":anvix")),
+        Rule::RuleTest { name: "rules" },
+    );
+    if ctx.cross { return rules; }
+    rules.push(check("dist_check", "env", Array<str>("-i", "PATH=/missing", "{dep:0}", "check", "examples/graph"), ":dist"))
+}
+
+fn output(os: str) -> str {
+    match distribution(os, true) {
+        .GenRule { out, .. } => out,
+        _ => "",
+    }
+}
+
+#[test]
+fn linux_executable() -> bool { output("linux") == "dist/anvix" }
+
+#[test]
+fn macos_executable() -> bool { output("macos") == "dist/anvix" }
+
+#[test]
+fn windows_executable() -> bool { output("windows") == "dist/anvix.exe" }

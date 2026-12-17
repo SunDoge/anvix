@@ -183,7 +183,7 @@ pub enum Commands {
     Test {
         #[usage(flatten)]
         selection: Selection,
-        /// Run only TypeScript rule tests matching this regular expression
+        /// Run only rule tests matching this regular expression
         #[usage(short = 't', long)]
         test_name_pattern: Option<String>,
         /// Report function coverage of TypeScript rule modules

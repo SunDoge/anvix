@@ -25,7 +25,17 @@ fn tyle_check_compiles_without_running_and_rejects_invalid_types() {
 }
 
 fn cli(dir: &std::path::Path, args: &[&str], success: bool) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_anvix"))
+    frontend(dir, args, success, None)
+}
+
+fn frontend(dir: &std::path::Path, args: &[&str], success: bool, language: Option<&str>) -> String {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_anvix"));
+    cmd.env_remove("ANVIX_FRONTEND")
+        .env_remove("ANVIX_TYLE_PROFILE");
+    if let Some(language) = language {
+        cmd.env("ANVIX_FRONTEND", language);
+    }
+    let output = cmd
         .current_dir(dir)
         .args(args)
         .env_remove("ANVIX_CACHE_URL")
@@ -68,8 +78,6 @@ fn build_entry_is_checked_before_evaluation_and_errors_use_original_positions() 
     .unwrap();
     cli(dir, &["tyle", "check", "BUILD.tyl"], true);
     cli(dir, &["check"], false);
-    fs::write(dir.join("BUILD.ts"), "").unwrap();
-    assert!(cli(dir, &["check"], false).contains("both BUILD.ts and BUILD.tyl"));
 }
 
 #[cfg(unix)]
@@ -202,4 +210,163 @@ genRule({name:"dist", tool:"cp", args:["a","{out}"], out:"dist/anvix"});"#,
             serde_json::from_str(node["args"][0].as_str().unwrap()).unwrap();
         assert_eq!(layout["paths"][0], binary);
     }
+}
+
+#[test]
+fn dual_frontends_select_one_checked_entry_and_isolate_the_daemon_cache() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let ts = dir.join("BUILD.ts");
+    let tyl = dir.join("BUILD.tyl");
+    fs::write(
+        &ts,
+        r#"import {genRule} from "anvix/core";
+genRule({name:"item", tool:"cp", args:["{src:0}","{out}"], srcs:["data"], out:"item"});"#,
+    )
+    .unwrap();
+    fs::write(dir.join("data"), "ts").unwrap();
+    fs::write(
+        &tyl,
+        r#"pub fn build(ctx: BuildContext) -> Array<Rule> {
+        Array<Rule>(Rule::WriteFile {name:"item",out:"item",content:"tyle"})
+    }"#,
+    )
+    .unwrap();
+    let build = |lang| {
+        let result = frontend(dir, &["build", ":item"], true, lang);
+        fs::read_to_string(result.trim().split_once(' ').unwrap().1).unwrap()
+    };
+    assert_eq!(build(None), "ts");
+    assert_eq!(build(Some("tyle")), "tyle");
+    assert_eq!(build(Some("ts")), "ts");
+    assert!(frontend(dir, &["check"], false, Some("bad")).contains("ANVIX_FRONTEND"));
+    fs::write(&tyl, "invalid").unwrap();
+    assert!(frontend(dir, &["check"], false, Some("tyle")).contains("BUILD.tyl"));
+    cli(dir, &["check"], true);
+    fs::remove_file(ts).unwrap();
+    assert!(cli(dir, &["check"], false).contains("BUILD.tyl"));
+}
+
+#[test]
+fn embedded_rule_tests_report_false_and_traps_and_filter_cases() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("BUILD.tyl"),
+        r#"
+pub fn build(ctx: BuildContext) -> Array<Rule> {
+    Array<Rule>(Rule::RuleTest { name:"cases" })
+}
+#[test] fn success() -> bool { true }
+#[test] fn negative() -> bool { false }
+#[test] fn trapped() -> bool { 1 / 0 == 0 }
+"#,
+    )
+    .unwrap();
+    let err = cli(dir, &["test", ":cases"], false);
+    assert!(err.contains("negative") && err.contains("trapped"), "{err}");
+    let ok = cli(dir, &["test", "-t", "^success$", ":cases"], true);
+    assert!(ok.contains("PASS success") && !ok.contains("negative"));
+}
+
+#[test]
+fn plans_large_generated_tyle_build_graphs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let build = dir.join("BUILD.tyl");
+    for (body, count) in [
+        (
+            r#"let mut rules = Array<Rule>();
+            for i in 0..1000 { rules = rules.push(rule(i)); }
+            return rules;"#,
+            1000,
+        ),
+        (r#"return (0..40000).map(rule).collect();"#, 40_000),
+    ] {
+        fs::write(
+            &build,
+            format!(
+                r#"
+fn rule(i: i64) -> Rule {{
+    let name = "r${{i}}";
+    Rule::WriteFile {{ name:name, out:name, content:"generated" }}
+}}
+pub fn build(ctx: BuildContext) -> Array<Rule> {{ {body} }}
+"#
+            ),
+        )
+        .unwrap();
+        let plan: serde_json::Value =
+            serde_json::from_str(&cli(dir, &["plan", "//..."], true)).unwrap();
+        let nodes = plan["nodes"].as_object().unwrap();
+        assert_eq!(nodes.len(), count);
+        assert_eq!(
+            nodes[&format!("//:r{}", count - 1)]["out"],
+            format!("r{}", count - 1)
+        );
+    }
+}
+
+#[test]
+fn native_tyle_profile_is_opt_in_and_exported_in_trace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("BUILD.tyl"),
+        r#"
+fn rule(i: i64) -> Rule {
+    let name = "r${i}";
+    Rule::WriteFile { name:name, out:name, content:"generated" }
+}
+pub fn build(ctx: BuildContext) -> Array<Rule> {
+    return (0..40000).map(rule).collect();
+}
+"#,
+    )
+    .unwrap();
+    let run = |profile: &str| {
+        let result = Command::new(env!("CARGO_BIN_EXE_anvix"))
+            .current_dir(dir)
+            .env_remove("ANVIX_CACHE_URL")
+            .env("ANVIX_TRACE", "1")
+            .env("ANVIX_TYLE_PROFILE", profile)
+            .args(["plan", "//..."])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    };
+    let trace = || -> serde_json::Value {
+        serde_json::from_str(&cli(dir, &["trace", "json"], true)).unwrap()
+    };
+    let unprofiled = run("0");
+    assert!(
+        trace()["traceEvents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["cat"] != "tyle-profile")
+    );
+    assert_eq!(unprofiled, run("1"));
+    let profile = trace()["traceEvents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["cat"] == "tyle-profile")
+        .unwrap()["args"]["tyle_profile"]
+        .clone();
+    for field in [
+        "vm_execution_ns",
+        "rule_binding_ns",
+        "heap_growths",
+        "heap_growth_bytes",
+        "heap_growth_ns",
+    ] {
+        assert!(profile[field].as_u64().unwrap() > 0, "{field}: {profile}");
+    }
+    assert!(cli(dir, &["trace", "show"], true).contains("heap grew"));
 }

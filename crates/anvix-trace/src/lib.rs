@@ -98,6 +98,34 @@ struct Args {
     key: Option<Box<str>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reason: Option<Box<str>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tyle_profile: Option<TyleProfile>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct TyleProfile {
+    vm_execution_ns: u64,
+    rule_binding_ns: u64,
+    heap_growths: u64,
+    heap_growth_bytes: u64,
+    heap_growth_ns: u64,
+    collections: u64,
+    collection_ns: u64,
+}
+
+/// The native Tyle profiler is enabled independently of ordinary build tracing.
+pub fn tyle_profile_span(name: impl FnOnce() -> String) -> Option<tracing::Span> {
+    if env::var_os("ANVIX_TYLE_PROFILE").is_none_or(|v| v != "1") || !enabled() {
+        return None;
+    }
+    let span = tracing::trace_span!(
+        target: TARGET, parent: None, "build", cat = "tyle-profile", name = name(),
+        vm_execution_ns = tracing::field::Empty, rule_binding_ns = tracing::field::Empty,
+        heap_growths = tracing::field::Empty, heap_growth_bytes = tracing::field::Empty,
+        heap_growth_ns = tracing::field::Empty, collections = tracing::field::Empty,
+        collection_ns = tracing::field::Empty
+    );
+    (!span.is_disabled()).then_some(span)
 }
 
 fn enabled() -> bool {
@@ -152,10 +180,18 @@ impl Visit for Slice {
         }
     }
     fn record_u64(&mut self, field: &Field, value: u64) {
-        if field.name() == "bytes" {
-            self.args.bytes = Some(value);
-        } else if field.name() == "compressed_bytes" {
-            self.args.compressed_bytes = Some(value);
+        let profile = &mut self.args.tyle_profile;
+        match field.name() {
+            "bytes" => self.args.bytes = Some(value),
+            "compressed_bytes" => self.args.compressed_bytes = Some(value),
+            "vm_execution_ns" => profile.get_or_insert_default().vm_execution_ns = value,
+            "rule_binding_ns" => profile.get_or_insert_default().rule_binding_ns = value,
+            "heap_growths" => profile.get_or_insert_default().heap_growths = value,
+            "heap_growth_bytes" => profile.get_or_insert_default().heap_growth_bytes = value,
+            "heap_growth_ns" => profile.get_or_insert_default().heap_growth_ns = value,
+            "collections" => profile.get_or_insert_default().collections = value,
+            "collection_ns" => profile.get_or_insert_default().collection_ns = value,
+            _ => {}
         }
     }
     fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
@@ -435,6 +471,22 @@ impl Report {
                 out,
                 "incremental checks  {verified} manifests  {restored} restored"
             )?;
+        }
+        for event in &self.events {
+            if let Some(p) = &event.args.tyle_profile {
+                writeln!(
+                    out,
+                    "Tyle {}  VM {:.2} ms  bindings {:.2} ms  heap grew {} times in {:.2} ms ({} bytes)  GC {} collections in {:.2} ms",
+                    event.name,
+                    p.vm_execution_ns as f64 / 1e6,
+                    p.rule_binding_ns as f64 / 1e6,
+                    p.heap_growths,
+                    p.heap_growth_ns as f64 / 1e6,
+                    p.heap_growth_bytes,
+                    p.collections,
+                    p.collection_ns as f64 / 1e6,
+                )?;
+            }
         }
         writeln!(
             out,

@@ -19,6 +19,7 @@ bytesize = "2.9"
 humantime = "2.4"
 serde_json.workspace = true
 semver = "1"
+regex = "1"
 shlex = "2"
 anyhow.workspace = true
 cargo_metadata = "0.23.1"

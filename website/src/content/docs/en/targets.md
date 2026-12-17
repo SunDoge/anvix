@@ -22,7 +22,7 @@ Use `//lib/...` with `build`, `test`, `check` and [dependency queries](/en/cli/#
 
 ## Build with Tyle
 
-A package can use a single `BUILD.tyl`. Anvix injects the types, checks the public entry signature and calls it in a fuel-limited VM without host imports. The returned rules enter the same graph as TypeScript targets. Both languages can reference each other using labels. A package containing both build files fails analysis.
+A package can use a single `BUILD.tyl`. Anvix injects the types, checks the public entry signature and calls it in a fuel-limited VM without host imports. The returned rules enter the same graph as TypeScript targets. Both languages can reference each other using labels. When both files exist, Anvix selects `BUILD.ts` by default. Set `ANVIX_FRONTEND=tyle` to select `BUILD.tyl` or `ANVIX_FRONTEND=ts` to explicitly select TypeScript. Packages with a single build file always use it. Only the selected file is checked and evaluated. If it fails, the build stops.
 
 ```rust
 pub fn build(ctx: BuildContext) -> Array<Rule> {
@@ -42,17 +42,30 @@ anvix check
 anvix build :default
 ```
 
-The context exposes `package`, `host`, `target`, `host_os`, `target_os`, `target_arch`, `target_abi`, `release` and `zig`. The first check validates the file without running the entry point. The second evaluates rules and checks the graph. The VM declares actions. Tools run as ordinary Anvix actions with the user's permissions, so review build files before building.
+The context exposes `package`, `host`, `target`, `host_os`, `target_os`, `target_arch`, `target_abi`, `target_env_key`, `cross`, `release` and `zig`. The first check validates the file without running the entry point. The second evaluates rules and checks the graph. The VM declares actions. Tools run as ordinary Anvix actions with the user's permissions, so review build files before building.
 
-Supported variants are `WriteFile`, `GenRule`, `FileGroup`, `Alias`, `Archive`, `CommandTest`, `CommandRun`, `CargoWorkspace` and `CargoBinary`. Use `anvix tyle sdk` for exact fields. For a Tyle language server supporting inline preludes, pass the JSON from `anvix tyle sdk --lsp` as `initializationOptions`. The [example](https://github.com/SunDoge/anvix/blob/main/examples/tyle/BUILD.tyl) uses `cp` and `cmp` to demonstrate dependencies, packaging and tests. Keep workspace declarations in `WORKSPACE.ts`.
+Supported variants are `WriteFile`, `GenRule`, `FileGroup`, `Alias`, `Archive`, `CommandTest`, `ManualTest`, `RuleTest`, `RustBinary`, `CommandRun`, `CargoWorkspace` and `CargoBinary`. Use `anvix tyle sdk` for exact fields. For a Tyle language server supporting inline preludes, pass the JSON from `anvix tyle sdk --lsp` as `initializationOptions`. The [example](https://github.com/SunDoge/anvix/blob/main/examples/tyle/BUILD.tyl) uses `cp` and `cmp` to demonstrate dependencies, packaging and tests. Keep workspace declarations in `WORKSPACE.ts`.
 
-### Migrate a package to Tyle
+### Run both frontends
 
-Anvix builds its own [release archive](https://github.com/SunDoge/anvix/blob/main/release/BUILD.tyl) in Tyle. The root TypeScript rule still produces `//:dist`. The Tyle rule consumes it by label, so CI continues to request `//release:archive`.
+Anvix keeps parallel [root targets](https://github.com/SunDoge/anvix/blob/main/BUILD.tyl) and [release rules](https://github.com/SunDoge/anvix/blob/main/release/BUILD.tyl). Both expose `//:dist` and `//release:archive`. CI compares the plans for all five release targets.
+
+```sh
+./anvix check
+ANVIX_FRONTEND=tyle ./anvix check
+ANVIX_FRONTEND=tyle ./anvix test :rules
+ANVIX_FRONTEND=tyle ./anvix build :anvix
+```
+
+Use `Rule::RustBinary` for explicit Cargo or Zigbuild selection and task-local environment variables. `Rule::ManualTest` runs only when requested. Return `Rule::RuleTest { name: "rules" }` to run the module's zero-argument `#[test]` functions returning `bool`. Each case runs in its own VM. Filter names with `-t`. Coverage is available for TypeScript only.
+
+Set `ANVIX_TYLE_PROFILE=1` alongside `ANVIX_FRONTEND=tyle` to attach native profiler counters to build traces. Use `anvix trace show` for VM and binding times, heap capacity growth counts, bytes and time. Use `anvix trace json` for the raw counters. The profiler is off by default and requires trace recording.
+
+Use `(0..count).map(make_rule).collect()` to generate a large `Array<Rule>` in order. Repeated calls to `push` copy the array prefix on each append.
 
 Choose `ArchiveFormat::TarGz`, `TarXz` or `Zip`. Each `ArchiveFile` maps a source file or target label to a relative destination. Set `tree` to `Option<str>::None` for individual files. With `Option<str>::Some(label)`, the archive also includes files beside the generated marker, excluding the marker itself. List the executable separately when it serves as the marker.
 
-Replace one package's `BUILD.ts` with `BUILD.tyl`, keep public labels stable, and compare `anvix plan` and archive contents for each target before migrating the next package.
+Keep public labels stable and compare `anvix plan` and archive contents for each target when updating either implementation.
 
 ## Run the example
 
