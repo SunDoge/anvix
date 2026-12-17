@@ -12,6 +12,7 @@ title: CLI and shell completion
 | `anvix audit` | List unsafe Bash targets |
 | `anvix fetch [name]`                       | Fetch [external sources](/en/external/) and apply patches          |
 | `anvix update [name]`                      | Update one or all Git branch and tag pins                          |
+| `anvix tyle check file.tyl` | Type-check a standalone Tyle module without executing it |
 | `anvix vendor edit name [--branch branch]` | Create or resume an editable Git checkout |
 | `anvix vendor status [name]` | Show local edits and active overrides |
 | `anvix vendor push name [--dry-run]` | Push the current vendor branch to its configured remote |

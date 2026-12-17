@@ -63,6 +63,11 @@ pub enum Commands {
         #[usage(value_hint=usage_rs::ValueHint::DirPath)]
         directory: PathBuf,
     },
+    /// Inspect standalone Tyle modules with the embedded compiler
+    Tyle {
+        #[usage(subcommand)]
+        command: TyleCommand,
+    },
     /// Invoke the embedded TypeScript compiler with arguments after --
     Tsrs {
         #[usage(double_dash = "required")]
@@ -211,6 +216,12 @@ pub enum Commands {
     Version,
     #[usage(name = "__daemon", hide)]
     Worker { jobs: usize },
+}
+
+#[derive(Subcommands)]
+pub enum TyleCommand {
+    /// Compile and verify one .tyl file without executing it
+    Check { file: PathBuf },
 }
 
 #[derive(Subcommands)]

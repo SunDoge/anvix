@@ -343,6 +343,13 @@ fn main() -> Result<()> {
         }
         Toolchains { json } => return toolchain::list(json),
         Bundle { directory, binary } => return toolchain::bundle(&directory, binary),
+        Tyle {
+            command: cli::TyleCommand::Check { file },
+        } => {
+            let bytes = fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+            tyle::Module::compile(bytes).with_context(|| format!("checking {}", file.display()))?;
+            return Ok(());
+        }
         Tsrs { args } => return typescript::driver(args),
         Init(dir) => {
             if let Some(dir) = dir.directory {

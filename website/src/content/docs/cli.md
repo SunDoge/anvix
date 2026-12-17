@@ -12,6 +12,7 @@ title: 命令行与自动补全
 | `anvix audit` | 列出通过 unsafe 声明的 Bash 目标 |
 | `anvix fetch [name]`                       | 拉取 [外部源码](/external/) 并应用补丁          |
 | `anvix update [name]`                      | 更新全部或指定的 Git 分支及标签锁               |
+| `anvix tyle check file.tyl` | 编译并验证单个 Tyle 模块，不执行脚本 |
 | `anvix vendor edit name [--branch branch]` | 创建或启用可编辑的 Git 工作目录 |
 | `anvix vendor status [name]` | 查看本地修改和覆盖状态 |
 | `anvix vendor push name [--dry-run]` | 将当前依赖分支推送到配置的远端 |

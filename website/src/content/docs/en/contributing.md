@@ -22,6 +22,22 @@ The [root build file](https://github.com/SunDoge/anvix/blob/main/BUILD.ts) manag
 
 For the CLI alone, run `./anvix build :anvix`. The full `./anvix build` also packages the runtime, builds documentation and checks benchmark scripts. Install mise first so Anvix can provision Bun as pinned in [WORKSPACE.ts](https://github.com/SunDoge/anvix/blob/main/WORKSPACE.ts). The `rust-toolchain.toml` file lets rustup select the same Rust version during bootstrap.
 
+## Develop with Tyle
+
+A normal Cargo build fetches Tyle over HTTPS at the commit recorded in `Cargo.lock`. It works without an existing Anvix binary or a vendor checkout. To compile Anvix against local Tyle changes, opt into the Cargo patch below. The separate lockfile keeps local paths out of the release lock.
+
+```sh
+./anvix vendor edit tyle
+mkdir -p .anvix/tyle-dev
+cp Cargo.lock .anvix/tyle-dev/Cargo.lock
+cargo run --config .cargo/tyle.toml -- tyle check vendor/tyle/examples/gui.tyl
+git -C vendor/tyle var GIT_AUTHOR_IDENT
+git -C vendor/tyle var GIT_COMMITTER_IDENT
+./anvix vendor push tyle --dry-run
+```
+
+Seed the development lock once. Edit and commit Tyle files in `vendor/tyle`. On a clean branch, preview the SSH push with `--dry-run` and omit the flag to send commits. After merging upstream, switch the checkout back to `main`, run `./anvix vendor update tyle`, then run `cargo update -p tyle --precise <commit>` with the same SHA as `anvix.lock`. Review both lockfiles together. The embedded checker accepts a single module. Build rules continue to use TypeScript.
+
 ## Core design principles
 
 Use these principles to review public APIs when adding or changing rules and providers.

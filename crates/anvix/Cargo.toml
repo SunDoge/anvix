@@ -12,6 +12,7 @@ anvix-runtime = { path = "../anvix-runtime" }
 anvix-sources = { path = "../anvix-sources" }
 anvix-trace = { path = "../anvix-trace" }
 anvix-typescript = { path = "../anvix-typescript" }
+tyle = { git = "https://github.com/SunDoge/tyle.git", branch = "main" }
 serde = { workspace = true, features = ["rc"] }
 postcard.workspace = true
 bytesize = "2.9"
