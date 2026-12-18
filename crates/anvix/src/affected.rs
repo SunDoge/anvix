@@ -186,6 +186,7 @@ pub fn select(base: &str, graph: &mut Graph, rules: &BTreeMap<String, Rule>) -> 
                 )
             )
             || file.starts_with("rules")
+            || file.extension().is_some_and(|ext| ext == "tyl")
             || file.starts_with(".cargo")
         {
             return Ok(());

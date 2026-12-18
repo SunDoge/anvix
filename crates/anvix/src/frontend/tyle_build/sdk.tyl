@@ -1,0 +1,226 @@
+pub struct ArtifactRule { pub artifact: Artifact, pub rule: Rule }
+
+pub fn artifact(label: str) -> Artifact { Artifact::Label(label) }
+
+pub fn artifact_label(value: Artifact) -> str {
+    match value {
+        Artifact::Local(name) => ":" + name,
+        Artifact::Label(label) => label,
+    }
+}
+
+fn artifact_rule(name: str, definition: Rule) -> ArtifactRule {
+    ArtifactRule { artifact: Artifact::Local(name), rule: definition }
+}
+
+pub fn arg(value: str) -> Arg { Arg::Literal(value) }
+pub fn input(value: Artifact) -> Arg { Arg::Input(value) }
+pub fn input_suffix(value: Artifact, suffix: str) -> Arg {
+    Arg::InputSuffix { artifact: value, suffix: suffix }
+}
+pub fn output_arg() -> Arg { Arg::Output }
+pub fn output_dir_arg() -> Arg { Arg::OutputDir }
+
+pub fn inputs() -> Inputs {
+    Inputs { sources: Array<str>(), deps: Array<Artifact>(), env: Array<EnvVar>(), paths: Array<PathEnv>() }
+}
+pub fn paths_env(key: str, values: Array<Artifact>, suffix: str) -> PathEnv {
+    PathEnv { key: key, artifacts: values, suffix: suffix, separator: ":" }
+}
+impl Inputs {
+    pub fn with_sources(self, sources: Array<str>) -> Inputs {
+        Inputs { sources: sources, deps: self.deps, env: self.env, paths: self.paths }
+    }
+    pub fn with_deps(self, deps: Array<Artifact>) -> Inputs {
+        Inputs { sources: self.sources, deps: deps, env: self.env, paths: self.paths }
+    }
+    pub fn with_env(self, env: Array<EnvVar>) -> Inputs {
+        Inputs { sources: self.sources, deps: self.deps, env: env, paths: self.paths }
+    }
+    pub fn with_paths(self, paths: Array<PathEnv>) -> Inputs {
+        Inputs { sources: self.sources, deps: self.deps, env: self.env, paths: paths }
+    }
+}
+
+pub fn gen_options() -> GenOptions {
+    GenOptions { inputs: inputs(), publish: Array<str>(), package: false }
+}
+impl GenOptions {
+    pub fn with_inputs(self, value: Inputs) -> GenOptions {
+        GenOptions { inputs: value, publish: self.publish, package: self.package }
+    }
+    pub fn with_publish(self, paths: Array<str>) -> GenOptions {
+        GenOptions { inputs: self.inputs, publish: paths, package: self.package }
+    }
+    pub fn as_package(self) -> GenOptions {
+        GenOptions { inputs: self.inputs, publish: self.publish, package: true }
+    }
+}
+
+pub fn gen_rule(name: str, tool: str, out: str, args: Array<Arg>) -> ArtifactRule {
+    gen_rule_with(name, tool, out, args, gen_options())
+}
+pub fn gen_rule_with(name: str, tool: str, out: str, args: Array<Arg>, options: GenOptions) -> ArtifactRule {
+    artifact_rule(name, Rule::GenAction { name: name, tool: tool, args: args, out: out, options: options })
+}
+pub fn write_file(name: str, out: str, content: str) -> ArtifactRule {
+    artifact_rule(name, Rule::WriteFile { name: name, out: out, content: content })
+}
+pub fn command_run(name: str, tool: str, args: Array<Arg>) -> Rule {
+    command_run_with(name, tool, args, inputs())
+}
+pub fn command_run_with(name: str, tool: str, args: Array<Arg>, config: Inputs) -> Rule {
+    Rule::RunAction { name: name, tool: tool, args: args, inputs: config }
+}
+
+pub fn cargo_options() -> CargoOptions {
+    CargoOptions { inputs: inputs(), locked: false, builder: CargoBuilder::Cargo, freshness: Option<CargoFreshness>::None }
+}
+impl CargoOptions {
+    pub fn with_inputs(self, config: Inputs) -> CargoOptions {
+        CargoOptions { inputs: config, locked: self.locked, builder: self.builder, freshness: self.freshness }
+    }
+    pub fn locked(self) -> CargoOptions {
+        CargoOptions { inputs: self.inputs, locked: true, builder: self.builder, freshness: self.freshness }
+    }
+    pub fn with_toolchain(self, toolchain: ZigLinuxToolchain) -> CargoOptions {
+        CargoOptions { inputs: self.inputs, locked: self.locked, builder: CargoBuilder::ZigToolchain { toolchain: toolchain }, freshness: self.freshness }
+    }
+    pub fn with_dep_info(self) -> CargoOptions {
+        CargoOptions { inputs: self.inputs, locked: self.locked, builder: self.builder, freshness: Option<CargoFreshness>::Some(CargoFreshness::DepInfo) }
+    }
+}
+
+pub fn cargo_binary(name: str, package: str, bin: str) -> ArtifactRule {
+    cargo_binary_with(name, package, bin, cargo_options())
+}
+pub fn cargo_binary_with(name: str, package: str, bin: str, options: CargoOptions) -> ArtifactRule {
+    artifact_rule(name, Rule::CargoBuild { name: name, package: package, bin: bin, options: options })
+}
+pub fn cargo_test(name: str, package: str) -> Rule {
+    cargo_test_with(name, package, inputs(), false)
+}
+pub fn cargo_test_with(name: str, package: str, config: Inputs, locked: bool) -> Rule {
+    Rule::CargoCheck { name: name, package: package, inputs: config, locked: locked }
+}
+
+pub fn archive_file(path: str, source: Artifact) -> ArchiveFile {
+    ArchiveFile { path: path, source: artifact_label(source) }
+}
+pub fn archive_tree(name: str, out: str, format: ArchiveFormat, tree: Artifact) -> ArtifactRule {
+    archive_tree_with(name, out, format, tree, archive_layout())
+}
+pub fn archive_tree_with(name: str, out: str, format: ArchiveFormat, tree: Artifact, layout: ArchiveLayout) -> ArtifactRule {
+    artifact_rule(name, Rule::Archive {
+        name: name, out: out, format: format, files: layout.files, tree: Option<str>::Some(artifact_label(tree)),
+        tree_prefix: layout.tree_prefix, prefix: layout.prefix,
+    })
+}
+
+pub struct ArchiveLayout {
+    pub files: Array<ArchiveFile>, pub tree_prefix: Option<str>, pub prefix: Option<str>
+}
+pub fn archive_layout() -> ArchiveLayout {
+    ArchiveLayout { files: Array<ArchiveFile>(), tree_prefix: Option<str>::None, prefix: Option<str>::None }
+}
+impl ArchiveLayout {
+    pub fn with_files(self, files: Array<ArchiveFile>) -> ArchiveLayout {
+        ArchiveLayout { files: files, tree_prefix: self.tree_prefix, prefix: self.prefix }
+    }
+    pub fn with_tree_prefix(self, prefix: str) -> ArchiveLayout {
+        ArchiveLayout { files: self.files, tree_prefix: Option<str>::Some(prefix), prefix: self.prefix }
+    }
+    pub fn with_prefix(self, prefix: str) -> ArchiveLayout {
+        ArchiveLayout { files: self.files, tree_prefix: self.tree_prefix, prefix: Option<str>::Some(prefix) }
+    }
+}
+
+pub struct DebMetadata {
+    pub package: str, pub version: str, pub maintainer: str, pub description: str, pub depends: Array<str>
+}
+pub fn deb_metadata(package: str, version: str, maintainer: str, description: str) -> DebMetadata {
+    DebMetadata { package: package, version: version, maintainer: maintainer, description: description, depends: Array<str>() }
+}
+impl DebMetadata {
+    pub fn with_depends(self, deps: Array<str>) -> DebMetadata {
+        DebMetadata { package: self.package, version: self.version, maintainer: self.maintainer,
+            description: self.description, depends: deps }
+    }
+}
+pub struct DebLayout { pub files: Array<ArchiveFile>, pub tree_prefix: Option<str> }
+pub fn deb_layout() -> DebLayout {
+    DebLayout { files: Array<ArchiveFile>(), tree_prefix: Option<str>::None }
+}
+impl DebLayout {
+    pub fn with_files(self, files: Array<ArchiveFile>) -> DebLayout {
+        DebLayout { files: files, tree_prefix: self.tree_prefix }
+    }
+    pub fn with_tree_prefix(self, prefix: str) -> DebLayout {
+        DebLayout { files: self.files, tree_prefix: Option<str>::Some(prefix) }
+    }
+}
+pub fn deb_tree(name: str, out: str, tree: Artifact, metadata: DebMetadata) -> ArtifactRule {
+    deb_tree_with(name, out, tree, metadata, deb_layout())
+}
+pub fn deb_tree_with(name: str, out: str, tree: Artifact, metadata: DebMetadata, layout: DebLayout) -> ArtifactRule {
+    artifact_rule(name, Rule::Deb {
+        name: name, out: out, files: layout.files, tree: Option<str>::Some(artifact_label(tree)), tree_prefix: layout.tree_prefix,
+        package: metadata.package, version: metadata.version, maintainer: metadata.maintainer,
+        description: metadata.description, depends: metadata.depends,
+    })
+}
+
+pub fn library_bundle(id: str, value: Artifact, patterns: Array<str>) -> LibraryBundle {
+    LibraryBundle { id: id, sdk: artifact_label(value), directory: Option<str>::None, patterns: patterns, required: false }
+}
+impl LibraryBundle {
+    pub fn require_all(self) -> LibraryBundle {
+        LibraryBundle { id: self.id, sdk: self.sdk, directory: self.directory, patterns: self.patterns, required: true }
+    }
+}
+
+pub struct LinuxAppOptions {
+    pub bundle: Array<LibraryBundle>, pub system: Array<str>, pub exclude: Array<str>, pub strict: bool,
+    pub patchelf: Option<Artifact>, pub max_glibc: Option<str>
+}
+pub fn linux_app_options() -> LinuxAppOptions {
+    LinuxAppOptions {
+        bundle: Array<LibraryBundle>(), system: Array<str>(), exclude: Array<str>(), strict: true,
+        patchelf: Option<Artifact>::None, max_glibc: Option<str>::None,
+    }
+}
+impl LinuxAppOptions {
+    pub fn with_libraries(self, bundle: Array<LibraryBundle>, system: Array<str>, exclude: Array<str>) -> LinuxAppOptions {
+        LinuxAppOptions { bundle: bundle, system: system, exclude: exclude, strict: self.strict,
+            patchelf: self.patchelf, max_glibc: self.max_glibc }
+    }
+    pub fn without_strict_libraries(self) -> LinuxAppOptions {
+        LinuxAppOptions { bundle: self.bundle, system: self.system, exclude: self.exclude, strict: false,
+            patchelf: self.patchelf, max_glibc: self.max_glibc }
+    }
+    pub fn with_relocation(self, patch: Artifact, glibc: str) -> LinuxAppOptions {
+        LinuxAppOptions { bundle: self.bundle, system: self.system, exclude: self.exclude, strict: self.strict,
+            patchelf: Option<Artifact>::Some(patch), max_glibc: Option<str>::Some(glibc) }
+    }
+}
+pub fn linux_app(name: str, binary: Artifact, executable: str) -> ArtifactRule {
+    linux_app_with(name, binary, executable, linux_app_options())
+}
+pub fn linux_app_with(name: str, binary: Artifact, executable: str, options: LinuxAppOptions) -> ArtifactRule {
+    let patch = options.patchelf.map(artifact_label);
+    artifact_rule(name, Rule::LinuxApp { name: name, binary: artifact_label(binary), executable: executable,
+        bundle: options.bundle, system: options.system, exclude: options.exclude, strict: options.strict,
+        patchelf: patch, max_glibc: options.max_glibc })
+}
+
+pub fn zig_autotools(toolchain: ZigLinuxToolchain) -> Array<EnvVar> {
+    let arch = if toolchain.target == "x86_64-unknown-linux-gnu" { "x86_64" }
+        else if toolchain.target == "aarch64-unknown-linux-gnu" { "aarch64" }
+        else if toolchain.target == "i686-unknown-linux-gnu" { "x86" }
+        else if toolchain.target == "riscv64gc-unknown-linux-gnu" { "riscv64" }
+        else { return Array<EnvVar>(); };
+    let target = arch + "-linux-gnu." + toolchain.glibc;
+    Array<EnvVar>(EnvVar { key: "CC", value: "zig cc -target " + target },
+        EnvVar { key: "CXX", value: "zig c++ -target " + target },
+        EnvVar { key: "AR", value: "zig ar" }, EnvVar { key: "RANLIB", value: "zig ranlib" })
+}

@@ -8,6 +8,7 @@ pub fn build(ctx: BuildContext) -> Array<Rule> {
         format: ArchiveFormat::TarGz,
         files: Array<ArchiveFile>(ArchiveFile { path: binary, source: dist }),
         tree: Option<str>::Some(dist),
+        tree_prefix: Option<str>::None, prefix: Option<str>::None,
         out: "anvix-" + ctx.target + ".tar.gz",
     });
 }

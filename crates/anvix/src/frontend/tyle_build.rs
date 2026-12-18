@@ -1,7 +1,12 @@
 //! Typed, declarative BUILD.tyl frontend. The VM returns data and has no host imports.
 use super::*;
+mod commands;
+mod modules;
+mod packaging;
 use crate::{cli::TyleCommand, graph::Kind};
-use std::{collections::HashMap, sync::Arc};
+use commands::{Arg, Artifact, CargoOptions, GenOptions, Inputs, PathEnv};
+use packaging::{AppGroup, AppPolicy, LibraryBundle, Metadata, Package};
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
 use tyle::{
     Module, Runtime, Tyle, Vm,
     vm::{Frame, Limits, Slot},
@@ -39,6 +44,19 @@ struct ArchiveFile<'a> {
 enum CargoBuilder<'a> {
     Cargo,
     Zigbuild { glibc: Option<&'a str> },
+    ZigToolchain { toolchain: ZigLinuxToolchain<'a> },
+}
+
+#[derive(Tyle)]
+struct ZigLinuxToolchain<'a> {
+    target: &'a str,
+    glibc: &'a str,
+}
+
+#[derive(Tyle)]
+enum CargoFreshness {
+    Cargo,
+    DepInfo,
 }
 
 #[derive(Tyle)]
@@ -67,6 +85,8 @@ enum Rule<'a> {
         locked: bool,
         builder: CargoBuilder<'a>,
         env: Vec<EnvVar<'a>>,
+        deps: Vec<String>,
+        freshness: Option<CargoFreshness>,
     },
     Archive {
         name: &'a str,
@@ -74,6 +94,31 @@ enum Rule<'a> {
         format: ArchiveFormat,
         files: Vec<ArchiveFile<'a>>,
         tree: Option<&'a str>,
+        tree_prefix: Option<&'a str>,
+        prefix: Option<&'a str>,
+    },
+    Deb {
+        name: &'a str,
+        out: &'a str,
+        files: Vec<ArchiveFile<'a>>,
+        tree: Option<&'a str>,
+        tree_prefix: Option<&'a str>,
+        package: &'a str,
+        version: &'a str,
+        maintainer: &'a str,
+        description: &'a str,
+        depends: Vec<&'a str>,
+    },
+    LinuxApp {
+        name: &'a str,
+        binary: &'a str,
+        executable: &'a str,
+        bundle: Vec<LibraryBundle<'a>>,
+        system: Vec<&'a str>,
+        exclude: Vec<&'a str>,
+        strict: bool,
+        patchelf: Option<&'a str>,
+        max_glibc: Option<&'a str>,
     },
     WriteFile {
         name: &'a str,
@@ -97,6 +142,8 @@ enum Rule<'a> {
         deps: Vec<String>,
         out: &'a str,
         package: bool,
+        env: Vec<EnvVar<'a>>,
+        publish: Vec<String>,
     },
     CommandTest {
         name: &'a str,
@@ -111,6 +158,39 @@ enum Rule<'a> {
         args: Vec<&'a str>,
         srcs: Vec<String>,
         deps: Vec<String>,
+        env: Vec<EnvVar<'a>>,
+    },
+    CargoTest {
+        name: &'a str,
+        package: &'a str,
+        locked: bool,
+        deps: Vec<String>,
+        env: Vec<EnvVar<'a>>,
+    },
+    GenAction {
+        name: &'a str,
+        tool: &'a str,
+        args: Vec<Arg<'a>>,
+        out: &'a str,
+        options: GenOptions<'a>,
+    },
+    RunAction {
+        name: &'a str,
+        tool: &'a str,
+        args: Vec<Arg<'a>>,
+        inputs: Inputs<'a>,
+    },
+    CargoBuild {
+        name: &'a str,
+        package: &'a str,
+        bin: &'a str,
+        options: CargoOptions<'a>,
+    },
+    CargoCheck {
+        name: &'a str,
+        package: &'a str,
+        inputs: Inputs<'a>,
+        locked: bool,
     },
     CargoWorkspace {
         locked: bool,
@@ -157,8 +237,79 @@ impl<'a> CommandTexts<'a> {
     }
 }
 
+type RuleParts<'a> = (&'a str, Vec<String>, Vec<String>, Kind);
+
+fn insert_env(
+    name: &str,
+    env: &mut BTreeMap<String, String>,
+    key: &str,
+    value: String,
+) -> Result<()> {
+    ensure!(
+        !key.is_empty() && !key.contains(['=', '\0']) && !value.contains('\0'),
+        "invalid environment variable for {name}"
+    );
+    ensure!(
+        env.insert(key.to_owned(), value).is_none(),
+        "duplicate environment key for {name}"
+    );
+    Ok(())
+}
+
+fn environment(name: &str, vars: Vec<EnvVar<'_>>) -> Result<BTreeMap<String, String>> {
+    let mut env = BTreeMap::new();
+    for var in vars {
+        insert_env(name, &mut env, var.key, var.value.to_owned())?;
+    }
+    Ok(env)
+}
+
+fn cargo_binary_options(
+    package: &str,
+    bin: &str,
+    locked: bool,
+    builder: CargoBuilder<'_>,
+    freshness: Option<CargoFreshness>,
+    env: BTreeMap<String, String>,
+) -> Result<cargo::Options> {
+    let mut options = cargo::Options::default();
+    options.builder = match builder {
+        CargoBuilder::Cargo => None,
+        CargoBuilder::Zigbuild { glibc } => Some(cargo::Builder::Zigbuild {
+            glibc: glibc.map(str::to_owned),
+        }),
+        CargoBuilder::ZigToolchain { toolchain } => {
+            ensure!(
+                matches!(
+                    toolchain.target,
+                    "x86_64-unknown-linux-gnu"
+                        | "aarch64-unknown-linux-gnu"
+                        | "i686-unknown-linux-gnu"
+                        | "riscv64gc-unknown-linux-gnu"
+                ),
+                "unsupported Zig Linux target {}",
+                toolchain.target
+            );
+            Cross::new(toolchain.target, true, Some(toolchain.glibc))?;
+            options.target = Some(toolchain.target.to_owned());
+            Some(cargo::Builder::Zigbuild {
+                glibc: Some(toolchain.glibc.to_owned()),
+            })
+        }
+    };
+    options.env = env;
+    options.freshness = freshness.map(|value| match value {
+        CargoFreshness::Cargo => cargo::Freshness::Cargo,
+        CargoFreshness::DepInfo => cargo::Freshness::DepInfo,
+    });
+    options.locked = locked;
+    options.package = Some(package.to_owned());
+    options.bin = Some(bin.to_owned());
+    Ok(options)
+}
+
 impl<'a> Rule<'a> {
-    fn lower(self, arch: &str, texts: &mut CommandTexts<'a>) -> Result<graph::Rule> {
+    fn lower(self, os: &str, arch: &str, texts: &mut CommandTexts<'a>) -> Result<graph::Rule> {
         let manual = matches!(self, Self::ManualTest { .. });
         let (name, srcs, deps, kind) = match self {
             Self::RuleTest { name } => (
@@ -171,49 +322,103 @@ impl<'a> Rule<'a> {
                 name,
                 out,
                 format,
-                mut files,
+                files,
                 tree,
+                tree_prefix,
+                prefix,
             } => {
                 let format = match format {
                     ArchiveFormat::TarGz => "tar.gz",
                     ArchiveFormat::TarXz => "tar.xz",
                     ArchiveFormat::Zip => "zip",
                 };
-                ensure!(
-                    !out.contains(['/', '\\', '\r', '\n']) && out.ends_with(&format!(".{format}")),
-                    "expected a .{format} package filename"
-                );
-                ensure!(!files.is_empty() || tree.is_some(), "empty package {name}");
-                files.sort_by(|a, b| a.path.cmp(b.path));
-                ensure!(
-                    !files.windows(2).any(|w| w[0].path == w[1].path),
-                    "duplicate archive path in {name}"
-                );
-                let (paths, mut srcs): (Vec<_>, Vec<_>) = files
-                    .into_iter()
-                    .map(|f| (f.path, f.source.to_owned()))
-                    .unzip();
-                srcs.extend(tree.map(str::to_owned));
-                // Preserve SDK field order so both frontends produce the same action key.
-                #[derive(serde::Serialize)]
-                struct Layout<'a> {
-                    format: &'a str,
-                    arch: &'a str,
-                    paths: Vec<&'a str>,
-                }
-                let layout = serde_json::to_string(&Layout {
+                Package {
+                    name,
+                    out,
                     format,
-                    arch,
-                    paths,
+                    files,
+                    tree,
+                    tree_prefix,
+                    metadata: Metadata::Archive { prefix },
+                }
+                .lower(arch)?
+            }
+            Self::Deb {
+                name,
+                out,
+                files,
+                tree,
+                tree_prefix,
+                package,
+                version,
+                maintainer,
+                description,
+                depends,
+            } => Package {
+                name,
+                out,
+                format: "deb",
+                files,
+                tree,
+                tree_prefix,
+                metadata: Metadata::Deb {
+                    package,
+                    version,
+                    maintainer,
+                    description,
+                    depends,
+                },
+            }
+            .lower(arch)?,
+            Self::LinuxApp {
+                name,
+                binary,
+                executable,
+                mut bundle,
+                system,
+                exclude,
+                strict,
+                patchelf,
+                max_glibc,
+            } => {
+                ensure!(os == "linux", "LinuxApp requires a Linux target");
+                bundle.sort_by_key(|group| group.id);
+                ensure!(
+                    !bundle.windows(2).any(|w| w[0].id == w[1].id),
+                    "duplicate library bundle in {name}"
+                );
+                let mut deps = vec![binary.to_owned()];
+                let groups = bundle
+                    .into_iter()
+                    .map(|group| {
+                        deps.push(group.sdk.to_owned());
+                        AppGroup {
+                            id: group.id,
+                            directory: group.directory.unwrap_or("lib"),
+                            patterns: group.patterns,
+                            required: group.required,
+                        }
+                    })
+                    .collect();
+                deps.extend(patchelf.map(str::to_owned));
+                let spec = serde_json::to_string(&AppPolicy {
+                    os: "linux",
+                    executable,
+                    groups,
+                    system,
+                    exclude,
+                    strict,
+                    pinned: patchelf.is_some(),
+                    max_glibc,
                 })?;
                 (
                     name,
-                    srcs,
                     vec![],
+                    deps,
                     Kind::Genrule {
-                        tool: archive::TOOL.into(),
-                        args: vec![layout].into(),
-                        out: out.into(),
+                        tool: runtime_libs::TOOL.into(),
+                        args: vec![spec].into(),
+                        out: "app/.ready".into(),
                         env: Default::default(),
                         publish: vec![],
                         package: false,
@@ -243,6 +448,8 @@ impl<'a> Rule<'a> {
                 deps,
                 out,
                 package,
+                env,
+                publish,
             } => {
                 ensure!(
                     !tool.is_empty() && !tool.starts_with("anvix:"),
@@ -256,8 +463,8 @@ impl<'a> Rule<'a> {
                         tool: texts.tool(tool),
                         args: graph::Arguments::Plain(texts.args(args)),
                         out: out.into(),
-                        env: Default::default(),
-                        publish: vec![],
+                        env: environment(name, env)?,
+                        publish,
                         package,
                     },
                 )
@@ -292,6 +499,7 @@ impl<'a> Rule<'a> {
                 args,
                 srcs,
                 deps,
+                env,
             } => (
                 name,
                 srcs,
@@ -299,9 +507,96 @@ impl<'a> Rule<'a> {
                 Kind::CommandRun {
                     tool: texts.tool(tool),
                     args: texts.args(args),
-                    env: Default::default(),
+                    env: environment(name, env)?,
                 },
             ),
+            Self::CargoTest {
+                name,
+                package,
+                locked,
+                deps,
+                env,
+            } => {
+                let mut options = cargo::Options::default();
+                options.package = Some(package.to_owned());
+                options.locked = locked;
+                options.env = environment(name, env)?;
+                (name, vec![], deps, Kind::CargoTest(options))
+            }
+            Self::GenAction {
+                name,
+                tool,
+                args,
+                out,
+                options,
+            } => {
+                ensure!(
+                    !tool.is_empty() && !tool.starts_with("anvix:"),
+                    "invalid GenRule tool {tool}"
+                );
+                let inputs = options.inputs.lower(name, args, true)?;
+                (
+                    name,
+                    inputs.sources,
+                    inputs.deps,
+                    Kind::Genrule {
+                        tool: texts.tool(tool),
+                        args: inputs.args.into(),
+                        out: out.into(),
+                        env: inputs.env,
+                        publish: options.publish,
+                        package: options.package,
+                    },
+                )
+            }
+            Self::RunAction {
+                name,
+                tool,
+                args,
+                inputs,
+            } => {
+                let inputs = inputs.lower(name, args, false)?;
+                (
+                    name,
+                    inputs.sources,
+                    inputs.deps,
+                    Kind::CommandRun {
+                        tool: texts.tool(tool),
+                        args: Arc::new(inputs.args),
+                        env: inputs.env,
+                    },
+                )
+            }
+            Self::CargoBuild {
+                name,
+                package,
+                bin,
+                options,
+            } => {
+                let inputs = options.inputs.lower(name, vec![], false)?;
+                let cargo = cargo_binary_options(
+                    package,
+                    bin,
+                    options.locked,
+                    options.builder,
+                    options.freshness,
+                    inputs.env,
+                )?;
+                (name, inputs.sources, inputs.deps, Kind::CargoBinary(cargo))
+            }
+            Self::CargoCheck {
+                name,
+                package,
+                inputs,
+                locked,
+            } => {
+                let inputs = inputs.lower(name, vec![], false)?;
+                let mut options = cargo::Options::default();
+                options.package = Some(package.to_owned());
+                options.locked = locked;
+                options.env = inputs.env;
+                (name, inputs.sources, inputs.deps, Kind::CargoTest(options))
+            }
             Self::CargoWorkspace { locked } => {
                 let mut options = cargo::Options::default();
                 options.locked = locked;
@@ -320,8 +615,10 @@ impl<'a> Rule<'a> {
                     locked,
                     builder: CargoBuilder::Cargo,
                     env: vec![],
+                    deps: vec![],
+                    freshness: None,
                 }
-                .lower(arch, texts);
+                .lower(os, arch, texts);
             }
             Self::RustBinary {
                 name,
@@ -330,33 +627,18 @@ impl<'a> Rule<'a> {
                 locked,
                 builder,
                 env,
+                deps,
+                freshness,
             } => {
-                let mut options = cargo::Options::default();
-                options.builder = match builder {
-                    CargoBuilder::Cargo => None,
-                    CargoBuilder::Zigbuild { glibc } => Some(cargo::Builder::Zigbuild {
-                        glibc: glibc.map(str::to_owned),
-                    }),
-                };
-                for var in env {
-                    ensure!(
-                        !var.key.is_empty()
-                            && !var.key.contains(['=', '\0'])
-                            && !var.value.contains('\0'),
-                        "invalid environment variable for {name}"
-                    );
-                    ensure!(
-                        options
-                            .env
-                            .insert(var.key.to_owned(), var.value.to_owned())
-                            .is_none(),
-                        "duplicate environment key for {name}"
-                    );
-                }
-                options.locked = locked;
-                options.package = Some(package.to_owned());
-                options.bin = Some(bin.to_owned());
-                (name, vec![], vec![], Kind::CargoBinary(options))
+                let options = cargo_binary_options(
+                    package,
+                    bin,
+                    locked,
+                    builder,
+                    freshness,
+                    environment(name, env)?,
+                )?;
+                (name, vec![], deps, Kind::CargoBinary(options))
             }
         };
         Ok(graph::Rule {
@@ -374,41 +656,88 @@ impl<'a> Rule<'a> {
 }
 
 fn sdk() -> String {
+    sdk_source(false)
+}
+
+fn sdk_source(public: bool) -> String {
+    fn declaration<T: Tyle>(public: bool) -> String {
+        if public {
+            T::public_declaration()
+        } else {
+            T::declaration()
+        }
+    }
     [
-        BuildContext::declaration(),
-        ArchiveFormat::declaration(),
-        ArchiveFile::declaration(),
-        CargoBuilder::declaration(),
-        EnvVar::declaration(),
-        Rule::declaration(),
+        declaration::<BuildContext>(public),
+        declaration::<ArchiveFormat>(public),
+        declaration::<ArchiveFile>(public),
+        declaration::<LibraryBundle>(public),
+        declaration::<ZigLinuxToolchain>(public),
+        declaration::<CargoFreshness>(public),
+        declaration::<CargoBuilder>(public),
+        declaration::<EnvVar>(public),
+        declaration::<Rule>(public),
+        declaration::<Artifact>(public),
+        declaration::<Arg>(public),
+        declaration::<PathEnv>(public),
+        declaration::<Inputs>(public),
+        declaration::<GenOptions>(public),
+        declaration::<CargoOptions>(public),
+        if public {
+            include_str!("tyle_build/sdk.tyl").to_owned()
+        } else {
+            // A standalone SDK dump uses the ordinary parser's visibility grammar.
+            include_str!("tyle_build/sdk.tyl").replace("pub ", "")
+        },
         String::new(),
     ]
     .join("\n")
 }
 
 pub(crate) fn compile(path: &Path) -> Result<(Module, Vec<String>)> {
-    let body = fs::read_to_string(path)?;
-    let mut source = sdk();
-    let prefix = source.len();
-    source.push_str(&body);
-    Module::compile_with_tests(source).map_err(|e| {
-        let pos = e.span.start.saturating_sub(prefix);
-        let before = body.get(..pos).unwrap_or_default();
-        let line = before.matches('\n').count() + 1;
-        let column = before
-            .rsplit('\n')
-            .next()
-            .unwrap_or_default()
-            .chars()
-            .count()
-            + 1;
-        anyhow::anyhow!(
-            "{}:{line}:{column}: {} {}",
-            path.display(),
-            e.code,
-            e.message
+    thread_local! {
+        static PROJECT: RefCell<tyle::Project> = RefCell::new(tyle::Project::with_syntax_cache());
+    }
+    PROJECT.with_borrow_mut(|project| compile_project(project, path))
+}
+
+fn compile_project(project: &mut tyle::Project, path: &Path) -> Result<(Module, Vec<String>)> {
+    let verified = project
+        .compile_with_prelude(
+            modules::ENTRY,
+            &mut modules::Modules::new(path),
+            false,
+            modules::SDK,
         )
-    })
+        .map_err(|e| {
+            let display = path.display().to_string();
+            let (file, line, column) =
+                project
+                    .locate(e.span)
+                    .map_or((display.as_str(), 1, 1), |(file, bytes, local)| {
+                        let before = String::from_utf8_lossy(&bytes[..local.start]);
+                        let line = before.bytes().filter(|&b| b == b'\n').count() + 1;
+                        let column = before
+                            .rsplit('\n')
+                            .next()
+                            .unwrap_or_default()
+                            .chars()
+                            .count()
+                            + 1;
+                        (file, line, column)
+                    });
+            anyhow::anyhow!("{file}:{line}:{column}: {} {}", e.code, e.message)
+        })?;
+    let tests = project
+        .tests()
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect();
+    if project.syntax_cache_hits() != 0 {
+        let span = trace::span("tyle", "reuse imported syntax");
+        span.record("outcome", "hit");
+    }
+    Ok((Module::from_verified(verified), tests))
 }
 
 fn entry<'a>(module: &Module) -> Result<tyle::Callback<(BuildContext,), Vec<Rule<'a>>>> {
@@ -422,7 +751,7 @@ pub fn command(command: TyleCommand) -> Result<()> {
         TyleCommand::Sdk { lsp: false } => print!("{}", sdk()),
         TyleCommand::Sdk { lsp: true } => println!(
             "{}",
-            serde_json::json!({"preludes":{"BUILD.tyl":sdk().trim_end()}})
+            serde_json::json!({"preludes":{"BUILD.tyl":sdk().trim_end()},"projectPrelude":{"entry":"BUILD.tyl","specifier":"anvix","source":sdk_source(true)}})
         ),
         TyleCommand::Check { file } if file.file_name().is_some_and(|f| f == "BUILD.tyl") => {
             entry(&compile(&file)?.0)?;
@@ -441,11 +770,6 @@ pub(super) fn load(
     release: bool,
 ) -> Result<Vec<graph::Rule>> {
     let path = package.join("BUILD.tyl");
-    incremental::track(|state| {
-        (!files::ignored(&path))
-            .then_some(())
-            .and_then(|_| state.file(&path))
-    });
     let (module, _) = {
         let _compile = trace::span("tyle", "compile BUILD.tyl");
         compile(&path)?
@@ -492,7 +816,7 @@ pub(super) fn load(
     let start = profile.as_ref().map(|_| std::time::Instant::now());
     let mut texts = CommandTexts::default();
     let result = build.map_array_with_budget(&mut vm, (ctx,), 16_000_000, 32 << 20, move |rule| {
-        rule.lower(arch, &mut texts)
+        rule.lower(os, arch, &mut texts)
     });
     if let (Some(span), Some(start), Some(stats)) = (profile, start, vm.profile()) {
         let binding_time = start.elapsed().saturating_sub(stats.execution_time);

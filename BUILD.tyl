@@ -1,4 +1,6 @@
 // Keep the public targets in sync with BUILD.ts during the transition.
+import "local/build_rules/distribution";
+
 fn cli(ctx: BuildContext) -> Rule {
     let builder = if ctx.cross && ctx.target_os == "linux" && ctx.target_abi == "gnu" {
         CargoBuilder::Zigbuild { glibc: Option<str>::Some("2.35") }
@@ -17,21 +19,7 @@ fn cli(ctx: BuildContext) -> Rule {
     Rule::RustBinary {
         name: "anvix", package: "anvix", bin: "anvix",
         locked: true, builder: builder, env: env,
-    }
-}
-
-fn distribution(os: str, cross: bool) -> Rule {
-    // The first dependency runs on the host. The second is the target binary.
-    let args = Array<str>("bundle", "{dir}/dist");
-    let deps = Array<str>(":anvix");
-    Rule::GenRule {
-        name: "dist",
-        tool: "{dep:0}",
-        args: if cross { args.push("--binary").push("{dep:1}") } else { args },
-        deps: if cross { deps.push(":anvix") } else { deps },
-        srcs: Array<str>(),
-        out: if os == "windows" { "dist/anvix.exe" } else { "dist/anvix" },
-        package: false,
+        deps: Array<str>(), freshness: Option<CargoFreshness>::None,
     }
 }
 
@@ -64,7 +52,7 @@ pub fn build(ctx: BuildContext) -> Array<Rule> {
         cli(ctx),
         check("tests", "cargo", Array<str>("test", "--workspace", "--locked", "--profile", "{profile}"), ":anvix"),
         check("graph_example", "{dep:0}", Array<str>("test", "examples/graph", "//..."), ":anvix"),
-        distribution(ctx.target_os, ctx.cross),
+        distribution::distribution(ctx.target_os, ctx.cross),
         check("selfhost", "{dep:0}", Array<str>("build", ":anvix"), ":anvix"),
         cargo_check("fmt", Array<str>("fmt", "--all", "--check"), Array<str>()),
         cargo_check("lint", Array<str>("clippy", "--workspace", "--locked", "--all-targets", "--", "-D", "warnings"), Array<str>()),
@@ -79,7 +67,7 @@ pub fn build(ctx: BuildContext) -> Array<Rule> {
 }
 
 fn output(os: str) -> str {
-    match distribution(os, true) {
+    match distribution::distribution(os, true) {
         .GenRule { out, .. } => out,
         _ => "",
     }

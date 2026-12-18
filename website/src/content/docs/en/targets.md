@@ -44,7 +44,49 @@ anvix build :default
 
 The context exposes `package`, `host`, `target`, `host_os`, `target_os`, `target_arch`, `target_abi`, `target_env_key`, `cross`, `release` and `zig`. The first check validates the file without running the entry point. The second evaluates rules and checks the graph. The VM declares actions. Tools run as ordinary Anvix actions with the user's permissions, so review build files before building.
 
-Supported variants are `WriteFile`, `GenRule`, `FileGroup`, `Alias`, `Archive`, `CommandTest`, `ManualTest`, `RuleTest`, `RustBinary`, `CommandRun`, `CargoWorkspace` and `CargoBinary`. Use `anvix tyle sdk` for exact fields. For a Tyle language server supporting inline preludes, pass the JSON from `anvix tyle sdk --lsp` as `initializationOptions`. The [example](https://github.com/SunDoge/anvix/blob/main/examples/tyle/BUILD.tyl) uses `cp` and `cmp` to demonstrate dependencies, packaging and tests. Keep workspace declarations in `WORKSPACE.ts`.
+Supported variants are `WriteFile`, `GenRule`, `FileGroup`, `Alias`, `Archive`, `Deb`, `LinuxApp`, `CommandTest`, `ManualTest`, `RuleTest`, `RustBinary`, `CommandRun`, `CargoWorkspace`, `CargoBinary` and `CargoTest`. Use `anvix tyle sdk` for exact fields. Run `tyle lsp` from the workspace and pass the JSON from `anvix tyle sdk --lsp` as `initializationOptions`. The [example](https://github.com/SunDoge/anvix/blob/main/examples/tyle/BUILD.tyl) uses `cp` and `cmp` to demonstrate dependencies, packaging and tests. Keep workspace declarations in `WORKSPACE.ts`.
+
+### Import local rule modules
+
+Use `import "local/rules/messages";` in `BUILD.tyl` to load the direct `.tyl` files in `rules/messages/` under that build file's directory. The last path segment becomes the local name, so you can call `messages::greeting()`. If that name is invalid or already in use, write `import "local/rules/messages" as greetings;`. Inside imported modules, `local` still refers to the directory containing `BUILD.tyl`. For packages that also use TypeScript, keep Tyle modules under a separate directory such as `build_rules/`.
+
+```tyle
+// rules/messages/value.tyl
+import "anvix";
+pub fn greeting() -> anvix::Rule {
+    anvix::Rule::WriteFile { name: "greeting", out: "hello.txt", content: "hello" }
+}
+```
+
+```tyle
+// BUILD.tyl
+import "local/rules/messages";
+pub fn build(ctx: BuildContext) -> Array<Rule> {
+    Array<Rule>(messages::greeting())
+}
+```
+
+Anvix tracks files and directories loaded through local imports. Editing, adding or removing a module file invalidates the cached graph. Module directories and source files must be real paths inside the build package. Imported modules use `import "anvix";` to reference the typed build SDK. Use `anvix tyle check BUILD.tyl` to check the full module graph. The language server loads the module graph, uses unsaved buffers for project diagnostics, and supports completion and go-to-definition for qualified members such as `messages::greeting`.
+
+### Connect rules with typed artifacts
+
+Constructors provide defaults. Return an output's `rule` to register the target, and use its `artifact` to refer to the output. Use `artifact_label(value)` when you need its label as a string. In a command, `input()` adds the artifact dependency and `output_arg()` refers to the current rule's output.
+
+```tyle
+pub fn build(ctx: BuildContext) -> Array<Rule> {
+    let data = write_file("data", "data.txt", "hello");
+    let copy = gen_rule("copy", "cp", "copy.txt", Array<Arg>(input(data.artifact), output_arg()));
+    Array<Rule>(data.rule, copy.rule)
+}
+```
+
+Use `gen_rule_with`, `cargo_binary_with`, and `archive_tree_with` when you need to override defaults. `paths_env` builds library search paths from artifacts and resolves them against the declared dependencies. The editor completes SDK constructors, `Arg::…` variants, and options on constructor chains.
+
+### Build and package Linux applications
+
+Set `GenRule.env` and `GenRule.publish` for native SDK actions. Pass generated targets in `RustBinary.deps` and use `CargoFreshness::DepInfo` to check freshness using Cargo dependency information. A `ZigLinuxToolchain` supplies both `zig_autotools(toolchain)` for C/C++ commands and `CargoBuilder::ZigToolchain` for Cargo.
+
+Use `LinuxApp` with explicit library bundles, system and exclusion lists, a pinned `patchelf` target for relocation, and an optional `max_glibc`. Pass the resulting tree to `Archive` and `Deb`. `Archive.prefix` adds an enclosing directory, and `tree_prefix` places a tree at a path inside the package.
 
 ### Run both frontends
 

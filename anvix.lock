@@ -3,7 +3,7 @@
     "tyle": {
       "url": "https://github.com/SunDoge/tyle.git",
       "reference": "refs/heads/main",
-      "commit": "ebe1c056bd7ac002ccc9e6fc550f93953fd2a337"
+      "commit": "784aabb6dedade3f94736886c1271ca2b8afe379"
     }
   },
   "format": 1,

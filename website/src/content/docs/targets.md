@@ -44,7 +44,49 @@ anvix build :default
 
 上下文包含 `package`、`host`、`target`、`host_os`、`target_os`、`target_arch`、`target_abi`、`target_env_key`、`cross`、`release` 和 `zig`。第一条检查命令只验证文件和入口签名，第二条会求值并校验构建图。VM 只声明动作。工具执行时仍拥有当前用户的权限，构建前请审查脚本。
 
-支持 `WriteFile`、`GenRule`、`FileGroup`、`Alias`、`Archive`、`CommandTest`、`ManualTest`、`RuleTest`、`RustBinary`、`CommandRun`、`CargoWorkspace` 和 `CargoBinary`。用 `anvix tyle sdk` 查看字段。对支持内联声明的 Tyle 语言服务器，可将 `anvix tyle sdk --lsp` 的 JSON 输出作为 `initializationOptions`。[完整示例](https://github.com/SunDoge/anvix/blob/main/examples/tyle/BUILD.tyl) 用 `cp` 和 `cmp` 演示依赖、打包和测试。工作区声明继续使用 `WORKSPACE.ts`。
+支持 `WriteFile`、`GenRule`、`FileGroup`、`Alias`、`Archive`、`Deb`、`LinuxApp`、`CommandTest`、`ManualTest`、`RuleTest`、`RustBinary`、`CommandRun`、`CargoWorkspace`、`CargoBinary` 和 `CargoTest`。用 `anvix tyle sdk` 查看字段。从工作区运行 `tyle lsp`，将 `anvix tyle sdk --lsp` 的 JSON 作为 `initializationOptions`。[完整示例](https://github.com/SunDoge/anvix/blob/main/examples/tyle/BUILD.tyl) 用 `cp` 和 `cmp` 演示依赖、打包和测试。工作区声明继续使用 `WORKSPACE.ts`。
+
+### 导入本地规则模块
+
+在 `BUILD.tyl` 写 `import "local/rules/messages";`，即可加载同级 `rules/messages/` 目录内的直接子文件 `.tyl`。默认绑定路径末段，可用 `messages::greeting()` 调用。末段无法用作标识符或出现重名时，写成 `import "local/rules/messages" as greetings;`。在被导入的模块里，`local` 仍指 `BUILD.tyl` 所在目录。双轨项目可以把 Tyle 模块放在独立的 `build_rules/` 目录。
+
+```tyle
+// rules/messages/value.tyl
+import "anvix";
+pub fn greeting() -> anvix::Rule {
+    anvix::Rule::WriteFile { name: "greeting", out: "hello.txt", content: "hello" }
+}
+```
+
+```tyle
+// BUILD.tyl
+import "local/rules/messages";
+pub fn build(ctx: BuildContext) -> Array<Rule> {
+    Array<Rule>(messages::greeting())
+}
+```
+
+Anvix 会跟踪本地导入读取的文件和目录。修改、添加或删除模块文件会使缓存的构建图失效。模块目录和源文件必须是构建包内的实际路径。模块用 `import "anvix";` 引用类型化构建 SDK。用 `anvix tyle check BUILD.tyl` 检查完整模块图。语言服务器读取模块图和未保存的编辑内容，可诊断被导入模块，并为 `messages::greeting` 这类限定成员提供补全和定义跳转。
+
+### 用类型化产物连接规则
+
+构造函数提供默认选项。声明一个产物后，返回它的 `rule` 以注册目标，用 `artifact` 引用它的输出。 需要字符串标签时，用 `artifact_label(value)`。命令参数中的 `input()` 会把产物加入依赖，`output_arg()` 指向当前规则的输出。
+
+```tyle
+pub fn build(ctx: BuildContext) -> Array<Rule> {
+    let data = write_file("data", "data.txt", "hello");
+    let copy = gen_rule("copy", "cp", "copy.txt", Array<Arg>(input(data.artifact), output_arg()));
+    Array<Rule>(data.rule, copy.rule)
+}
+```
+
+使用 `gen_rule_with`、`cargo_binary_with`、`archive_tree_with` 等构造函数按需覆盖默认值。`paths_env` 用类型化产物生成库搜索路径，增删或调整依赖时无需手工维护参数序号。在编辑器中可补全 SDK 构造函数、`Arg::…` 枚举成员和构造器链上的选项方法。
+
+### 构建和打包 Linux 应用
+
+用 `GenRule.env` 和 `GenRule.publish` 声明原生 SDK 的环境和发布目录。把生成目标放入 `RustBinary.deps`，需要按 Cargo 依赖信息判断是否重建时使用 `CargoFreshness::DepInfo`。同一个 `ZigLinuxToolchain` 可通过 `zig_autotools(toolchain)` 配置 C/C++ 命令，并通过 `CargoBuilder::ZigToolchain` 配置 Cargo。
+
+用 `LinuxApp` 声明要随包分发的动态库、系统库和排除项。重定位动态库时可指定固定的 `patchelf` 目标，也可以用 `max_glibc` 校验兼容版本。把生成的目录作为 `Archive` 和 `Deb` 的输入。`Archive.prefix` 为归档增加外层目录，`tree_prefix` 设置输入目录在包中的位置。
 
 ### 并行维护两套构建规则
 

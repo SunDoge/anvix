@@ -17,6 +17,7 @@ pub fn build(ctx: BuildContext) -> Array<Rule> {
         deps: Array<str>(":message"),
         out: "portable.txt",
         package: true,
+        env: Array<EnvVar>(), publish: Array<str>(),
     };
     let test = Rule::CommandTest {
         name: "same",

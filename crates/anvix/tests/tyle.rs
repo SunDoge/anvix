@@ -119,11 +119,15 @@ alias({name:"result",actual:"//pkg:copy"});"#,
     )
     .unwrap();
     fs::write(dir.join("data"), "mixed").unwrap();
-    fs::write(dir.join("pkg/BUILD.tyl"),r#"pub fn build(ctx: BuildContext) -> Array<Rule> {
+    fs::write(
+        dir.join("pkg/BUILD.tyl"),
+        r#"pub fn build(ctx: BuildContext) -> Array<Rule> {
         let alias = Rule::Alias { name:"in", actual:"//:input" };
-        let copy = Rule::GenRule {name:"copy",tool:"cp",args:Array<str>("{dep:0}","{out}"),srcs:Array<str>(),deps:Array<str>(":in"),out:"out",package:false};
-        return Array<Rule>(alias,copy);
-    }"#).unwrap();
+        let copy = gen_rule("copy", "cp", "out", Array<Arg>(input(artifact(":in")), output_arg()));
+        return Array<Rule>(alias, copy.rule);
+    }"#,
+    )
+    .unwrap();
     assert!(cli(dir, &["query", "//..."], true).contains("//pkg:copy"));
     let result = cli(dir, &["build", ":result"], true);
     assert_eq!(
@@ -156,7 +160,8 @@ fn tyle_archive_packages_generated_files_and_checks_the_layout() {
         let info = Rule::WriteFile {name:"info", out:"info.txt", content:ctx.target_arch};
         let file = ArchiveFile {path:"docs/info.txt", source:":info"};
         let pkg = Rule::Archive {name:"pkg", out:"sdk.zip", format:ArchiveFormat::Zip,
-            files:Array<ArchiveFile>(file), tree:Option<str>::None};
+            files:Array<ArchiveFile>(file), tree:Option<str>::None,
+            tree_prefix:Option<str>::None, prefix:Option<str>::None};
         return Array<Rule>(info, pkg);
     }"#;
     fs::write(&path, src).unwrap();
@@ -308,6 +313,44 @@ pub fn build(ctx: BuildContext) -> Array<Rule> {{ {body} }}
 }
 
 #[test]
+fn typed_builders_rebuild_options_for_40000_rules_at_the_default_heap_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("input"), "content").unwrap();
+    fs::write(
+        dir.join("BUILD.ts"),
+        r#"import { genRule } from "anvix/core";
+for (let i = 0; i < 40000; i++) {
+    const name = "r" + i;
+    genRule({ name, tool: "cp", args: ["{src:0}", "{out}"], srcs: ["input"], out: name });
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("BUILD.tyl"),
+        r#"fn make_rule(i: i64) -> Rule {
+    let name = "r${i}";
+    gen_rule_with(name, "cp", name, Array<Arg>(arg("{src:0}"), output_arg()),
+        gen_options().with_inputs(inputs().with_sources(Array<str>("input")))).rule
+}
+pub fn build(ctx: BuildContext) -> Array<Rule> {
+    return (0..40000).map(make_rule).collect();
+}
+"#,
+    )
+    .unwrap();
+    let ts = frontend(dir, &["plan", "//..."], true, Some("ts"));
+    let tyle = frontend(dir, &["plan", "//..."], true, Some("tyle"));
+    assert!(
+        ts == tyle,
+        "the 40,000-target plans differ between TS and Tyle"
+    );
+    let plan: serde_json::Value = serde_json::from_str(&tyle).unwrap();
+    assert_eq!(plan["nodes"].as_object().unwrap().len(), 40_000);
+}
+
+#[test]
 fn native_tyle_profile_is_opt_in_and_exported_in_trace() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
@@ -369,4 +412,236 @@ pub fn build(ctx: BuildContext) -> Array<Rule> {
         assert!(profile[field].as_u64().unwrap() > 0, "{field}: {profile}");
     }
     assert!(cli(dir, &["trace", "show"], true).contains("heap grew"));
+}
+
+#[test]
+fn local_rule_modules_share_sdk_types_and_report_source_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir_all(dir.join("rules/message")).unwrap();
+    fs::write(
+        dir.join("BUILD.tyl"),
+        r#"import "local/rules/message" as messages;
+pub fn build(ctx: BuildContext) -> Array<Rule> {
+    Array<Rule>(messages::message(ctx))
+}
+"#,
+    )
+    .unwrap();
+    let rule = dir.join("rules/message/format.tyl");
+    fs::write(
+        &rule,
+        r#"import "anvix";
+pub fn message(ctx: anvix::BuildContext) -> anvix::Rule {
+    anvix::Rule::WriteFile { name:"message", out:"message.txt", content:ctx.target_os }
+}
+"#,
+    )
+    .unwrap();
+    cli(dir, &["tyle", "check", "BUILD.tyl"], true);
+    let artifact = cli(dir, &["build", ":message"], true);
+    assert_eq!(
+        fs::read_to_string(artifact.trim().split_once(' ').unwrap().1).unwrap(),
+        anvix_runtime::target_parts(&anvix_runtime::host_triple()).0
+    );
+    fs::write(
+        &rule,
+        "pub fn broken() -> i64 {
+ return false;
+}
+",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("BUILD.tyl"),
+        r#"import "local/rules/message";
+pub fn build(ctx: BuildContext) -> Array<Rule> {
+    let x = message::broken();
+    Array<Rule>()
+}
+"#,
+    )
+    .unwrap();
+    let err = cli(dir, &["tyle", "check", "BUILD.tyl"], false);
+    assert!(err.contains("format.tyl:2:"), "{err}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn daemon_reanalyzes_transitive_module_edits_and_directory_membership() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir_all(dir.join("rules")).unwrap();
+    fs::create_dir_all(dir.join("values")).unwrap();
+    fs::write(
+        dir.join("BUILD.tyl"),
+        r#"import "local/rules";
+pub fn build(ctx: BuildContext) -> Array<Rule> { Array<Rule>(rules::message()) }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("rules/message.tyl"),
+        r#"import "anvix";
+import "local/values";
+pub fn message() -> anvix::Rule {
+    anvix::Rule::WriteFile { name:"message", out:"message.txt", content:values::value() }
+}
+"#,
+    )
+    .unwrap();
+    let content = dir.join("values/value.tyl");
+    let write = |value: &str| {
+        fs::write(
+            &content,
+            format!(r#"pub fn value() -> str {{ "{value}" }}"#),
+        )
+        .unwrap()
+    };
+    write("one");
+    let build = || {
+        let result = Command::new(env!("CARGO_BIN_EXE_anvix"))
+            .current_dir(dir)
+            .env("ANVIX_TRACE", "1")
+            .env_remove("ANVIX_CACHE_URL")
+            .args(["build", "--daemon", ":message"])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let artifact = String::from_utf8(result.stdout).unwrap();
+        fs::read_to_string(artifact.trim().split_once(' ').unwrap().1).unwrap()
+    };
+    let traced = |name: &str| {
+        let trace: serde_json::Value =
+            serde_json::from_str(&cli(dir, &["trace", "json"], true)).unwrap();
+        trace["traceEvents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["name"] == name)
+    };
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(build(), "one");
+    let status = || cli(dir, &["daemon", "status"], true);
+    let pid = status();
+    assert!(pid.starts_with("running"));
+    assert_eq!(build(), "one");
+    assert!(traced("graph reuse"));
+    write("two");
+    assert_eq!(build(), "two");
+    assert!(traced("graph analysis"));
+    assert!(traced("reuse imported syntax"));
+    let duplicate = dir.join("values/new.tyl");
+    fs::write(&duplicate, "pub fn value() -> str { \"duplicate\" }").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_anvix"))
+        .current_dir(dir)
+        .env("ANVIX_TRACE", "1")
+        .env_remove("ANVIX_CACHE_URL")
+        .args(["build", "--daemon", ":message"])
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        !result.status.success() && error.contains("duplicate declaration"),
+        "{error}"
+    );
+    fs::remove_file(duplicate).unwrap();
+    assert_eq!(build(), "two");
+    assert_eq!(cli(dir, &["daemon", "status"], true), pid);
+    cli(dir, &["daemon", "stop"], true);
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn tyle_sdk_cargo_and_linux_packaging_share_the_action_graph() {
+    if !Command::new("dpkg-deb")
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success())
+    {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname='probe'\nversion='0.1.0'\nedition='2024'\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/main.rs"),
+        r#"fn main(){println!("probe");} #[test] fn works(){}"#,
+    )
+    .unwrap();
+    fs::write(dir.join("build.rs"), r#"fn main(){assert_eq!(std::env::var("SDK_PROBE").unwrap(),"configured"); assert!(std::path::Path::new(&std::env::var("SDK_HEADER").unwrap()).is_file());}"#).unwrap();
+    fs::write(dir.join("BUILD.tyl"), r#"
+pub fn build(ctx: BuildContext) -> Array<Rule> {
+    let env = Array<EnvVar>(EnvVar {key:"SDK_PROBE", value:"configured"});
+    let sdk = gen_rule_with("native", "sh", "sdk/.ready", Array<Arg>(
+        arg("-c"), arg("tree=$(dirname \"$1\"); mkdir -p \"$tree/include\"; printf '%s' \"$SDK_PROBE\" > \"$tree/include/demo.h\"; touch \"$1\""),
+        arg("sdk"), output_arg()
+    ), gen_options().with_inputs(inputs().with_env(env)).with_publish(Array<str>("include")));
+    let marker = write_file("manifest", "manifest.txt", "manifest");
+    let configs = inputs().with_deps(Array<Artifact>(marker.artifact, sdk.artifact)).with_env(env)
+        .with_paths(Array<PathEnv>(paths_env("SDK_HEADER", Array<Artifact>(sdk.artifact), "/include/demo.h")));
+    let player = cargo_binary_with("player", "probe", "probe", cargo_options().with_inputs(configs).with_dep_info());
+    let test = cargo_test_with("check", "probe", configs, false);
+    let runtime = linux_app_with("runtime", player.artifact, "probe", linux_app_options().without_strict_libraries());
+    let portable = archive_tree_with("archive", "probe.tar.gz", ArchiveFormat::TarGz,
+        runtime.artifact, archive_layout().with_prefix("probe"));
+    let meta = deb_metadata("probe", "0.1.0", "Probe", "SDK integration probe").with_depends(Array<str>("libc6"));
+    let installer = deb_tree_with("deb", "probe.deb", runtime.artifact, meta, deb_layout().with_tree_prefix("opt/probe"));
+    let run = command_run_with("run-probe", "sh",
+        Array<Arg>(arg("-c"), arg("test \"$SDK_PROBE\" = configured && test -f \"$SDK_HEADER\"")), configs);
+    Array<Rule>(sdk.rule,marker.rule,player.rule,test,runtime.rule,portable.rule,installer.rule,run)
+}
+"#).unwrap();
+    cli(dir, &["test", ":check"], true);
+    cli(dir, &["run", "--no-daemon", ":run-probe"], true);
+    cli(
+        dir,
+        &["package", "--out-dir", "dist", ":archive", ":deb"],
+        true,
+    );
+    let file = fs::File::open(dir.join("dist/probe.tar.gz")).unwrap();
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
+    assert!(
+        tar.entries()
+            .unwrap()
+            .any(|entry| entry.unwrap().path().unwrap() == std::path::Path::new("probe/bin/probe"))
+    );
+    let output = Command::new("dpkg-deb")
+        .args(["-c"])
+        .arg(dir.join("dist/probe.deb"))
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("./opt/probe/bin/probe"));
+    assert!(dir.join("dist/probe.deb.sha256").is_file());
+}
+
+#[test]
+fn typed_artifact_arguments_reject_raw_labels_and_missing_environment_dependencies() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let file = dir.join("BUILD.tyl");
+    fs::write(
+        &file,
+        r#"pub fn build(ctx: BuildContext)->Array<Rule> {
+        Array<Rule>(command_run("run", "cat", Array<Arg>(input(":data"))))
+    }"#,
+    )
+    .unwrap();
+    assert!(cli(dir, &["tyle", "check", "BUILD.tyl"], false).contains("BUILD.tyl:"));
+    fs::write(&file, r#"pub fn build(ctx: BuildContext)->Array<Rule> {
+        let data = write_file("data", "data.txt", "sample");
+        let config = inputs().with_paths(Array<PathEnv>(paths_env("PATH_TO_DATA", Array<Artifact>(data.artifact), "")));
+        Array<Rule>(data.rule, command_run_with("run", "cat", Array<Arg>(), config))
+    }"#).unwrap();
+    assert!(cli(dir, &["plan", ":run"], false).contains("references undeclared artifact :data"));
 }
