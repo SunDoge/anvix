@@ -1,0 +1,4 @@
+# Anvix uses a pinned nightly toolchain. Fetch Git dependencies at their
+# locked revisions without downloading the full repository history.
+[unstable]
+git = "shallow-deps"
