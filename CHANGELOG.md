@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0](https://github.com/SunDoge/anvix/compare/v0.3.1...v0.4.0) - 2026-12-18
+
+### Added
+
+- *(tyle)* maintain dual build frontends and profile native rule loading
+- *(repo)* pin local Git and Cargo revisions and publish in dependency order
+- *(tyle)* build release archives with typed Tyle rules
+- *(tyle)* evaluate typed BUILD.tyl rules in the build graph
+- *(vendor)* save and restore Git revisions across workspaces
+- *(tyle)* embed Tyle compiler and support local development
+- *(vendor)* support editable Git dependencies and SSH push URLs
+- *(native)* support verified prebuilt SDKs and cross-platform runtime packaging
+- *(sdk)* add SHA-256 and SHA-512 and support byte views in hash helpers
+- *(cli)* audit unsafe Bash targets and their dependencies
+
+### Other
+
+- *(cli)* represent target actions with bitflags
+- *(cli)* [**breaking**] rename vendor to repo for multi-repository development
+- *(native)* simplify runtime inspection and SDK extraction
+
 ## [0.3.1](https://github.com/SunDoge/anvix/compare/v0.3.0...v0.3.1) - 2026-12-16
 
 ### Added
