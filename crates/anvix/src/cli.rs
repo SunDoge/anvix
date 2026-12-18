@@ -560,8 +560,22 @@ fn ids<T>(_: &T, _: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {
 // Complete from successful graph analyses only. Tab must never evaluate a
 // project's scripts, start its toolchain or take the workspace lock.
 const INDEX: &str = ".anvix/completions-v3";
-#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-struct Actions {
+bitflags::bitflags! {
+    #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    #[serde(from = "ActionFields", into = "ActionFields")]
+    struct Actions: u8 {
+        const BUILD   = 1 << 0;
+        const RUN     = 1 << 1;
+        const TEST    = 1 << 2;
+        const CC      = 1 << 3;
+        const PACKAGE = 1 << 4;
+        const DEPLOY  = 1 << 5;
+    }
+}
+
+// Used by both the v3 completion index and query --json.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ActionFields {
     build: bool,
     run: bool,
     test: bool,
@@ -570,6 +584,33 @@ struct Actions {
     package: bool,
     deploy: bool,
 }
+
+impl From<ActionFields> for Actions {
+    fn from(fields: ActionFields) -> Self {
+        let mut actions = Self::empty();
+        actions.set(Self::BUILD, fields.build);
+        actions.set(Self::RUN, fields.run);
+        actions.set(Self::TEST, fields.test);
+        actions.set(Self::CC, fields.cc);
+        actions.set(Self::PACKAGE, fields.package);
+        actions.set(Self::DEPLOY, fields.deploy);
+        actions
+    }
+}
+
+impl From<Actions> for ActionFields {
+    fn from(actions: Actions) -> Self {
+        Self {
+            build: actions.contains(Actions::BUILD),
+            run: actions.contains(Actions::RUN),
+            test: actions.contains(Actions::TEST),
+            cc: actions.contains(Actions::CC),
+            package: actions.contains(Actions::PACKAGE),
+            deploy: actions.contains(Actions::DEPLOY),
+        }
+    }
+}
+
 type Index = BTreeMap<String, Actions>;
 fn labels(dir: &Path) -> Index {
     let path = dir.join(INDEX);
@@ -598,7 +639,7 @@ pub fn index(
     if !full {
         for (label, actions) in &old {
             if !packages.contains(crate::graph::package(label)) {
-                names.insert(label.clone(), actions.clone());
+                names.insert(label.clone(), *actions);
             }
         }
     }
@@ -663,18 +704,19 @@ fn targets<T>(_: &T, ctx: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {
     if op != "run" {
         names.extend([":all".to_owned(), "//...".to_owned()]);
     }
+    let required = match op {
+        "build" | "watch" => Actions::BUILD,
+        "test" => Actions::TEST,
+        "package" => Actions::PACKAGE,
+        "deploy" | "status" | "logs" | "start" | "stop" | "restart" | "history" | "rollback" => {
+            Actions::DEPLOY
+        }
+        "run" => Actions::RUN,
+        "compdb" => Actions::CC,
+        _ => Actions::empty(),
+    };
     for (label, actions) in labels(dir) {
-        let include = match op {
-            "build" | "watch" => actions.build,
-            "test" => actions.test,
-            "package" => actions.package,
-            "deploy" | "status" | "logs" | "start" | "stop" | "restart" | "history"
-            | "rollback" => actions.deploy,
-            "run" => actions.run,
-            "compdb" => actions.cc,
-            _ => true,
-        };
-        if !include {
+        if !actions.contains(required) {
             continue;
         }
         if let Some(local) = label.strip_prefix("//:") {
@@ -717,7 +759,7 @@ fn actions(rule: &crate::graph::Rule) -> Actions {
     use crate::graph::Kind;
     let kind = &rule.kind;
     let test = kind.is_test() || matches!(kind, Kind::JsTask(_) if rule.name=="test");
-    Actions {
+    ActionFields {
         build: !kind.service()
             && !test
             && !matches!(
@@ -730,6 +772,7 @@ fn actions(rule: &crate::graph::Rule) -> Actions {
         package: kind.is_package(),
         deploy: kind.is_deployment(),
     }
+    .into()
 }
 
 #[derive(Default)]
@@ -810,9 +853,9 @@ pub fn query(
         let kind = rule.kind.tag();
         let matches = match filter {
             None => true,
-            Some("build") => actions.build,
-            Some("run") => actions.run,
-            Some("test") => actions.test,
+            Some("build") => actions.contains(Actions::BUILD),
+            Some("run") => actions.contains(Actions::RUN),
+            Some("test") => actions.contains(Actions::TEST),
             Some(other) => other == kind,
         };
         if !matches {

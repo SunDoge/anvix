@@ -18,6 +18,7 @@ globset = "0.4"
 rayon = "1.11"
 serde = { version = "1", features = ["derive"] }
 blake3 = "1.8"
+bitflags = "2"
 tempfile = "3"
 allocative = { git = "https://github.com/facebook/buck2", rev = "7e13feff11289c4564c0d6b23649c09227af1bd0" }
 tokio = { version = "1", features = ["rt", "sync", "time", "fs", "io-util", "net"] }
