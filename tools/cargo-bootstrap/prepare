@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+cd "$root"
+
+# The bootstrap is an independent Cargo workspace. Copy its lock to local
+# state so a workspace version bump can update path package versions without
+# modifying either tracked lockfile.
+bootstrap=.anvix/cargo-bootstrap
+mkdir -p "$bootstrap/src"
+for file in Cargo.toml Cargo.lock src/main.rs; do
+    if [ ! -f "$bootstrap/$file" ] || ! cmp -s "tools/cargo-bootstrap/$file" "$bootstrap/$file"; then
+        temporary=$(mktemp "$bootstrap/.input.XXXXXX")
+        cp "tools/cargo-bootstrap/$file" "$temporary"
+        mv "$temporary" "$bootstrap/$file"
+    fi
+done
+if [ "${ANVIX_OFFLINE:-0}" = 1 ]; then
+    export CARGO_NET_OFFLINE=true
+fi
+cargo run --quiet --manifest-path "$bootstrap/Cargo.toml"

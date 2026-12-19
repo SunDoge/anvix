@@ -22,6 +22,15 @@ The [root build file](https://github.com/SunDoge/anvix/blob/main/BUILD.ts) manag
 
 For the CLI alone, run `./anvix build :anvix`. The full `./anvix build` also packages the runtime, builds documentation and checks benchmark scripts. Install mise first so Anvix can provision Bun as pinned in [WORKSPACE.ts](https://github.com/SunDoge/anvix/blob/main/WORKSPACE.ts). The `rust-toolchain.toml` file lets rustup select the same Rust version during bootstrap.
 
+The launcher and CI prepare a Cargo directory source for Buck2 before compiling
+Anvix. The independent bootstrap reads the pinned Git source and package names
+from `Cargo.lock`, fetches just the required crate directories through Anvix's
+shared partial Git cache, and generates Cargo-compatible manifests and per-file
+checksums under `.anvix/cargo-sources/`. Cargo retains the original Git source
+and revision in the lockfile. For direct Cargo commands, run
+`./tools/cargo-bootstrap/prepare` once first. A clean checkout without a prepared
+directory source can still use Cargo's own shallow Git fetch.
+
 ## Develop with Tyle
 
 A normal Cargo build fetches Tyle over HTTPS at the commit recorded in `Cargo.lock`. It works without an existing Anvix binary or a local Tyle checkout. To compile Anvix against local Tyle changes, opt into the Cargo patch below. The separate lockfile keeps local paths out of the release lock.

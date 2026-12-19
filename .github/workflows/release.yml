@@ -26,6 +26,9 @@ jobs:
         with:
           cache: false
           build-warnings: warn
+      - &prepare-cargo-sources
+        name: Prepare sparse Cargo Git sources
+        run: ./tools/cargo-bootstrap/prepare
       # The static musl build hits a stack limit parsing the changelog template.
       - &install-release-plz
         name: Install release-plz (Linux GNU)
@@ -93,6 +96,7 @@ jobs:
     steps:
       - *checkout
       - *rust
+      - *prepare-cargo-sources
       - *install-release-plz
       - *git-config
       - name: Create or update the release PR

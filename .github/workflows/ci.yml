@@ -32,6 +32,13 @@ jobs:
           components: rustfmt, clippy
           build-warnings: warn
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+      - &prepare-cargo-sources
+        name: Prepare sparse Cargo Git sources
+        run: |
+          ./tools/cargo-bootstrap/prepare
+          cargo metadata --locked --format-version 1 |
+            jq -e '[.packages[] | select((.source // "") | startswith("git+https://github.com/facebook/buck2?"))] |
+              length > 0 and all(.manifest_path | contains("/.anvix/cargo-sources/"))'
       - name: Check workspace versions
         run: |
           cargo metadata --locked --no-deps --format-version 1 |
@@ -39,6 +46,8 @@ jobs:
       # Match :fmt and :lint without bootstrapping a second release CLI.
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --locked --all-targets -- -D warnings
+      - run: cargo fmt --manifest-path tools/cargo-bootstrap/Cargo.toml -- --check
+      - run: cargo test --manifest-path .anvix/cargo-bootstrap/Cargo.toml --locked
 
   check:
     runs-on: ubuntu-24.04
@@ -48,6 +57,7 @@ jobs:
     steps:
       - *checkout
       - *rust
+      - *prepare-cargo-sources
       - name: Build the candidate CLI
         run: cargo build --locked --release --target-dir target
       - name: Type-check build files
@@ -104,7 +114,13 @@ jobs:
           mapfile -t packages < <(jq -r '.packages[] | "-p" + .name' <<< "$metadata")
           test "${#packages[@]}" -gt 0
           cargo clean --release --target-dir target "${packages[@]}"
-          (cd .baseline && cargo build --locked --release --target-dir "$GITHUB_WORKSPACE/target")
+          (
+            cd .baseline
+            if [[ -f tools/cargo-bootstrap/Cargo.toml ]]; then
+              ./tools/cargo-bootstrap/prepare
+            fi
+            cargo build --locked --release --target-dir "$GITHUB_WORKSPACE/target"
+          )
           mv target/release/anvix "$RUNNER_TEMP/anvix-base"
           mv "$RUNNER_TEMP/anvix-candidate" target/release/anvix
       - name: Measure build performance and check invalidation

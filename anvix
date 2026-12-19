@@ -2,6 +2,21 @@
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 if ! command -v cargo >/dev/null; then export PATH="$HOME/.cargo/bin:$PATH"; fi
+# Prepare the sparse directory source before invoking Cargo or Anvix.
+# Keep the warm launcher path to filesystem checks only.
+sources="$root/.anvix/cargo-sources"
+ready="$sources/ready"
+helper="$root/tools/cargo-bootstrap"
+source_key=$(cat "$ready" 2>/dev/null || true)
+if [ ! -f "$ready" ] || [ ! -f "$sources/config.toml" ] ||
+   [ -z "$source_key" ] || [ ! -d "$sources/$source_key" ] ||
+   [ "$root/Cargo.lock" -nt "$ready" ] ||
+   [ "$helper/src/main.rs" -nt "$ready" ] ||
+   [ "$helper/Cargo.lock" -nt "$ready" ] ||
+   [ "$helper/Cargo.toml" -nt "$ready" ] ||
+   [ "$helper/prepare" -nt "$ready" ]; then
+    "$helper/prepare"
+fi
 # Cargo provides the first executable only. Subsequent builds are targets
 # declared in BUILD.ts. Re-bootstrap explicitly after incompatible SDK edits.
 if [ ! -x "$root/target/release/anvix" ] || [ "${ANVIX_BOOTSTRAP:-0}" = 1 ]; then

@@ -22,6 +22,13 @@ title: 从源码构建 Anvix
 
 只构建 CLI 时，用 `./anvix build :anvix` 即可。直接运行 `./anvix build` 还会生成运行包、构建文档站并检查基准脚本。请先安装 mise，Anvix 会按 [WORKSPACE.ts](https://github.com/SunDoge/anvix/blob/main/WORKSPACE.ts) 指定的版本准备 Bun。保留 `rust-toolchain.toml` 是为了让 rustup 在首次编译 CLI 时就能选择相同的 Rust 版本。
 
+启动脚本和 CI 会在编译 Anvix 前由一个独立的引导工具准备 Buck2 的 Cargo 目录源。
+工具读取 `Cargo.lock` 中的 Git revision 和 crate 列表，通过 Anvix 的共享部分 Git
+缓存只拉取所需目录，并在 `.anvix/cargo-sources/` 生成 Cargo 兼容的清单和文件校验和。
+Cargo 锁文件中的原始 Git source 和 revision 保持一致。直接运行 Cargo 前可以先执行一次
+`./tools/cargo-bootstrap/prepare`。尚未准备目录源的全新 checkout 仍可使用 Cargo 自身的
+浅拉取能力。
+
 ## 联调 Tyle
 
 常规 Cargo 构建通过 HTTPS 获取 `Cargo.lock` 锁定的 Tyle 提交，无需预装 Anvix 或预先检出源码。要用本地修改的 Tyle 编译 Anvix，显式启用下面的 Cargo 补丁配置。独立锁文件可避免本地路径影响发布构建。

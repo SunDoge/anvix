@@ -103,6 +103,7 @@ fn configuration(state: &mut incremental::Snapshot, dir: &Path) -> Option<()> {
         for file in [
             ".cargo/config",
             ".cargo/config.toml",
+            ".anvix/cargo-sources/config.toml",
             "rust-toolchain",
             "rust-toolchain.toml",
             ".mise.toml",
