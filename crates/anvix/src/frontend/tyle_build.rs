@@ -743,7 +743,7 @@ fn compile_project(project: &mut tyle::Project, path: &Path) -> Result<(Module, 
 fn entry<'a>(module: &Module) -> Result<tyle::Callback<(BuildContext,), Vec<Rule<'a>>>> {
     module
         .function("build")
-        .context("expected pub fn build(ctx: BuildContext) -> Array<Rule>")
+        .context("expected pub fn build(ctx: BuildContext) -> Vec<Rule>")
 }
 
 pub fn command(command: TyleCommand) -> Result<()> {

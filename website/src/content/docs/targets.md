@@ -25,13 +25,13 @@ title: 目标、标签与规则
 每个包可以单独使用一份 `BUILD.tyl`。Anvix 提供类型声明，检查公开入口的签名，然后在有执行预算的 VM 中调用入口，不授权宿主导入。返回的规则进入与 TypeScript 相同的构建图，两种语言可以通过标签互相引用。同一个包可同时保留两种构建文件，默认选择 `BUILD.ts`。设置 `ANVIX_FRONTEND=tyle` 可选择 `BUILD.tyl`，也可以用 `ANVIX_FRONTEND=ts` 显式选择 TypeScript。只有一种构建文件的包始终使用该文件。每次只检查并执行选中的入口，出错时直接停止。
 
 ```rust
-pub fn build(ctx: BuildContext) -> Array<Rule> {
+pub fn build(ctx: BuildContext) -> Vec<Rule> {
     let info = Rule::WriteFile {
         name: "info",
         out: "target.txt",
         content: ctx.target,
     };
-    return Array<Rule>(info, Rule::Alias { name: "default", actual: ":info" });
+    return Vec<Rule>(info, Rule::Alias { name: "default", actual: ":info" });
 }
 ```
 
@@ -61,8 +61,8 @@ pub fn greeting() -> anvix::Rule {
 ```tyle
 // BUILD.tyl
 import "local/rules/messages";
-pub fn build(ctx: BuildContext) -> Array<Rule> {
-    Array<Rule>(messages::greeting())
+pub fn build(ctx: BuildContext) -> Vec<Rule> {
+    Vec<Rule>(messages::greeting())
 }
 ```
 
@@ -73,14 +73,23 @@ Anvix 会跟踪本地导入读取的文件和目录。修改、添加或删除�
 构造函数提供默认选项。声明一个产物后，返回它的 `rule` 以注册目标，用 `artifact` 引用它的输出。 需要字符串标签时，用 `artifact_label(value)`。命令参数中的 `input()` 会把产物加入依赖，`output_arg()` 指向当前规则的输出。
 
 ```tyle
-pub fn build(ctx: BuildContext) -> Array<Rule> {
+pub fn build(ctx: BuildContext) -> Vec<Rule> {
     let data = write_file("data", "data.txt", "hello");
-    let copy = gen_rule("copy", "cp", "copy.txt", Array<Arg>(input(data.artifact), output_arg()));
-    Array<Rule>(data.rule, copy.rule)
+    let copy = gen_rule("copy", "cp", "copy.txt", Vec<Arg>(input(data.artifact), output_arg()));
+    Vec<Rule>(data.rule, copy.rule)
 }
 ```
 
-使用 `gen_rule_with`、`cargo_binary_with`、`archive_tree_with` 等构造函数按需覆盖默认值。`paths_env` 用类型化产物生成库搜索路径，增删或调整依赖时无需手工维护参数序号。在编辑器中可补全 SDK 构造函数、`Arg::…` 枚举成员和构造器链上的选项方法。
+Tyle 0.2 支持类型化的可选参数默认值，动态集合使用 `Vec<T>`。可以通过具名参数和推断结构体字面量直接覆盖指定字段：
+
+```tyle
+let copy = gen_rule("copy", "cp", "copy.txt", [arg("{src:0}"), output_arg()],
+    options: .{ inputs: .{ sources: ["input.txt"] } });
+let app = cargo_binary("app", "app", "app",
+    options: .{ inputs: .{}, builder: .Cargo, locked: true });
+```
+
+已有的 `gen_rule_with`、`cargo_binary_with`、`archive_tree_with` 构造器仍可按需覆盖默认值。`paths_env` 用类型化产物生成库搜索路径，增删或调整依赖时无需手工维护参数序号。在编辑器中可补全 SDK 构造函数、`Arg::…` 枚举成员和构造器链上的选项方法。
 
 ### 构建和打包 Linux 应用
 
@@ -103,7 +112,7 @@ ANVIX_FRONTEND=tyle ./anvix build :anvix
 
 设置 `ANVIX_FRONTEND=tyle ANVIX_TYLE_PROFILE=1` 可将原生 profiler 的统计写入构建 trace。`anvix trace show` 会显示 VM 和绑定耗时，以及堆扩容的次数、字节数与耗时。用 `anvix trace json` 读取原始计数。Profiler 默认关闭，开启时需要启用 trace 记录。
 
-批量生成规则时，使用 `(0..count).map(make_rule).collect()` 按顺序构造 `Array<Rule>`。循环反复调用 `push` 会为每次追加复制数组前缀。
+批量生成规则时，使用 `(0..count).map(make_rule).collect()` 按顺序构造 `Vec<Rule>`。循环反复调用 `push` 会为每次追加复制数组前缀。
 
 归档格式可选 `ArchiveFormat::TarGz`、`TarXz` 或 `Zip`。每个 `ArchiveFile` 把源文件或目标标签映射到包内相对路径。只打包指定文件时，设置 `tree: Option<str>::None`。设置 `Option<str>::Some(label)` 会额外收集生成的标记文件所在目录中的其他文件。若可执行文件本身就是标记文件，需要单独将它列入 `files`。
 

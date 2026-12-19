@@ -44,24 +44,32 @@ pub(super) struct PathEnv<'a> {
 
 #[derive(Tyle)]
 pub(super) struct Inputs<'a> {
+    #[tyle(default = [])]
     pub(super) sources: Vec<String>,
+    #[tyle(default = [])]
     pub(super) deps: Vec<Artifact<'a>>,
+    #[tyle(default = [])]
     pub(super) env: Vec<EnvVar<'a>>,
+    #[tyle(default = [])]
     pub(super) paths: Vec<PathEnv<'a>>,
 }
 
 #[derive(Tyle)]
 pub(super) struct GenOptions<'a> {
     pub(super) inputs: Inputs<'a>,
+    #[tyle(default = [])]
     pub(super) publish: Vec<String>,
+    #[tyle(default = false)]
     pub(super) package: bool,
 }
 
 #[derive(Tyle)]
 pub(super) struct CargoOptions<'a> {
     pub(super) inputs: Inputs<'a>,
+    #[tyle(default = false)]
     pub(super) locked: bool,
     pub(super) builder: CargoBuilder<'a>,
+    #[tyle(default = None)]
     pub(super) freshness: Option<CargoFreshness>,
 }
 

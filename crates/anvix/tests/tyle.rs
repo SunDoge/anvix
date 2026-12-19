@@ -67,13 +67,13 @@ fn build_entry_is_checked_before_evaluation_and_errors_use_original_positions() 
     assert!(cli(dir, &["check"], false).contains("expected pub fn build"));
     fs::write(
         &script,
-        "pub fn build(ctx: BuildContext) -> Array<Rule> {\n return true;\n}",
+        "pub fn build(ctx: BuildContext) -> Vec<Rule> {\n return true;\n}",
     )
     .unwrap();
     assert!(cli(dir, &["check"], false).contains("BUILD.tyl:2:"));
     fs::write(
         &script,
-        "pub fn build(ctx: BuildContext) -> Array<Rule> { let x=1/0; return Array<Rule>(); }",
+        "pub fn build(ctx: BuildContext) -> Vec<Rule> { let x=1/0; return Vec<Rule>(); }",
     )
     .unwrap();
     cli(dir, &["tyle", "check", "BUILD.tyl"], true);
@@ -121,10 +121,10 @@ alias({name:"result",actual:"//pkg:copy"});"#,
     fs::write(dir.join("data"), "mixed").unwrap();
     fs::write(
         dir.join("pkg/BUILD.tyl"),
-        r#"pub fn build(ctx: BuildContext) -> Array<Rule> {
+        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
         let alias = Rule::Alias { name:"in", actual:"//:input" };
-        let copy = gen_rule("copy", "cp", "out", Array<Arg>(input(artifact(":in")), output_arg()));
-        return Array<Rule>(alias, copy.rule);
+        let copy = gen_rule("copy", "cp", "out", Vec<Arg>(input(artifact(":in")), output_arg()));
+        return Vec<Rule>(alias, copy.rule);
     }"#,
     )
     .unwrap();
@@ -143,8 +143,8 @@ fn explicit_tyle_build_takes_precedence_over_cargo_discovery() {
     fs::write(dir.join("Cargo.toml"), "invalid manifest").unwrap();
     fs::write(
         dir.join("BUILD.tyl"),
-        r#"pub fn build(ctx: BuildContext) -> Array<Rule> {
-        return Array<Rule>(Rule::WriteFile {name:"platform",out:"target.txt",content:ctx.target});
+        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
+        return Vec<Rule>(Rule::WriteFile {name:"platform",out:"target.txt",content:ctx.target});
     }"#,
     )
     .unwrap();
@@ -156,13 +156,13 @@ fn tyle_archive_packages_generated_files_and_checks_the_layout() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let path = dir.join("BUILD.tyl");
-    let src = r#"pub fn build(ctx: BuildContext) -> Array<Rule> {
+    let src = r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
         let info = Rule::WriteFile {name:"info", out:"info.txt", content:ctx.target_arch};
         let file = ArchiveFile {path:"docs/info.txt", source:":info"};
         let pkg = Rule::Archive {name:"pkg", out:"sdk.zip", format:ArchiveFormat::Zip,
-            files:Array<ArchiveFile>(file), tree:Option<str>::None,
+            files:Vec<ArchiveFile>(file), tree:Option<str>::None,
             tree_prefix:Option<str>::None, prefix:Option<str>::None};
-        return Array<Rule>(info, pkg);
+        return Vec<Rule>(info, pkg);
     }"#;
     fs::write(&path, src).unwrap();
     cli(dir, &["package", "--out-dir", "out", ":pkg"], true);
@@ -232,8 +232,8 @@ genRule({name:"item", tool:"cp", args:["{src:0}","{out}"], srcs:["data"], out:"i
     fs::write(dir.join("data"), "ts").unwrap();
     fs::write(
         &tyl,
-        r#"pub fn build(ctx: BuildContext) -> Array<Rule> {
-        Array<Rule>(Rule::WriteFile {name:"item",out:"item",content:"tyle"})
+        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
+        Vec<Rule>(Rule::WriteFile {name:"item",out:"item",content:"tyle"})
     }"#,
     )
     .unwrap();
@@ -259,8 +259,8 @@ fn embedded_rule_tests_report_false_and_traps_and_filter_cases() {
     fs::write(
         dir.join("BUILD.tyl"),
         r#"
-pub fn build(ctx: BuildContext) -> Array<Rule> {
-    Array<Rule>(Rule::RuleTest { name:"cases" })
+pub fn build(ctx: BuildContext) -> Vec<Rule> {
+    Vec<Rule>(Rule::RuleTest { name:"cases" })
 }
 #[test] fn success() -> bool { true }
 #[test] fn negative() -> bool { false }
@@ -281,7 +281,7 @@ fn plans_large_generated_tyle_build_graphs() {
     let build = dir.join("BUILD.tyl");
     for (body, count) in [
         (
-            r#"let mut rules = Array<Rule>();
+            r#"let mut rules = Vec<Rule>();
             for i in 0..1000 { rules = rules.push(rule(i)); }
             return rules;"#,
             1000,
@@ -296,7 +296,7 @@ fn rule(i: i64) -> Rule {{
     let name = "r${{i}}";
     Rule::WriteFile {{ name:name, out:name, content:"generated" }}
 }}
-pub fn build(ctx: BuildContext) -> Array<Rule> {{ {body} }}
+pub fn build(ctx: BuildContext) -> Vec<Rule> {{ {body} }}
 "#
             ),
         )
@@ -331,10 +331,10 @@ for (let i = 0; i < 40000; i++) {
         dir.join("BUILD.tyl"),
         r#"fn make_rule(i: i64) -> Rule {
     let name = "r${i}";
-    gen_rule_with(name, "cp", name, Array<Arg>(arg("{src:0}"), output_arg()),
-        gen_options().with_inputs(inputs().with_sources(Array<str>("input")))).rule
+    gen_rule_with(name, "cp", name, Vec<Arg>(arg("{src:0}"), output_arg()),
+        gen_options().with_inputs(inputs().with_sources(Vec<str>("input")))).rule
 }
-pub fn build(ctx: BuildContext) -> Array<Rule> {
+pub fn build(ctx: BuildContext) -> Vec<Rule> {
     return (0..40000).map(make_rule).collect();
 }
 "#,
@@ -348,6 +348,24 @@ pub fn build(ctx: BuildContext) -> Array<Rule> {
     );
     let plan: serde_json::Value = serde_json::from_str(&tyle).unwrap();
     assert_eq!(plan["nodes"].as_object().unwrap().len(), 40_000);
+    fs::write(
+        dir.join("BUILD.tyl"),
+        r#"fn make_rule(i: i64) -> Rule {
+    let name = "r${i}";
+    gen_rule(name, "cp", name, [arg("{src:0}"), output_arg()],
+        options: .{ inputs: .{ sources: ["input"] } }).rule
+}
+pub fn build(ctx: BuildContext) -> Vec<Rule> {
+    return (0..40000).map(make_rule).collect();
+}
+"#,
+    )
+    .unwrap();
+    let defaults = frontend(dir, &["plan", "//..."], true, Some("tyle"));
+    assert!(
+        ts == defaults,
+        "the default-field SDK changes the build plan"
+    );
 }
 
 #[test]
@@ -361,7 +379,7 @@ fn rule(i: i64) -> Rule {
     let name = "r${i}";
     Rule::WriteFile { name:name, out:name, content:"generated" }
 }
-pub fn build(ctx: BuildContext) -> Array<Rule> {
+pub fn build(ctx: BuildContext) -> Vec<Rule> {
     return (0..40000).map(rule).collect();
 }
 "#,
@@ -422,8 +440,8 @@ fn local_rule_modules_share_sdk_types_and_report_source_paths() {
     fs::write(
         dir.join("BUILD.tyl"),
         r#"import "local/rules/message" as messages;
-pub fn build(ctx: BuildContext) -> Array<Rule> {
-    Array<Rule>(messages::message(ctx))
+pub fn build(ctx: BuildContext) -> Vec<Rule> {
+    Vec<Rule>(messages::message(ctx))
 }
 "#,
     )
@@ -455,9 +473,9 @@ pub fn message(ctx: anvix::BuildContext) -> anvix::Rule {
     fs::write(
         dir.join("BUILD.tyl"),
         r#"import "local/rules/message";
-pub fn build(ctx: BuildContext) -> Array<Rule> {
+pub fn build(ctx: BuildContext) -> Vec<Rule> {
     let x = message::broken();
-    Array<Rule>()
+    Vec<Rule>()
 }
 "#,
     )
@@ -476,7 +494,7 @@ fn daemon_reanalyzes_transitive_module_edits_and_directory_membership() {
     fs::write(
         dir.join("BUILD.tyl"),
         r#"import "local/rules";
-pub fn build(ctx: BuildContext) -> Array<Rule> { Array<Rule>(rules::message()) }
+pub fn build(ctx: BuildContext) -> Vec<Rule> { Vec<Rule>(rules::message()) }
 "#,
     )
     .unwrap();
@@ -580,25 +598,28 @@ fn tyle_sdk_cargo_and_linux_packaging_share_the_action_graph() {
     .unwrap();
     fs::write(dir.join("build.rs"), r#"fn main(){assert_eq!(std::env::var("SDK_PROBE").unwrap(),"configured"); assert!(std::path::Path::new(&std::env::var("SDK_HEADER").unwrap()).is_file());}"#).unwrap();
     fs::write(dir.join("BUILD.tyl"), r#"
-pub fn build(ctx: BuildContext) -> Array<Rule> {
-    let env = Array<EnvVar>(EnvVar {key:"SDK_PROBE", value:"configured"});
-    let sdk = gen_rule_with("native", "sh", "sdk/.ready", Array<Arg>(
+pub fn build(ctx: BuildContext) -> Vec<Rule> {
+    let env = Vec<EnvVar>(EnvVar {key:"SDK_PROBE", value:"configured"});
+    let sdk = gen_rule_with("native", "sh", "sdk/.ready", Vec<Arg>(
         arg("-c"), arg("tree=$(dirname \"$1\"); mkdir -p \"$tree/include\"; printf '%s' \"$SDK_PROBE\" > \"$tree/include/demo.h\"; touch \"$1\""),
         arg("sdk"), output_arg()
-    ), gen_options().with_inputs(inputs().with_env(env)).with_publish(Array<str>("include")));
+    ), gen_options().with_inputs(inputs().with_env(env)).with_publish(Vec<str>("include")));
     let marker = write_file("manifest", "manifest.txt", "manifest");
-    let configs = inputs().with_deps(Array<Artifact>(marker.artifact, sdk.artifact)).with_env(env)
-        .with_paths(Array<PathEnv>(paths_env("SDK_HEADER", Array<Artifact>(sdk.artifact), "/include/demo.h")));
-    let player = cargo_binary_with("player", "probe", "probe", cargo_options().with_inputs(configs).with_dep_info());
-    let test = cargo_test_with("check", "probe", configs, false);
-    let runtime = linux_app_with("runtime", player.artifact, "probe", linux_app_options().without_strict_libraries());
-    let portable = archive_tree_with("archive", "probe.tar.gz", ArchiveFormat::TarGz,
-        runtime.artifact, archive_layout().with_prefix("probe"));
-    let meta = deb_metadata("probe", "0.1.0", "Probe", "SDK integration probe").with_depends(Array<str>("libc6"));
-    let installer = deb_tree_with("deb", "probe.deb", runtime.artifact, meta, deb_layout().with_tree_prefix("opt/probe"));
+    let configs = inputs().with_deps(Vec<Artifact>(marker.artifact, sdk.artifact)).with_env(env)
+        .with_paths(Vec<PathEnv>(paths_env("SDK_HEADER", Vec<Artifact>(sdk.artifact), "/include/demo.h")));
+    let player = cargo_binary("player", "probe", "probe",
+        options: .{ inputs: configs, builder: .Cargo, freshness: .Some(.DepInfo) });
+    let test = cargo_test("check", "probe", config: configs);
+    let runtime = linux_app("runtime", player.artifact, "probe", options: .{ strict: false });
+    let portable = archive_tree("archive", "probe.tar.gz", ArchiveFormat::TarGz,
+        runtime.artifact, layout: .{ prefix: .Some("probe") });
+    let meta = DebMetadata { package: "probe", version: "0.1.0", maintainer: "Probe",
+        description: "SDK integration probe", depends: ["libc6"] };
+    let installer = deb_tree("deb", "probe.deb", runtime.artifact, meta,
+        layout: .{ tree_prefix: .Some("opt/probe") });
     let run = command_run_with("run-probe", "sh",
-        Array<Arg>(arg("-c"), arg("test \"$SDK_PROBE\" = configured && test -f \"$SDK_HEADER\"")), configs);
-    Array<Rule>(sdk.rule,marker.rule,player.rule,test,runtime.rule,portable.rule,installer.rule,run)
+        Vec<Arg>(arg("-c"), arg("test \"$SDK_PROBE\" = configured && test -f \"$SDK_HEADER\"")), configs);
+    Vec<Rule>(sdk.rule,marker.rule,player.rule,test,runtime.rule,portable.rule,installer.rule,run)
 }
 "#).unwrap();
     cli(dir, &["test", ":check"], true);
@@ -632,16 +653,16 @@ fn typed_artifact_arguments_reject_raw_labels_and_missing_environment_dependenci
     let file = dir.join("BUILD.tyl");
     fs::write(
         &file,
-        r#"pub fn build(ctx: BuildContext)->Array<Rule> {
-        Array<Rule>(command_run("run", "cat", Array<Arg>(input(":data"))))
+        r#"pub fn build(ctx: BuildContext)->Vec<Rule> {
+        Vec<Rule>(command_run("run", "cat", Vec<Arg>(input(":data"))))
     }"#,
     )
     .unwrap();
     assert!(cli(dir, &["tyle", "check", "BUILD.tyl"], false).contains("BUILD.tyl:"));
-    fs::write(&file, r#"pub fn build(ctx: BuildContext)->Array<Rule> {
+    fs::write(&file, r#"pub fn build(ctx: BuildContext)->Vec<Rule> {
         let data = write_file("data", "data.txt", "sample");
-        let config = inputs().with_paths(Array<PathEnv>(paths_env("PATH_TO_DATA", Array<Artifact>(data.artifact), "")));
-        Array<Rule>(data.rule, command_run_with("run", "cat", Array<Arg>(), config))
+        let config = inputs().with_paths(Vec<PathEnv>(paths_env("PATH_TO_DATA", Vec<Artifact>(data.artifact), "")));
+        Vec<Rule>(data.rule, command_run_with("run", "cat", Vec<Arg>(), config))
     }"#).unwrap();
     assert!(cli(dir, &["plan", ":run"], false).contains("references undeclared artifact :data"));
 }

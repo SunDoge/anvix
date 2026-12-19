@@ -4885,9 +4885,10 @@ checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 
 [[package]]
 name = "tyle"
-version = "0.1.0"
-source = "git+https://github.com/SunDoge/tyle.git?branch=main#784aabb6dedade3f94736886c1271ca2b8afe379"
+version = "0.2.0"
+source = "git+https://github.com/SunDoge/tyle.git?branch=main#017477b7f99fa4fa62515f443912ee66d619b1ba"
 dependencies = [
+ "snafu",
  "tyle-compiler",
  "tyle-macros",
  "tyle-vm",
@@ -4895,8 +4896,8 @@ dependencies = [
 
 [[package]]
 name = "tyle-compiler"
-version = "0.1.0"
-source = "git+https://github.com/SunDoge/tyle.git?branch=main#784aabb6dedade3f94736886c1271ca2b8afe379"
+version = "0.2.0"
+source = "git+https://github.com/SunDoge/tyle.git?branch=main#017477b7f99fa4fa62515f443912ee66d619b1ba"
 dependencies = [
  "bumpalo",
  "serde_json",
@@ -4906,18 +4907,19 @@ dependencies = [
 
 [[package]]
 name = "tyle-macros"
-version = "0.1.0"
-source = "git+https://github.com/SunDoge/tyle.git?branch=main#784aabb6dedade3f94736886c1271ca2b8afe379"
+version = "0.2.0"
+source = "git+https://github.com/SunDoge/tyle.git?branch=main#017477b7f99fa4fa62515f443912ee66d619b1ba"
 dependencies = [
  "proc-macro2",
  "quote",
+ "serde_json",
  "syn 2.0.119",
 ]
 
 [[package]]
 name = "tyle-vm"
-version = "0.1.0"
-source = "git+https://github.com/SunDoge/tyle.git?branch=main#784aabb6dedade3f94736886c1271ca2b8afe379"
+version = "0.2.0"
+source = "git+https://github.com/SunDoge/tyle.git?branch=main#017477b7f99fa4fa62515f443912ee66d619b1ba"
 dependencies = [
  "arrayvec",
  "snafu",

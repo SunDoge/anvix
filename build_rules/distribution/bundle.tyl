@@ -2,16 +2,16 @@ import "anvix";
 
 pub fn distribution(os: str, cross: bool) -> anvix::Rule {
     // The first dependency runs on the host. The second is the target binary.
-    let args = Array<str>("bundle", "{dir}/dist");
-    let deps = Array<str>(":anvix");
+    let args = Vec<str>("bundle", "{dir}/dist");
+    let deps = Vec<str>(":anvix");
     anvix::Rule::GenRule {
         name: "dist",
         tool: "{dep:0}",
         args: if cross { args.push("--binary").push("{dep:1}") } else { args },
         deps: if cross { deps.push(":anvix") } else { deps },
-        srcs: Array<str>(),
+        srcs: Vec<str>(),
         out: if os == "windows" { "dist/anvix.exe" } else { "dist/anvix" },
         package: false,
-        env: Array<anvix::EnvVar>(), publish: Array<str>(),
+        env: Vec<anvix::EnvVar>(), publish: Vec<str>(),
     }
 }
