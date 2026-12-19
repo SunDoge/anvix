@@ -228,6 +228,45 @@ fn sparse_export_and_confined_symlink_copy() {
 }
 
 #[test]
+fn sparse_objects_are_shared_across_workspaces_and_selections() {
+    let tmp = tempdir().unwrap();
+    let (repo, first) = fixture(tmp.path());
+    git(&repo, &["config", "uploadpack.allowFilter", "true"]);
+    let commit = git(&repo, &["rev-parse", "HEAD"]);
+    let options = |dirs: &str| format!(r#"commit:"{commit}",sparse:[{dirs}]"#);
+    declare(&first, &repo, &options(r#""src""#));
+    cli(&first, &["fetch", "dep"], true);
+
+    let second = tmp.path().join("second");
+    fs::create_dir(&second).unwrap();
+    declare(&second, &repo, &options(r#""src""#));
+    cli(&second, &["offline", "fetch", "dep"], true);
+    let tree = second.join(".anvix/external/by-name/dep");
+    assert_eq!(
+        fs::read_to_string(tree.join("src/value")).unwrap(),
+        "first\n"
+    );
+    assert!(!tree.join("other/value").exists());
+
+    declare(&second, &repo, &options(r#""src","other""#));
+    cli(&second, &["offline", "fetch", "dep"], false);
+    cli(&second, &["fetch", "dep"], true);
+    assert_eq!(
+        fs::read_to_string(tree.join("other/value")).unwrap(),
+        "unused"
+    );
+    let third = tmp.path().join("third");
+    fs::create_dir(&third).unwrap();
+    declare(&third, &repo, &options(r#""other""#));
+    fs::remove_dir_all(&repo).unwrap();
+    cli(&third, &["offline", "fetch", "dep"], true);
+    assert_eq!(
+        fs::read_to_string(third.join(".anvix/external/by-name/dep/other/value")).unwrap(),
+        "unused"
+    );
+}
+
+#[test]
 fn imported_build_labels_use_their_own_repository_root() {
     let tmp = tempdir().unwrap();
     let (repo, d) = fixture(tmp.path());

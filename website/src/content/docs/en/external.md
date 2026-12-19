@@ -66,7 +66,7 @@ ANVIX_LOCKED=1 anvix build
 ### Checkout options and caching
 
 - Regular Git fetches share bare repository objects by URL. Each workspace exports its own tree. Set `ANVIX_GIT_CACHE` to override `$XDG_CACHE_HOME/anvix/git` or `~/.cache/anvix/git`. Restrict private caches to trusted users.
-- `sparse: ["src", "include"]` uses Git cone mode, including immediate files in ancestor directories. Anvix requests blobs on demand. Transfer size depends on server filtering. Sparse checkouts use the workspace cache and exclude recursive submodules.
+- `sparse: ["src", "include"]` uses Git cone mode, including immediate files in ancestor directories. Anvix requests blobs on demand and shares partial Git objects by URL across workspaces and sparse selections. A new workspace can export cached paths offline; missing objects require an online fetch. Transfer size depends on server filtering. Sparse checkouts exclude recursive submodules.
 - Enable `submodules: "recursive"` explicitly for trusted repositories only. LFS files in the main repository stay as pointers unless `lfs: true` enables system `git-lfs`. Prepare submodules and LFS online in each workspace first.
 - Symlinks are rejected by default. `symlinks: "copy"` expands relative internal links to ordinary files or directories and rejects absolute paths, escapes and cycles. Exports omit Git metadata.
 

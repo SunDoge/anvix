@@ -78,6 +78,16 @@ fn git_index(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<Vec<u8>>
     if let Some(index) = index {
         cmd.env("GIT_INDEX_FILE", index);
     }
+    if offline() {
+        // Partial clone operations can otherwise perform implicit fetches.
+        cmd.env("GIT_NO_LAZY_FETCH", "1");
+        if matches!(
+            args.first(),
+            Some(&("checkout" | "sparse-checkout" | "worktree" | "ls-files"))
+        ) {
+            cmd.env("GIT_ALLOW_PROTOCOL", "");
+        }
+    }
     let out = cmd.output().context("running system Git")?;
     ensure!(
         out.status.success(),
@@ -257,10 +267,8 @@ impl Repository {
         Ok(patch)
     }
 
-    // Each workspace gets a private checkout and index. The shared bare
-    // repository contains only objects and immutable per-commit refs.
-    fn objects(&self, commit: &str, checkout: &Path) -> Result<()> {
-        let base = env::var_os("ANVIX_GIT_CACHE")
+    fn cache_root() -> PathBuf {
+        env::var_os("ANVIX_GIT_CACHE")
             .map(PathBuf::from)
             .or_else(|| {
                 env::var_os("XDG_CACHE_HOME")
@@ -268,7 +276,15 @@ impl Repository {
                     .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".cache")))
                     .map(|p| p.join("anvix/git"))
             })
-            .unwrap_or_else(|| PathBuf::from(".anvix/external/mirrors"));
+            .unwrap_or_else(|| PathBuf::from(".anvix/external/mirrors"))
+    }
+
+    fn locked_mirror(&self, partial: bool) -> Result<(PathBuf, fs::File)> {
+        let mut base = Self::cache_root();
+        if partial {
+            // Keep promisor repositories separate from complete shallow snapshots.
+            base.push("partial-v1");
+        }
         let dir = base.join(blake3::hash(self.url.as_bytes()).to_string());
         fs::create_dir_all(&dir)?;
         let lock = fs::File::options()
@@ -289,6 +305,13 @@ impl Repository {
                 ],
             )?;
         }
+        Ok((dir.canonicalize()?, lock))
+    }
+
+    // Each workspace gets a private checkout and index. The shared bare
+    // repository contains only objects and immutable per-commit refs.
+    fn objects(&self, commit: &str, checkout: &Path) -> Result<()> {
+        let (dir, _lock) = self.locked_mirror(false)?;
         let reference = format!("refs/anvix/{commit}");
         if git(&dir, &["show-ref", "--verify", "--quiet", &reference]).is_err() {
             ensure!(!offline(), "offline and Git source {commit} not cached");
@@ -317,74 +340,110 @@ impl Repository {
         Ok(())
     }
 
+    fn sparse_export(&self, name: &str, commit: &str, tmp: &Path, dest: &Path) -> Result<()> {
+        let (mirror, _lock) = self.locked_mirror(true)?;
+        for (key, value) in [
+            ("remote.origin.url", self.url.as_str()),
+            ("remote.origin.promisor", "true"),
+            ("remote.origin.partialclonefilter", "blob:none"),
+        ] {
+            git(&mirror, &["config", key, value])?;
+        }
+        let reference = format!("refs/anvix/{commit}");
+        if git(&mirror, &["show-ref", "--verify", "--quiet", &reference]).is_err() {
+            ensure!(
+                !offline(),
+                "offline and sparse Git source {commit} not cached"
+            );
+            git(
+                &mirror,
+                &[
+                    "fetch",
+                    "--no-tags",
+                    "--depth=1",
+                    "--filter=blob:none",
+                    "--no-auto-maintenance",
+                    "origin",
+                    &format!("{commit}:{reference}"),
+                ],
+            )?;
+        }
+        let dir = tmp.canonicalize()?.join("sparse-worktree");
+        let path = dir.to_str().context("invalid sparse checkout path")?;
+        git(
+            &mirror,
+            &["worktree", "add", "--detach", "--no-checkout", path, commit],
+        )?;
+        let result = (|| {
+            let mut args = vec!["sparse-checkout", "set", "--cone", "--"];
+            args.extend(self.sparse.iter().map(String::as_str));
+            git(&dir, &args)?;
+            self.checkout(name, &dir, commit)?;
+            fs::create_dir(dest)?;
+            export::copy_tree(&dir, dest, self.symlinks.is_some())
+        })();
+        let cleanup = git(&mirror, &["worktree", "remove", "--force", path]);
+        result.context("materializing sparse Git source (offline requires cached blobs)")?;
+        cleanup?;
+        Ok(())
+    }
+
+    fn checkout(&self, name: &str, dir: &Path, commit: &str) -> Result<()> {
+        git(dir, &["checkout", "--detach", "--quiet", commit])?;
+        let head = git(dir, &["rev-parse", "HEAD"])?;
+        ensure!(
+            std::str::from_utf8(&head)?
+                .trim()
+                .eq_ignore_ascii_case(commit),
+            "unexpected Git commit for {name}"
+        );
+        if self.submodules.is_some() {
+            ensure!(!offline(), "offline and submodules for {name} not cached");
+            git(
+                dir,
+                &[
+                    "submodule",
+                    "update",
+                    "--init",
+                    "--checkout",
+                    "--recursive",
+                    "--depth=1",
+                ],
+            )?;
+        } else {
+            let index = git(dir, &["ls-files", "--stage", "-z"])?;
+            ensure!(
+                !index.split(|&b| b == 0).any(|e| e.starts_with(b"160000 ")),
+                "{name} contains submodules, set submodules to recursive"
+            );
+        }
+        if self.lfs {
+            ensure!(!offline(), "offline and LFS objects for {name} not cached");
+            git(dir, &["lfs", "pull", "origin"]).context("fetching Git LFS objects")?;
+        }
+        Ok(())
+    }
+
     pub fn export(&self, name: &str, tmp: &Path, stage: &Path) -> Result<()> {
         let commit = self.commit.as_deref().context("unresolved Git source")?;
         let cache = Path::new(".anvix/external/git")
             .join(blake3::hash(&serde_json::to_vec(&("checkout-v1", self))?).to_string());
         if !cache.is_dir() {
             let dir = tmp.join("repo");
-            fs::create_dir(&dir)?;
-            git(
-                &dir,
-                &["init", "--quiet", "--template=", "--object-format=sha1"],
-            )?;
-            git(&dir, &["remote", "add", "origin", &self.url])?;
             if self.sparse.is_empty() {
+                fs::create_dir(&dir)?;
+                git(
+                    &dir,
+                    &["init", "--quiet", "--template=", "--object-format=sha1"],
+                )?;
+                git(&dir, &["remote", "add", "origin", &self.url])?;
                 self.objects(commit, &dir)
                     .with_context(|| format!("fetching {name} at {commit}"))?;
+                self.checkout(name, &dir, commit)?;
+                fs::rename(dir.join(".git"), tmp.join("metadata"))?;
             } else {
-                ensure!(
-                    !offline(),
-                    "offline and sparse Git source {name} not cached"
-                );
-                let mut args = vec!["sparse-checkout", "set", "--cone", "--"];
-                args.extend(self.sparse.iter().map(String::as_str));
-                git(&dir, &args)?;
-                git(
-                    &dir,
-                    &[
-                        "fetch",
-                        "--no-tags",
-                        "--depth=1",
-                        "--filter=blob:none",
-                        "origin",
-                        commit,
-                    ],
-                )?;
+                self.sparse_export(name, commit, tmp, &dir)?;
             }
-            git(&dir, &["checkout", "--detach", "--quiet", commit])?;
-            let head = git(&dir, &["rev-parse", "HEAD"])?;
-            ensure!(
-                std::str::from_utf8(&head)?
-                    .trim()
-                    .eq_ignore_ascii_case(commit),
-                "unexpected Git commit for {name}"
-            );
-            if self.submodules.is_some() {
-                ensure!(!offline(), "offline and submodules for {name} not cached");
-                git(
-                    &dir,
-                    &[
-                        "submodule",
-                        "update",
-                        "--init",
-                        "--checkout",
-                        "--recursive",
-                        "--depth=1",
-                    ],
-                )?;
-            } else {
-                let index = git(&dir, &["ls-files", "--stage", "-z"])?;
-                ensure!(
-                    !index.split(|&b| b == 0).any(|e| e.starts_with(b"160000 ")),
-                    "{name} contains submodules, set submodules to recursive"
-                );
-            }
-            if self.lfs {
-                ensure!(!offline(), "offline and LFS objects for {name} not cached");
-                git(&dir, &["lfs", "pull", "origin"]).context("fetching Git LFS objects")?;
-            }
-            fs::rename(dir.join(".git"), tmp.join("metadata"))?;
             fs::create_dir_all(cache.parent().unwrap())?;
             fs::rename(&dir, &cache)?;
         }
