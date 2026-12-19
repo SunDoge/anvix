@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0](https://github.com/SunDoge/anvix/compare/v0.4.0...v0.5.0) - 2026-12-19
+
+### Added
+
+- *(tyle)* [**breaking**] upgrade to 0.2 and use typed rule defaults
+- *(tyle)* integrate typed SDK and optimize rule evaluation
+
+### Other
+
+- *(cargo)* bootstrap Buck2 from sparse directory sources
+- *(git)* share sparse clone objects across workspaces
+
 ## [0.4.0](https://github.com/SunDoge/anvix/compare/v0.3.1...v0.4.0) - 2026-12-18
 
 ### Added
