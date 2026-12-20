@@ -1,0 +1,10 @@
+pub fn build(ctx: BuildContext) -> Vec<Rule> {
+    let files = Vec<str>("src/**/*", "public/**/*", "astro.config.ts", "tsconfig.json");
+    let check = js_task("check", .{ inputs: files });
+    let docs = js_task("build", .{ inputs: files, depends_on: [check.name], outputs: ["dist/**"] });
+    [bun_project([
+        check, docs,
+        js_task("dev", .{ persistent: true }),
+        js_task("preview", .{ persistent: true, depends_on: [docs.name] }),
+    ])]
+}

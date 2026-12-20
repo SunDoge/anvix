@@ -3,6 +3,7 @@ pub use anvix_platform::files;
 mod commands;
 pub use commands::{Command, CommandKind};
 mod native;
+pub use native::{compare, path, read as read_configuration, satisfies};
 mod platform;
 pub use platform::target_parts;
 

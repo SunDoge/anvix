@@ -47,7 +47,7 @@ impl<'a> Modules<'a> {
                 ]);
             }
             SDK => {
-                let source = sdk_source(true).into_bytes();
+                let source = super::SDK.as_bytes().to_vec();
                 ensure!(
                     source.len() <= self.remaining,
                     "Tyle source size limit exceeded"
@@ -84,7 +84,9 @@ impl<'a> Modules<'a> {
         for item in fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))? {
             let path = item?.path();
             if path.extension().is_some_and(|ext| ext == "tyl")
-                && path.file_name().is_some_and(|name| name != "BUILD.tyl")
+                && path
+                    .file_name()
+                    .is_some_and(|name| name != "BUILD.tyl" && name != "WORKSPACE.tyl")
             {
                 ensure!(paths.len() < 1024, "too many Tyle module sources");
                 paths.push(path);

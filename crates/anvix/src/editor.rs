@@ -193,7 +193,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<()> {
         "no WORKSPACE.ts, BUILD.ts or Cargo build.ts found"
     );
     packages.sort();
-    let npm = if Path::new("WORKSPACE.ts").is_file() {
+    let npm = if frontend::workspace_file()?.is_some() {
         ensure!(
             !Path::new(".anvix").is_symlink(),
             "refusing symlinked editor directory"

@@ -4,23 +4,33 @@ use super::*;
 pub(super) struct LibraryBundle<'a> {
     pub(super) id: &'a str,
     pub(super) sdk: &'a str,
+    #[tyle(default = None)]
     pub(super) directory: Option<&'a str>,
     pub(super) patterns: Vec<&'a str>,
+    #[tyle(default = false)]
     pub(super) required: bool,
+    #[tyle(default = [])]
+    plugins: Vec<PluginGroup<'a>>,
+    #[tyle(default = [])]
+    licenses: Vec<&'a str>,
 }
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct AppGroup<'a> {
+struct AppGroup<'a> {
     pub(super) id: &'a str,
     pub(super) directory: &'a str,
     pub(super) patterns: Vec<&'a str>,
     pub(super) required: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    plugins: BTreeMap<&'a str, Vec<&'a str>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    licenses: Vec<&'a str>,
 }
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct AppPolicy<'a> {
+struct AppPolicy<'a> {
     pub(super) os: &'static str,
     pub(super) executable: &'a str,
     pub(super) groups: Vec<AppGroup<'a>>,
@@ -47,6 +57,13 @@ struct Layout<'a> {
 #[derive(serde::Serialize)]
 #[serde(untagged)]
 pub(super) enum Metadata<'a> {
+    Msi(distribution::Msi),
+    Mac {
+        app: distribution::MacApp,
+    },
+    Bundle {
+        product: String,
+    },
     Archive {
         #[serde(skip_serializing_if = "Option::is_none")]
         prefix: Option<&'a str>,
@@ -72,9 +89,14 @@ pub(super) struct Package<'a> {
 
 impl<'a> Package<'a> {
     pub(super) fn lower(mut self, arch: &str) -> Result<RuleParts<'a>> {
+        let bundle = self.format == "bundle";
         ensure!(
-            !self.out.contains(['/', '\\', '\r', '\n'])
-                && self.out.ends_with(&format!(".{}", self.format)),
+            if bundle {
+                self.out == "bundle/.ready"
+            } else {
+                !self.out.contains(['/', '\\', '\r', '\n'])
+                    && self.out.ends_with(&format!(".{}", self.format))
+            },
             "expected a .{} package filename",
             self.format
         );
@@ -111,13 +133,115 @@ impl<'a> Package<'a> {
             srcs,
             vec![],
             Kind::Genrule {
-                tool: archive::TOOL.into(),
+                tool: if bundle {
+                    archive::BUNDLE
+                } else {
+                    archive::TOOL
+                }
+                .into(),
                 args: vec![spec].into(),
                 out: self.out.into(),
                 env: Default::default(),
                 publish: vec![],
                 package: false,
             },
+        ))
+    }
+}
+
+#[derive(Tyle)]
+pub(super) struct PluginGroup<'a> {
+    directory: &'a str,
+    patterns: Vec<&'a str>,
+}
+
+#[derive(Tyle)]
+pub(super) enum AppPlatform<'a> {
+    Linux {
+        patchelf: Option<Artifact<'a>>,
+        max_glibc: Option<&'a str>,
+    },
+    Macos {
+        install_name_tool: Option<Artifact<'a>>,
+    },
+    Windows,
+}
+
+#[derive(Tyle)]
+pub(super) struct AppLibraries<'a> {
+    #[tyle(default = [])]
+    pub(super) bundle: Vec<LibraryBundle<'a>>,
+    #[tyle(default = [])]
+    pub(super) system: Vec<&'a str>,
+    #[tyle(default = [])]
+    pub(super) exclude: Vec<&'a str>,
+    #[tyle(default = true)]
+    pub(super) strict: bool,
+}
+
+impl<'a> AppLibraries<'a> {
+    pub(super) fn lower(
+        self,
+        name: &'a str,
+        binary: String,
+        executable: &'a str,
+        platform: AppPlatform<'a>,
+        target: &str,
+    ) -> Result<RuleParts<'a>> {
+        let (os, patch, max_glibc) = match platform {
+            AppPlatform::Linux {
+                patchelf,
+                max_glibc,
+            } => ("linux", patchelf, max_glibc),
+            AppPlatform::Macos { install_name_tool } => ("macos", install_name_tool, None),
+            AppPlatform::Windows => ("windows", None, None),
+        };
+        ensure!(os == target, "{name} requires a {os} target");
+        let mut bundle = self.bundle;
+        bundle.sort_by_key(|g| g.id);
+        ensure!(
+            !bundle.windows(2).any(|w| w[0].id == w[1].id),
+            "duplicate library bundle in {name}"
+        );
+        let mut deps = vec![binary];
+        let mut groups = vec![];
+        for group in bundle {
+            deps.push(group.sdk.into());
+            let mut plugins = BTreeMap::new();
+            for p in group.plugins {
+                ensure!(
+                    plugins.insert(p.directory, p.patterns).is_none(),
+                    "duplicate plugin directory in {name}"
+                );
+            }
+            groups.push(AppGroup {
+                id: group.id,
+                directory: group
+                    .directory
+                    .unwrap_or(if os == "windows" { "bin" } else { "lib" }),
+                patterns: group.patterns,
+                required: group.required,
+                plugins,
+                licenses: group.licenses,
+            });
+        }
+        let pinned = patch.is_some();
+        deps.extend(patch.map(|p| p.label().into_owned()));
+        let spec = serde_json::to_string(&AppPolicy {
+            os,
+            executable,
+            groups,
+            system: self.system,
+            exclude: self.exclude,
+            strict: self.strict,
+            pinned,
+            max_glibc,
+        })?;
+        Ok((
+            name,
+            vec![],
+            deps,
+            distribution::builtin(runtime_libs::TOOL, "app/.ready", vec![spec]),
         ))
     }
 }

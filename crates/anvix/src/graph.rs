@@ -3,6 +3,7 @@ use allocative::Allocative;
 mod arguments;
 pub use arguments::Arguments;
 mod rules;
+pub(crate) use rules::Setting;
 mod topology;
 use indexmap::IndexMap;
 use lasso::{Key as _, Rodeo};
@@ -393,10 +394,13 @@ impl Loader<'_> {
                 if config.project {
                     ensure!(
                         self.graph.workspace.toolchains.contains_key("bun"),
-                        "bun.project() requires a bun toolchain in WORKSPACE.ts"
+                        "bun.project() requires a bun toolchain in WORKSPACE.ts or WORKSPACE.tyl"
                     );
                 } else {
-                    ensure!(pkg.is_empty(), "declare jsWorkspace in the root BUILD.ts");
+                    ensure!(
+                        pkg.is_empty(),
+                        "declare jsWorkspace in the root BUILD.ts or BUILD.tyl"
+                    );
                 }
                 for mut task in js::expand(config, pkg)? {
                     if task.visibility.is_none() {
@@ -618,7 +622,7 @@ impl Loader<'_> {
                     .cross
                     .map(|c| c.target.as_str())
                     .or(declared)
-                    .context("zigbuild requires a target in BUILD.ts or --target")?;
+                    .context("zigbuild requires a target in BUILD.ts, BUILD.tyl or --target")?;
                 ensure!(
                     declared.is_none_or(|t| t == target),
                     "{name}: declared target conflicts with --target {target}"

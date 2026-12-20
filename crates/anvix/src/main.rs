@@ -585,6 +585,7 @@ fn execute_inner(
                 || projects::implicit(Path::new(s))
                 || [
                     "WORKSPACE.ts",
+                    "WORKSPACE.tyl",
                     "BUILD.ts",
                     "BUILD.tyl",
                     "build.ts",
@@ -602,6 +603,7 @@ fn execute_inner(
         || projects::implicit(Path::new("."))
         || files::has_graph(Path::new("."))
         || Path::new("WORKSPACE.ts").is_file()
+        || Path::new("WORKSPACE.tyl").is_file()
         || args.peek().is_some_and(|s| {
             s.starts_with("//") || s.starts_with(':') || (op == "query" && query::is_expression(s))
         })

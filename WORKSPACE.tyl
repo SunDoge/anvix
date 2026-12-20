@@ -1,0 +1,15 @@
+pub fn workspace() -> Vec<WorkspaceRule> {
+    [
+        .Project(.{ name: "anvix", members: ["website", "benchmarks"] }),
+        .Toolchain { name: "bun", version: "1.4.5", provider: .Mise },
+        .Rust { version: "nightly-2026-10-15", provider: .{ components: ["rustfmt", "clippy"] } },
+        .External(.{
+            name: "tyle",
+            source: .Git(.{
+                url: "https://github.com/SunDoge/tyle.git",
+                push_url: .Some("ssh://git@github.com/SunDoge/tyle.git"),
+                revision: .Branch("main"),
+            }),
+        }),
+    ]
+}

@@ -137,6 +137,26 @@ alias({name:"result",actual:"//pkg:copy"});"#,
 }
 
 #[test]
+fn tyle_select_remains_callable_as_a_build_helper() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("BUILD.tyl"),
+        r#"fn select(flag: bool, yes: str, no: str) -> str {
+            if flag { return yes; }
+            no
+        }
+        pub fn build(ctx: BuildContext) -> Vec<Rule> {
+            let target = select(ctx.cross, "cross", "native");
+            Vec<Rule>(Rule::WriteFile {name:target, out:"mode.txt", content:ctx.target})
+        }"#,
+    )
+    .unwrap();
+    cli(dir, &["tyle", "check", "BUILD.tyl"], true);
+    assert!(cli(dir, &["query"], true).contains("//:native"));
+}
+
+#[test]
 fn explicit_tyle_build_takes_precedence_over_cargo_discovery() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
@@ -665,4 +685,372 @@ fn typed_artifact_arguments_reject_raw_labels_and_missing_environment_dependenci
         Vec<Rule>(data.rule, command_run_with("run", "cat", Vec<Arg>(), config))
     }"#).unwrap();
     assert!(cli(dir, &["plan", ":run"], false).contains("references undeclared artifact :data"));
+}
+
+fn assert_same_plan(dir: &std::path::Path, ts: &str, tyle: &str) {
+    fs::write(dir.join("BUILD.ts"), ts).unwrap();
+    fs::write(dir.join("BUILD.tyl"), tyle).unwrap();
+    let plan = |lang| frontend(dir, &["plan", "//..."], true, Some(lang));
+    assert_eq!(plan("ts"), plan("tyle"));
+}
+
+#[test]
+fn workspace_frontends_select_and_track_local_declarations() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    fs::create_dir(dir.join("settings")).unwrap();
+    fs::write(
+        dir.join("BUILD.tyl"),
+        "pub fn build(ctx: BuildContext) -> Vec<Rule> { [write_file(\"a\",\"a\",\"a\").rule] }",
+    )
+    .unwrap();
+    let helper = dir.join("settings/project.tyl");
+    fs::write(&helper, r#"pub fn project_name() -> str { "demo" }"#).unwrap();
+    let entry = dir.join("WORKSPACE.tyl");
+    fs::write(&entry,r#"import "local/settings";
+pub fn workspace() -> Vec<WorkspaceRule> {
+    [
+        .Project(.{name:settings::project_name()}),
+        .Toolchain {name:"bun", version:"1.4.5", provider:.Mise},
+        .Rust {version:"stable",provider:.{components:["clippy"]}},
+        .External(.{name:"demo", source:.Git(.{url:"https://example.org/demo.git",revision:.Branch("main")})}),
+    ]
+}"#).unwrap();
+    cli(dir, &["tyle", "check", "WORKSPACE.tyl"], true);
+    let plan = cli(dir, &["plan", "//..."], true);
+    fs::write(
+        dir.join("WORKSPACE.ts"),
+        r#"import {workspace} from "anvix/workspace";
+import {bun} from "anvix/bun";
+import {rust} from "anvix/rust";
+import {rustup} from "anvix/rustup";
+import {git} from "anvix/git";
+workspace({name:"demo"});
+bun.toolchain({version:"1.4.5"});
+rust.toolchain({channel:"stable",provider:rustup({components:["clippy"]})});
+git.repository({name:"demo",url:"https://example.org/demo.git",branch:"main"});"#,
+    )
+    .unwrap();
+    assert_eq!(cli(dir, &["plan", "//..."], true), plan);
+    fs::write(&helper, r#"pub fn project_name() -> str { "not valid" }"#).unwrap();
+    assert!(
+        frontend(dir, &["plan", "//..."], false, Some("tyle")).contains("invalid workspace name")
+    );
+    cli(dir, &["plan", "//..."], true);
+    fs::write(&entry, "pub fn workspace() -> bool { true }").unwrap();
+    assert!(cli(dir, &["tyle", "check", "WORKSPACE.tyl"], false).contains("Vec<WorkspaceRule>"));
+}
+
+#[test]
+fn tyle_cc_and_order_only_edges_match_ts() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    fs::write(dir.join("lib.c"), "int value(void){return 42;}").unwrap();
+    fs::write(
+        dir.join("main.c"),
+        "int value(void); int main(void){return value()!=42;}",
+    )
+    .unwrap();
+    assert_same_plan(
+        dir,
+        r#"import {library,binary,test,shared} from "anvix/cc";
+import {toolBuild,commandTest} from "anvix/core";
+const lib=library({name:"lib",srcs:["lib.c"],flags:["-O1"]});
+binary({name:"demo",srcs:["main.c"],deps:[lib],standard:"c11"});
+test({name:"suite",srcs:["main.c"],deps:[lib]});
+shared({name:"dyn",srcs:["lib.c"]});
+const prep=toolBuild({name:"prep",tool:"echo",args:["ready"]});
+commandTest({name:"check",tool:"echo",args:[],after:[prep],env:{KEY:"value"},visibility:["//visibility:private"]});"#,
+        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
+        let lib=cc_library("lib",["lib.c"],.{flags:["-O1"]});
+        [lib.rule,
+        cc_binary("demo",["main.c"],.{deps:[lib.artifact],standard:.Some("c11")}).rule,
+        cc_test("suite",["main.c"],.{deps:[lib.artifact]}),
+        cc_shared("dyn",["lib.c"]).rule,
+        build_step("prep","echo",[arg("ready")]),
+        command_test("check","echo",[],.{after:[":prep"],env:[.{key:"KEY",value:"value"}],visibility:.Some(["//visibility:private"])})]
+    }"#,
+    );
+    frontend(dir, &["test", ":suite"], true, Some("tyle"));
+}
+
+#[test]
+fn tyle_js_tasks_match_ts_including_script_aliases() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    fs::create_dir(dir.join("app")).unwrap();
+    fs::write(
+        dir.join("package.json"),
+        r#"{"name":"root","workspaces":["app"]}"#,
+    )
+    .unwrap();
+    fs::write(dir.join("app/package.json"),r#"{"name":"app","scripts":{"check":"echo check","build:web":"echo build","dev":"echo dev"}}"#).unwrap();
+    assert_same_plan(
+        dir,
+        r#"import {jsWorkspace} from "anvix/workspace";
+const js=jsWorkspace({manager:"npm"});
+const check=js.task("check");
+const build=js.task("build",{script:"build:web",deps:[check],outputs:["dist/**"],env:["PUBLIC"]});
+js.service("dev",{deps:[build]});"#,
+        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
+        let check=js_task("check");
+        let web=js_task("build",.{script:.Some("build:web"),depends_on:[check.name],outputs:["dist/**"],env:["PUBLIC"]});
+        [js_workspace([check,web,js_task("dev",.{persistent:true,depends_on:[web.name]})],manager:.Some(.Npm))]
+    }"#,
+    );
+}
+
+#[test]
+fn tyle_uv_matches_ts_offline() {
+    if !Command::new("uv")
+        .arg("--version")
+        .output()
+        .is_ok_and(|r| r.status.success())
+    {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    fs::write(
+        dir.join("pyproject.toml"),
+        "[project]\nname='demo'\nversion='0.1.0'\n[build-system]\nrequires=[]\n",
+    )
+    .unwrap();
+    assert_same_plan(
+        dir,
+        r#"import {sync,wheel,run,test} from "anvix/uv";
+sync({name:"sync",locked:true,groups:["dev"]});
+wheel({name:"wheel"});
+run({name:"run",args:["python","-V"]});
+test({name:"suite",args:["python","-V"]});"#,
+        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
+        [uv_sync("sync",.{locked:true,groups:["dev"]}),uv_wheel("wheel").rule,
+         uv_run("run",["python","-V"]),uv_test("suite",["python","-V"])]
+    }"#,
+    );
+}
+
+#[test]
+fn tyle_prebuilt_sdk_feeds_cc_and_reuses_the_cached_download() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let path = dir.join("sdk.tar");
+    let mut archive = tar::Builder::new(fs::File::create(&path).unwrap());
+    let data = b"#define VALUE 42\n";
+    let mut header = tar::Header::new_gnu();
+    header.set_size(data.len() as u64);
+    header.set_mode(0o644);
+    header.set_cksum();
+    archive
+        .append_data(&mut header, "include/value.h", &data[..])
+        .unwrap();
+    archive.finish().unwrap();
+    drop(archive);
+    let digest = blake3::hash(&fs::read(&path).unwrap()).to_hex().to_string();
+    let url = reqwest::Url::from_file_path(&path).unwrap();
+    fs::write(
+        dir.join("main.c"),
+        "#include <value.h>\nint main(void){return VALUE != 42;}",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("BUILD.tyl"),
+        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
+        let source=http_file("source","sdk.tar",.{urls:["URL"],checksum:.Blake3("DIGEST")});
+        let sdk=native_sdk("sdk",.{version:"1",layers:[.{archive:source.artifact,format:.Tar}]});
+        let header=sdk_file("header",sdk.artifact,"include/value.h");
+        let suite=cc_test("suite",["main.c"],.{native:.Some(.{
+            libraries:[.{sdk:sdk.artifact,linkage:.Headers,includes:["include"]}],
+        })});
+        [source.rule,sdk.rule,header.rule,suite]
+    }"#
+        .replace("URL", url.as_str())
+        .replace("DIGEST", &digest),
+    )
+    .unwrap();
+    cli(dir, &["test", ":suite"], true);
+    fs::remove_file(path).unwrap();
+    fs::write(
+        dir.join("main.c"),
+        "#include <value.h>\nint main(void){return VALUE-42;}",
+    )
+    .unwrap();
+    cli(dir, &["test", ":suite"], true);
+    cli(dir, &["build", ":header"], true);
+}
+
+#[test]
+fn tyle_distribution_plans_signatures_and_reuses_one_bundle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("BUILD.tyl"),r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
+        let exe=write_file("exe","demo","data");
+        let app=mac_bundle("app",.{product:"Demo",version:"1.0.0",identifier:"org.example.demo",executable:"demo"},
+            .{files:[archive_file("MacOS/demo",exe.artifact)]});
+        let signed=sign_bundle("signed",app,.{identity:"-"});
+        let disk=bundle_dmg("disk","demo.dmg",signed);
+        let zip=archive_tree("zip","demo.zip",.Zip,signed.artifact);
+        let sig=sign_file("sig","demo.sig",zip.artifact,.Gpg {fingerprint:"0123456789012345678901234567890123456789",armor:false});
+        let win=desktop_package("win","demo.msi",.Msi(.{product:"Demo",version:"1.0.0",manufacturer:"Demo",upgrade_code:"01234567-89AB-CDEF-0123-456789ABCDEF"}),
+            .{files:[archive_file("demo.exe",exe.artifact)]});
+        [exe.rule,app.rule,signed.rule,disk.rule,zip.rule,sig.rule,win.rule]
+    }"#).unwrap();
+    let plan: serde_json::Value =
+        serde_json::from_str(&cli(dir, &["plan", "//..."], true)).unwrap();
+    for name in ["disk", "zip"] {
+        assert_eq!(
+            plan["nodes"][format!("//:{name}")]["deps"],
+            serde_json::json!(["//:signed"])
+        );
+    }
+}
+
+#[test]
+fn tyle_glob_and_target_settings_match_ts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("one.txt"), "one").unwrap();
+    fs::write(dir.join("two.txt"), "two").unwrap();
+    assert_same_plan(
+        dir,
+        r#"import {glob,fileGroup} from "anvix/core";
+import {configSetting} from "anvix/config";
+configSetting({name:"native",values:{cross:false,profile:"release"}});
+fileGroup({name:"files",srcs:glob(["*.txt"],["two.txt"])});"#,
+        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
+        [config_setting("native",.{cross:.Some(false),profile:.Some("release")}),
+         glob_group("files",["*.txt"],["two.txt"]).rule]
+    }"#,
+    );
+}
+
+#[test]
+fn tyle_tools_and_audit_match_ts_without_execution() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("lisette.toml"), "").unwrap();
+    assert_same_plan(
+        dir,
+        r#"import {binary} from "anvix/go";
+import {lisette} from "anvix/lisette";
+import {unsafe} from "anvix/unsafe";
+binary({name:"server",pkg:"./cmd/server",flags:["-trimpath"]});
+lisette.binary({name:"app",target:"linux/amd64",goFlags:["-trimpath"]});
+lisette.check({name:"check",denyWarnings:true});
+unsafe(({bash})=>bash.generate({name:"report",script:"touch ran",out:"log"}));"#,
+        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
+        [tool_binary("server",.Go("./cmd/server"),["-trimpath"]).rule,
+         tool_binary("app",.Lisette{target:.Some("linux/amd64")},["-trimpath"]).rule,
+         tool_test("check",.LisetteCheck{target:.None,deny_warnings:true}),
+         unsafe_bash("report",.Script("touch ran"),.Generate{out:"log",package:false})]
+    }"#,
+    );
+    let audit = frontend(dir, &["audit", "--json"], true, Some("tyle"));
+    assert!(audit.contains("bash.generate") && !audit.contains("touch ran"));
+    assert!(!dir.join("ran").exists());
+}
+
+#[test]
+fn tyle_systemd_matches_ts_and_rejects_invalid_fields() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let tyl = r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
+        let exe=tool_binary("server",.Go("."));
+        let service=systemd_deployment("demo",.{binary:exe.artifact,directory:"/opt/demo",enable:true,
+            health_check:.Some(.{port:8080}),retain:.Some(3)},.{
+            scope:.System{user:"demo",group:.None},description:.Some("Demo 100%"),
+            environment:[.{key:"A",value:"b"}],args:[.Text("one two"),.Credential("secret")],
+            credentials:[.{key:"secret",value:"/etc/secret"}],
+            restart:.Some(.OnFailure),wanted_by:["multi-user.target"],private_tmp:.Some(true)
+        });
+        [exe.rule,service.rule,systemd_service("local","/usr/bin/demo",.{scope:.User}).rule]
+    }"#;
+    assert_same_plan(
+        dir,
+        r#"import {binary} from "anvix/go";
+import {service,deployment,credential} from "anvix/systemd";
+const exe=binary({name:"server"});
+deployment({name:"demo",binary:exe,directory:"/opt/demo",enable:true,healthCheck:{port:8080},retain:3,
+scope:"system",user:"demo",description:"Demo 100%",environment:{A:"b"},args:["one two",credential("secret")],
+credentials:{secret:"/etc/secret"},restart:"on-failure",wantedBy:["multi-user.target"],privateTmp:true});
+service({name:"local",executable:"/usr/bin/demo",scope:"user"});"#,
+        tyl,
+    );
+    fs::write(
+        dir.join("BUILD.tyl"),
+        tyl.replace("Demo 100%", "Demo\\nUser=root"),
+    )
+    .unwrap();
+    assert!(frontend(dir, &["plan", "//..."], false, Some("tyle")).contains("single line"));
+}
+
+#[test]
+fn tyle_docker_preserves_dependency_order_without_running_docker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    assert_same_plan(
+        dir,
+        r#"import {docker} from "anvix/docker";
+const file=docker.file({name:"file",content:"FROM scratch"});
+const image=docker.build({name:"image",tag:"demo:test",dockerfile:file,contexts:{asset:{directoryOf:file}}});
+docker.save({name:"save",image,out:"demo.tar"});
+docker.archive({name:"oci",tag:"demo:test",format:"oci",out:"oci.tar",platform:"linux/amd64"});"#,
+        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
+        let file=write_file("file","Dockerfile","FROM scratch");
+        let image=docker_build("image",.{tag:"demo:test",dockerfile:.Some(.Generated(file.artifact)),
+            contexts:[.{name:"asset",source:.Generated(file.artifact)}]});
+        [file.rule,image.rule,docker_save("save","demo.tar",image).rule,
+         docker_archive("oci","oci.tar",.Oci,.{tag:"demo:test",platform:.Some("linux/amd64")}).rule]
+    }"#,
+    );
+}
+
+#[test]
+fn tyle_host_tracks_package_configuration_and_bounds_reads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("config.toml"), "version='1.2.3'").unwrap();
+    fs::write(dir.join("config.json"), r#"{"name":"test"}"#).unwrap();
+    let source = r#"import "anvix" as host;
+struct Config {version:str}
+pub fn build(ctx:BuildContext) -> Vec<Rule> {
+    let version=match json::decode(Config,host::read_toml("config.toml")) {
+        .Ok(cfg) => cfg.version, .Err(_) => "bad",
+    };
+    [
+        write_file("version","version",version).rule,
+        write_file("json","config",host::read_json("config.json")).rule,
+        .FileGroup {name:"files",srcs:host::glob(["*.toml"])},
+        .RuleTest{name:"tests"},
+    ]
+}
+#[test]
+fn hashes() -> bool {
+    host::join(["src","..","source.c"])=="source.c"
+    && host::satisfies("1.2.3","^1.0")
+    && host::compare("1.0.0","1.0.1")<0
+    && host::sha256("abc")=="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    && host::blake3("")=="af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+}"#;
+    fs::write(dir.join("BUILD.tyl"), source).unwrap();
+    let plan =
+        || serde_json::from_str::<serde_json::Value>(&cli(dir, &["plan", "//..."], true)).unwrap();
+    assert_eq!(plan()["nodes"]["//:version"]["args"][0], "1.2.3");
+    cli(dir, &["test", ":tests"], true);
+    fs::write(dir.join("config.toml"), "version='1.2.4'").unwrap();
+    assert_eq!(plan()["nodes"]["//:version"]["args"][0], "1.2.4");
+    fs::write(
+        dir.join("BUILD.tyl"),
+        source.replace("config.json", "../outside.json"),
+    )
+    .unwrap();
+    cli(dir, &["tyle", "check", "BUILD.tyl"], true);
+    assert!(cli(dir, &["plan", "//..."], false).contains("project-relative path"));
+    fs::write(
+        dir.join("BUILD.tyl"),
+        r#"import fn shell(cmd:str) -> str;
+pub fn build(ctx: BuildContext) -> Vec<Rule> { [write_file("x","x",shell("true")).rule] }"#,
+    )
+    .unwrap();
+    assert!(cli(dir, &["plan", "//..."], false).contains("PermissionDenied"));
 }

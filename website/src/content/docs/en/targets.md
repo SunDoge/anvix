@@ -22,7 +22,7 @@ Use `//lib/...` with `build`, `test`, `check` and [dependency queries](/en/cli/#
 
 ## Build with Tyle
 
-A package can use a single `BUILD.tyl`. Anvix injects the types, checks the public entry signature and calls it in a fuel-limited VM without host imports. The returned rules enter the same graph as TypeScript targets. Both languages can reference each other using labels. When both files exist, Anvix selects `BUILD.ts` by default. Set `ANVIX_FRONTEND=tyle` to select `BUILD.tyl` or `ANVIX_FRONTEND=ts` to explicitly select TypeScript. Packages with a single build file always use it. Only the selected file is checked and evaluated. If it fails, the build stops.
+A package can use a single `BUILD.tyl`. Anvix injects the types, checks the public entry signature and calls it in a fuel-limited VM with a fixed set of read-only host functions. The returned rules enter the same graph as TypeScript targets. Both languages can reference each other using labels. When both files exist, Anvix selects `BUILD.ts` by default. Set `ANVIX_FRONTEND=tyle` to select `BUILD.tyl` or `ANVIX_FRONTEND=ts` to explicitly select TypeScript. Packages with a single build file always use it. Only the selected file is checked and evaluated. If it fails, the build stops.
 
 ```rust
 pub fn build(ctx: BuildContext) -> Vec<Rule> {
@@ -44,13 +44,13 @@ anvix build :default
 
 The context exposes `package`, `host`, `target`, `host_os`, `target_os`, `target_arch`, `target_abi`, `target_env_key`, `cross`, `release` and `zig`. The first check validates the file without running the entry point. The second evaluates rules and checks the graph. The VM declares actions. Tools run as ordinary Anvix actions with the user's permissions, so review build files before building.
 
-Supported variants are `WriteFile`, `GenRule`, `FileGroup`, `Alias`, `Archive`, `Deb`, `LinuxApp`, `CommandTest`, `ManualTest`, `RuleTest`, `RustBinary`, `CommandRun`, `CargoWorkspace`, `CargoBinary` and `CargoTest`. Use `anvix tyle sdk` for exact fields. Run `tyle lsp` from the workspace and pass the JSON from `anvix tyle sdk --lsp` as `initializationOptions`. The [example](https://github.com/SunDoge/anvix/blob/main/examples/tyle/BUILD.tyl) uses `cp` and `cmp` to demonstrate dependencies, packaging and tests. Keep workspace declarations in `WORKSPACE.ts`.
+See the [Tyle SDK guide](/en/tyle/) for workspace providers and rule constructors. Use `anvix tyle sdk` for exact fields. Run `tyle lsp` from the workspace and pass the JSON from `anvix tyle sdk --lsp` as `initializationOptions`. The [example](https://github.com/SunDoge/anvix/blob/main/examples/tyle/BUILD.tyl) uses `cp` and `cmp` to demonstrate dependencies, packaging and tests.
 
 ### Import local rule modules
 
 Use `import "local/rules/messages";` in `BUILD.tyl` to load the direct `.tyl` files in `rules/messages/` under that build file's directory. The last path segment becomes the local name, so you can call `messages::greeting()`. If that name is invalid or already in use, write `import "local/rules/messages" as greetings;`. Inside imported modules, `local` still refers to the directory containing `BUILD.tyl`. For packages that also use TypeScript, keep Tyle modules under a separate directory such as `build_rules/`.
 
-```tyle
+```text
 // rules/messages/value.tyl
 import "anvix";
 pub fn greeting() -> anvix::Rule {
@@ -58,7 +58,7 @@ pub fn greeting() -> anvix::Rule {
 }
 ```
 
-```tyle
+```text
 // BUILD.tyl
 import "local/rules/messages";
 pub fn build(ctx: BuildContext) -> Vec<Rule> {
@@ -72,7 +72,7 @@ Anvix tracks files and directories loaded through local imports. Editing, adding
 
 Constructors provide defaults. Return an output's `rule` to register the target, and use its `artifact` to refer to the output. Use `artifact_label(value)` when you need its label as a string. In a command, `input()` adds the artifact dependency and `output_arg()` refers to the current rule's output.
 
-```tyle
+```text
 pub fn build(ctx: BuildContext) -> Vec<Rule> {
     let data = write_file("data", "data.txt", "hello");
     let copy = gen_rule("copy", "cp", "copy.txt", Vec<Arg>(input(data.artifact), output_arg()));
@@ -82,7 +82,7 @@ pub fn build(ctx: BuildContext) -> Vec<Rule> {
 
 With Tyle 0.2, optional rule parameters have typed defaults and dynamic collections use `Vec<T>`. Override selected fields directly with named parameters and inferred struct literals:
 
-```tyle
+```text
 let copy = gen_rule("copy", "cp", "copy.txt", [arg("{src:0}"), output_arg()],
     options: .{ inputs: .{ sources: ["input.txt"] } });
 let app = cargo_binary("app", "app", "app",

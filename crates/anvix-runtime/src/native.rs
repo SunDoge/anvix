@@ -10,6 +10,44 @@ use std::{fs::File, io::Read, path::Path};
 
 type Track = fn(Option<&Path>);
 
+pub fn compare(a: &str, b: &str) -> Result<i32> {
+    Ok(Version::parse(a)?.cmp_precedence(&Version::parse(b)?) as i32)
+}
+pub fn satisfies(version: &str, req: &str) -> Result<bool> {
+    Ok(VersionReq::parse(req)?.matches(&Version::parse(version)?))
+}
+
+pub mod path {
+    use super::*;
+    pub fn join(parts: &[String]) -> Result<String> {
+        for part in parts {
+            relative_path(part)?;
+        }
+        Ok(display(&RelativePath::new(&parts.join("/")).normalize()))
+    }
+    pub fn normalize(s: &str) -> Result<String> {
+        Ok(display(&relative_path(s)?.normalize()))
+    }
+    pub fn dirname(s: &str) -> Result<String> {
+        Ok(relative_path(s)?
+            .parent()
+            .map(display)
+            .unwrap_or_else(|| ".".into()))
+    }
+    pub fn basename(s: &str) -> Result<String> {
+        Ok(relative_path(s)?.file_name().unwrap_or_default().to_owned())
+    }
+    pub fn extname(s: &str) -> Result<String> {
+        Ok(relative_path(s)?
+            .extension()
+            .map(|ext| format!(".{ext}"))
+            .unwrap_or_default())
+    }
+    pub fn relative(a: &str, b: &str) -> Result<String> {
+        Ok(display(&relative_path(a)?.relative(relative_path(b)?)))
+    }
+}
+
 fn relative_path(s: &str) -> Result<&RelativePath> {
     ensure!(
         !s.starts_with('/') && !s.contains(['\\', ':', '\0']),
@@ -26,7 +64,7 @@ fn display(path: &RelativePath) -> String {
     }
 }
 
-fn read(package: &Path, name: &str, track: Track) -> Result<String> {
+pub fn read(package: &Path, name: &str, track: Track) -> Result<String> {
     const LIMIT: u64 = 8 * 1024 * 1024;
     let normalized = relative_path(name)?.normalize();
     crate::files::safe(normalized.as_str())?;
@@ -115,37 +153,14 @@ pub(super) fn bindings<'js>(ctx: &Ctx<'js>, package: &Path, track: Track) -> JsR
             )?;
         };
     }
-    bind!("join", |parts: Rest<String>| {
-        for part in &parts.0 {
-            relative_path(part)?;
-        }
-        display(&RelativePath::new(&parts.0.join("/")).normalize())
-    });
-    bind!("normalize", |s: String| display(
-        &relative_path(&s)?.normalize()
-    ));
-    bind!("dirname", |s: String| relative_path(&s)?
-        .parent()
-        .map(display)
-        .unwrap_or_else(|| ".".into()));
-    bind!("basename", |s: String| relative_path(&s)?
-        .file_name()
-        .unwrap_or_default()
-        .to_owned());
-    bind!("extname", |s: String| relative_path(&s)?
-        .extension()
-        .map(|ext| format!(".{ext}"))
-        .unwrap_or_default());
-    bind!("relative", |a: String, b: String| display(
-        &relative_path(&a)?.relative(relative_path(&b)?)
-    ));
-    bind!(
-        "compare",
-        |a: String, b: String| Version::parse(&a)?.cmp_precedence(&Version::parse(&b)?) as i32
-    );
-    bind!("satisfies", |s: String, req: String| {
-        VersionReq::parse(&req)?.matches(&Version::parse(&s)?)
-    });
+    bind!("join", |parts: Rest<String>| path::join(&parts.0)?);
+    bind!("normalize", |s: String| path::normalize(&s)?);
+    bind!("dirname", |s: String| path::dirname(&s)?);
+    bind!("basename", |s: String| path::basename(&s)?);
+    bind!("extname", |s: String| path::extname(&s)?);
+    bind!("relative", |a: String, b: String| path::relative(&a, &b)?);
+    bind!("compare", |a: String, b: String| compare(&a, &b)?);
+    bind!("satisfies", |s: String, req: String| satisfies(&s, &req)?);
     let bind_hash = |name: &str, digest: fn(&[u8]) -> String| {
         obj.set(
             name,

@@ -22,7 +22,7 @@ title: 目标、标签与规则
 
 ## 使用 Tyle 构建
 
-每个包可以单独使用一份 `BUILD.tyl`。Anvix 提供类型声明，检查公开入口的签名，然后在有执行预算的 VM 中调用入口，不授权宿主导入。返回的规则进入与 TypeScript 相同的构建图，两种语言可以通过标签互相引用。同一个包可同时保留两种构建文件，默认选择 `BUILD.ts`。设置 `ANVIX_FRONTEND=tyle` 可选择 `BUILD.tyl`，也可以用 `ANVIX_FRONTEND=ts` 显式选择 TypeScript。只有一种构建文件的包始终使用该文件。每次只检查并执行选中的入口，出错时直接停止。
+每个包可以单独使用一份 `BUILD.tyl`。Anvix 提供类型声明，检查公开入口的签名，然后在有执行预算的 VM 中调用入口，仅开放限定的只读宿主函数。返回的规则进入与 TypeScript 相同的构建图，两种语言可以通过标签互相引用。同一个包可同时保留两种构建文件，默认选择 `BUILD.ts`。设置 `ANVIX_FRONTEND=tyle` 可选择 `BUILD.tyl`，也可以用 `ANVIX_FRONTEND=ts` 显式选择 TypeScript。只有一种构建文件的包始终使用该文件。每次只检查并执行选中的入口，出错时直接停止。
 
 ```rust
 pub fn build(ctx: BuildContext) -> Vec<Rule> {
@@ -44,13 +44,13 @@ anvix build :default
 
 上下文包含 `package`、`host`、`target`、`host_os`、`target_os`、`target_arch`、`target_abi`、`target_env_key`、`cross`、`release` 和 `zig`。第一条检查命令只验证文件和入口签名，第二条会求值并校验构建图。VM 只声明动作。工具执行时仍拥有当前用户的权限，构建前请审查脚本。
 
-支持 `WriteFile`、`GenRule`、`FileGroup`、`Alias`、`Archive`、`Deb`、`LinuxApp`、`CommandTest`、`ManualTest`、`RuleTest`、`RustBinary`、`CommandRun`、`CargoWorkspace`、`CargoBinary` 和 `CargoTest`。用 `anvix tyle sdk` 查看字段。从工作区运行 `tyle lsp`，将 `anvix tyle sdk --lsp` 的 JSON 作为 `initializationOptions`。[完整示例](https://github.com/SunDoge/anvix/blob/main/examples/tyle/BUILD.tyl) 用 `cp` 和 `cmp` 演示依赖、打包和测试。工作区声明继续使用 `WORKSPACE.ts`。
+工作区 Provider 和规则构造函数见 [Tyle SDK 指南](/tyle/)。用 `anvix tyle sdk` 查看字段。从工作区运行 `tyle lsp`，将 `anvix tyle sdk --lsp` 的 JSON 作为 `initializationOptions`。[完整示例](https://github.com/SunDoge/anvix/blob/main/examples/tyle/BUILD.tyl) 用 `cp` 和 `cmp` 演示依赖、打包和测试。
 
 ### 导入本地规则模块
 
 在 `BUILD.tyl` 写 `import "local/rules/messages";`，即可加载同级 `rules/messages/` 目录内的直接子文件 `.tyl`。默认绑定路径末段，可用 `messages::greeting()` 调用。末段无法用作标识符或出现重名时，写成 `import "local/rules/messages" as greetings;`。在被导入的模块里，`local` 仍指 `BUILD.tyl` 所在目录。双轨项目可以把 Tyle 模块放在独立的 `build_rules/` 目录。
 
-```tyle
+```text
 // rules/messages/value.tyl
 import "anvix";
 pub fn greeting() -> anvix::Rule {
@@ -58,7 +58,7 @@ pub fn greeting() -> anvix::Rule {
 }
 ```
 
-```tyle
+```text
 // BUILD.tyl
 import "local/rules/messages";
 pub fn build(ctx: BuildContext) -> Vec<Rule> {
@@ -72,7 +72,7 @@ Anvix 会跟踪本地导入读取的文件和目录。修改、添加或删除�
 
 构造函数提供默认选项。声明一个产物后，返回它的 `rule` 以注册目标，用 `artifact` 引用它的输出。 需要字符串标签时，用 `artifact_label(value)`。命令参数中的 `input()` 会把产物加入依赖，`output_arg()` 指向当前规则的输出。
 
-```tyle
+```text
 pub fn build(ctx: BuildContext) -> Vec<Rule> {
     let data = write_file("data", "data.txt", "hello");
     let copy = gen_rule("copy", "cp", "copy.txt", Vec<Arg>(input(data.artifact), output_arg()));
@@ -82,7 +82,7 @@ pub fn build(ctx: BuildContext) -> Vec<Rule> {
 
 Tyle 0.2 支持类型化的可选参数默认值，动态集合使用 `Vec<T>`。可以通过具名参数和推断结构体字面量直接覆盖指定字段：
 
-```tyle
+```text
 let copy = gen_rule("copy", "cp", "copy.txt", [arg("{src:0}"), output_arg()],
     options: .{ inputs: .{ sources: ["input.txt"] } });
 let app = cargo_binary("app", "app", "app",

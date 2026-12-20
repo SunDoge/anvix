@@ -1,0 +1,6 @@
+pub fn build(ctx: BuildContext) -> Vec<Rule> {
+    [
+        bun_project([js_task("check", .{ inputs: ["measure.ts", "tsconfig.json"] })]),
+        command_run("bench", "bun", [arg("measure.ts")], .{ deps: [artifact(":check")] }),
+    ]
+}

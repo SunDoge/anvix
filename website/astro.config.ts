@@ -31,6 +31,7 @@ export default defineConfig({
           items: [
             "targets",
             "typescript",
+            "tyle",
             "external",
             "toolchains",
             "cross",

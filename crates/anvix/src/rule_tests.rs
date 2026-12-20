@@ -128,12 +128,13 @@ fn tyle_tests(path: &Path, options: &Options) -> Result<Report> {
             continue;
         }
         let mut vm = Vm::new(&module, &mut slots, &mut frames);
-        vm.runtime.link(&module)?;
+        let host = frontend::tyle_build::host::link(&module, &mut vm, path)?;
         let error = match vm.call(&name, &[], 1_000_000) {
             Ok(Value::Bool(true)) => None,
             Ok(_) => Some("test returned false".into()),
             Err(e) => Some(e.to_string()),
         };
+        host.check()?;
         let status = if error.is_some() {
             Status::Fail
         } else {

@@ -1,0 +1,29 @@
+import fn anvix_read_json(path: str) -> str;
+import fn anvix_read_toml(path: str) -> str;
+import fn anvix_glob(include: Vec<str>, exclude: Vec<str>) -> Vec<str>;
+import fn anvix_sha256(text: str) -> str;
+import fn anvix_sha512(text: str) -> str;
+import fn anvix_blake3(text: str) -> str;
+import fn anvix_join(parts: Vec<str>) -> str;
+import fn anvix_normalize(path: str) -> str;
+import fn anvix_dirname(path: str) -> str;
+import fn anvix_basename(path: str) -> str;
+import fn anvix_extname(path: str) -> str;
+import fn anvix_relative(a: str, b: str) -> str;
+import fn anvix_compare(a: str, b: str) -> i64;
+import fn anvix_satisfies(version: str, requirement: str) -> bool;
+
+pub fn read_json(path: str) -> str { anvix_read_json(path) }
+pub fn read_toml(path: str) -> str { anvix_read_toml(path) }
+pub fn glob(include: Vec<str>, exclude: Vec<str> = []) -> Vec<str> { anvix_glob(include, exclude) }
+pub fn sha256(text: str) -> str { anvix_sha256(text) }
+pub fn sha512(text: str) -> str { anvix_sha512(text) }
+pub fn blake3(text: str) -> str { anvix_blake3(text) }
+pub fn join(parts: Vec<str>) -> str { anvix_join(parts) }
+pub fn normalize(path: str) -> str { anvix_normalize(path) }
+pub fn dirname(path: str) -> str { anvix_dirname(path) }
+pub fn basename(path: str) -> str { anvix_basename(path) }
+pub fn extname(path: str) -> str { anvix_extname(path) }
+pub fn relative(a: str, b: str) -> str { anvix_relative(a, b) }
+pub fn compare(a: str, b: str) -> i64 { anvix_compare(a, b) }
+pub fn satisfies(version: str, requirement: str) -> bool { anvix_satisfies(version, requirement) }

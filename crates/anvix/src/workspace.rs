@@ -3,6 +3,7 @@
 use super::*;
 mod archive;
 mod bazel;
+pub(crate) use bazel::Rule as BazelRule;
 mod external;
 pub mod prebuilt;
 use anvix_sources as git;
@@ -96,15 +97,15 @@ pub struct Config {
 }
 
 pub fn load() -> Result<Config> {
-    let file = Path::new("WORKSPACE.ts");
-    incremental::track(|s| s.add(file));
-    if !file.try_exists()? {
+    let Some(file) = frontend::workspace_file()? else {
         return Ok(Config::default());
-    }
+    };
     incremental::track(|s| s.add(Path::new("anvix.lock")));
     let mut config = Config::default();
     let mut deps = Vec::new();
-    for declaration in frontend::workspace().context("loading WORKSPACE.ts")? {
+    for declaration in
+        frontend::workspace(file).with_context(|| format!("loading {}", file.display()))?
+    {
         match declaration {
             Declaration::External(source) => {
                 source.validate()?;
@@ -183,7 +184,8 @@ pub fn load() -> Result<Config> {
     }
     ensure!(
         !config.name.is_empty(),
-        "WORKSPACE.ts must declare workspace() once"
+        "{} must declare workspace() once",
+        file.display()
     );
     ensure!(
         !config.toolchains.contains_key("rust")
@@ -495,9 +497,9 @@ impl Config {
                 pkg.join("bun.lock").is_file(),
                 "missing {dir}/bun.lock; generate and commit a Bun lockfile"
             );
-            let bun = self
-                .resolve("bun")?
-                .context("bun.project() requires a bun toolchain in WORKSPACE.ts")?;
+            let bun = self.resolve("bun")?.context(
+                "bun.project() requires a bun toolchain in WORKSPACE.ts or WORKSPACE.tyl",
+            )?;
             let package_name = if dir.is_empty() { "." } else { dir };
             let _install = trace::span("install", package_name);
             progress!("INSTALL", "{package_name} (frozen Bun lockfile)");

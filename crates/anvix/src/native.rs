@@ -7,52 +7,52 @@ use graph::{Graph, Kind, Rule};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Allocative)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Spec {
-    sysroot: Option<Sysroot>,
+    pub(crate) sysroot: Option<Sysroot>,
     #[serde(default)]
-    libraries: Vec<Library>,
+    pub(crate) libraries: Vec<Library>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Allocative)]
 #[serde(rename_all = "lowercase")]
-enum RootKind {
+pub(crate) enum RootKind {
     Sysroot,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Allocative)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Sysroot {
-    kind: RootKind,
-    sdk: String,
-    directory: Option<String>,
+pub(crate) struct Sysroot {
+    pub(crate) kind: RootKind,
+    pub(crate) sdk: String,
+    pub(crate) directory: Option<String>,
     #[serde(default)]
-    include_dirs: Vec<String>,
+    pub(crate) include_dirs: Vec<String>,
     #[serde(default)]
-    library_dirs: Vec<String>,
-    pkg_config_dirs: Option<Vec<String>>,
+    pub(crate) library_dirs: Vec<String>,
+    pub(crate) pkg_config_dirs: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Allocative)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Library {
-    sdk: String,
-    linkage: Linkage,
+pub(crate) struct Library {
+    pub(crate) sdk: String,
+    pub(crate) linkage: Linkage,
     #[serde(default)]
-    files: Vec<String>,
+    pub(crate) files: Vec<String>,
     #[serde(default)]
-    link_flags: Vec<String>,
+    pub(crate) link_flags: Vec<String>,
     #[serde(default)]
-    includes: Vec<String>,
+    pub(crate) includes: Vec<String>,
     #[serde(default)]
-    library_dirs: Vec<String>,
+    pub(crate) library_dirs: Vec<String>,
     #[serde(default)]
-    pkg_config_dirs: Vec<String>,
+    pub(crate) pkg_config_dirs: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    deps: Vec<Library>,
+    pub(crate) deps: Vec<Library>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Allocative)]
+#[derive(tyle::Tyle, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Allocative)]
 #[serde(rename_all = "lowercase")]
-enum Linkage {
+pub(crate) enum Linkage {
     Sdk,
     Import,
     Headers,

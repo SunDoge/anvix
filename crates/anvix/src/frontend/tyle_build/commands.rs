@@ -7,7 +7,7 @@ pub(super) enum Artifact<'a> {
 }
 
 impl<'a> Artifact<'a> {
-    fn label(&self) -> std::borrow::Cow<'a, str> {
+    pub(super) fn label(&self) -> std::borrow::Cow<'a, str> {
         match *self {
             Self::Local(name) => format!(":{name}").into(),
             Self::Label(label) => label.into(),
@@ -52,6 +52,10 @@ pub(super) struct Inputs<'a> {
     pub(super) env: Vec<EnvVar<'a>>,
     #[tyle(default = [])]
     pub(super) paths: Vec<PathEnv<'a>>,
+    #[tyle(default = [])]
+    pub(super) after: Vec<String>,
+    #[tyle(default = None)]
+    pub(super) visibility: Option<Vec<String>>,
 }
 
 #[derive(Tyle)]
@@ -70,7 +74,23 @@ pub(super) struct CargoOptions<'a> {
     pub(super) locked: bool,
     pub(super) builder: CargoBuilder<'a>,
     #[tyle(default = None)]
+    pub(super) native: Option<providers::NativeInputs<'a>>,
+    #[tyle(default = None)]
     pub(super) freshness: Option<CargoFreshness>,
+    #[tyle(default = None)]
+    pub(super) manifest: Option<String>,
+    #[tyle(default = [])]
+    pub(super) external_sources: Vec<String>,
+    #[tyle(default = [])]
+    pub(super) features: Vec<String>,
+    #[tyle(default = false)]
+    pub(super) all_features: bool,
+    #[tyle(default = false)]
+    pub(super) no_default_features: bool,
+    #[tyle(default = None)]
+    pub(super) target: Option<String>,
+    #[tyle(default = None)]
+    pub(super) profile: Option<String>,
 }
 
 pub(super) struct LoweredInputs {
@@ -86,7 +106,10 @@ impl Inputs<'_> {
         name: &str,
         args: Vec<Arg<'_>>,
         output: bool,
+        attrs: &mut providers::Attributes,
     ) -> Result<LoweredInputs> {
+        attrs.after = self.after;
+        attrs.visibility = self.visibility;
         let mut deps: Vec<_> = self
             .deps
             .into_iter()
@@ -150,5 +173,38 @@ impl Inputs<'_> {
             args,
             env,
         })
+    }
+}
+
+impl CargoOptions<'_> {
+    pub(super) fn lower(
+        self,
+        name: &str,
+        package: Option<&str>,
+        bin: Option<&str>,
+        attrs: &mut providers::Attributes,
+    ) -> Result<(Vec<String>, Vec<String>, cargo::Options)> {
+        let inputs = self.inputs.lower(name, vec![], false, attrs)?;
+        attrs.native = self.native.map(providers::NativeInputs::lower);
+        let mut options = cargo_options(
+            package,
+            bin,
+            self.locked,
+            self.builder,
+            self.freshness,
+            inputs.env,
+        )?;
+        ensure!(
+            self.target.is_none() || options.target.is_none(),
+            "conflicting Cargo target and Zig toolchain"
+        );
+        options.target = options.target.or(self.target);
+        options.features = self.features;
+        options.all_features = self.all_features;
+        options.no_default_features = self.no_default_features;
+        options.profile = self.profile;
+        options.manifest = self.manifest;
+        options.external_sources = self.external_sources;
+        Ok((inputs.sources, inputs.deps, options))
     }
 }

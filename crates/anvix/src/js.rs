@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 
 // Closed workspace choices stay textual at the SDK and cache boundaries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Allocative)]
+#[derive(tyle::Tyle, Clone, Copy, Debug, PartialEq, Eq, Deserialize, Allocative)]
 #[serde(rename_all = "lowercase")]
 pub enum Manager {
     Npm,
@@ -64,28 +64,38 @@ impl Serialize for Manager {
 pub struct Workspace {
     #[serde(default)]
     pub project: bool,
-    manager: Option<Manager>,
-    packages: Option<Vec<String>>,
+    pub(crate) manager: Option<Manager>,
+    pub(crate) packages: Option<Vec<String>>,
     #[serde(default)]
-    global_inputs: Vec<String>,
-    tasks: BTreeMap<String, Task>,
+    pub(crate) global_inputs: Vec<String>,
+    pub(crate) tasks: BTreeMap<String, Task>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Allocative)]
+#[derive(tyle::Tyle, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Allocative)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Task {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[tyle(default = None)]
     script: Option<String>,
+    #[tyle(default = false)]
     parse: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[tyle(default = [])]
     after: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[tyle(default = None)]
     visibility: Option<Vec<String>>,
+    #[tyle(default = [])]
     depends_on: Vec<String>,
+    #[tyle(default = [])]
     inputs: Vec<String>,
+    #[tyle(default = [])]
     outputs: Vec<String>,
+    #[tyle(default = [])]
     env: Vec<String>,
+    #[tyle(default = None)]
     cache: Option<bool>,
+    #[tyle(default = false)]
     pub persistent: bool,
 }
 

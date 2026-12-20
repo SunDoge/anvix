@@ -6,14 +6,14 @@ use graph::{Kind, Rule};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Allocative)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Options {
-    project: Option<String>,
-    package: Option<String>,
-    locked: bool,
-    groups: Vec<String>,
-    extras: Vec<String>,
-    args: Vec<String>,
+    pub(crate) project: Option<String>,
+    pub(crate) package: Option<String>,
+    pub(crate) locked: bool,
+    pub(crate) groups: Vec<String>,
+    pub(crate) extras: Vec<String>,
+    pub(crate) args: Vec<String>,
     #[serde(skip_deserializing)]
-    directory: PathBuf,
+    pub(crate) directory: PathBuf,
 }
 
 #[derive(Serialize)]

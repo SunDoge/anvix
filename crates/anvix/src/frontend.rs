@@ -263,12 +263,15 @@ fn decode_rules(output: anvix_runtime::Output) -> Result<Vec<Rule>> {
 // reaches it. Share the checked evaluation within this one configuration.
 type ExternalLoader = dyn Fn(&str) -> Result<String>;
 
-pub fn build_file(package: &Path) -> Result<&'static str> {
-    let prefer_tyle = match env::var("ANVIX_FRONTEND").as_deref() {
+fn prefer_tyle() -> Result<bool> {
+    Ok(match env::var("ANVIX_FRONTEND").as_deref() {
         Ok("tyle") => true,
         Ok("ts") | Err(env::VarError::NotPresent) => false,
         _ => bail!("ANVIX_FRONTEND must be ts or tyle"),
-    };
+    })
+}
+pub fn build_file(package: &Path) -> Result<&'static str> {
+    let prefer_tyle = prefer_tyle()?;
     Ok(
         if package.join("BUILD.tyl").is_file() && (prefer_tyle || !files::has_ts_graph(package)) {
             "BUILD.tyl"
@@ -404,7 +407,23 @@ pub fn plan() -> Result<Project> {
     Ok(calls.remove(0))
 }
 
-pub fn workspace() -> Result<Vec<workspace::Declaration>> {
+pub fn workspace_file() -> Result<Option<&'static Path>> {
+    let ts = Path::new("WORKSPACE.ts");
+    let tyl = Path::new("WORKSPACE.tyl");
+    incremental::track(|s| {
+        s.add(ts)?;
+        s.add(tyl)
+    });
+    if tyl.try_exists()? && (prefer_tyle()? || !ts.try_exists()?) {
+        return Ok(Some(tyl));
+    }
+    Ok(ts.try_exists()?.then_some(ts))
+}
+
+pub fn workspace(path: &Path) -> Result<Vec<workspace::Declaration>> {
+    if path.ends_with("WORKSPACE.tyl") {
+        return tyle_build::load_workspace(path);
+    }
     Ok(serde_json::from_str(
         &compile(Path::new(""), "WORKSPACE.ts", None, None)?.json,
     )?)
