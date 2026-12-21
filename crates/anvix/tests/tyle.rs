@@ -1054,3 +1054,75 @@ pub fn build(ctx: BuildContext) -> Vec<Rule> { [write_file("x","x",shell("true")
     .unwrap();
     assert!(cli(dir, &["plan", "//..."], false).contains("PermissionDenied"));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn strip_preserves_the_debug_binary_and_shares_outputs_between_frontends() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("main.c"), "int main(void) { return 0; }").unwrap();
+    let ts = r#"import { genRule } from "anvix/core";
+import { strip } from "anvix/package";
+const exe = genRule({name:"exe",tool:"cc",args:["-g","{src:0}","-o","{out}"],srcs:["main.c"],out:"demo"});
+strip({name:"small",input:exe,out:"demo",provider:"gnu",mode:"debug",package:true});"#;
+    let tyl = r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
+    let exe = gen_rule("exe", "cc", "demo", [arg("-g"),arg("{src:0}"),arg("-o"),output_arg()],
+        options: .{inputs: .{sources: ["main.c"]}});
+    let small = strip("small", exe.artifact, "demo", .{provider:.Gnu,mode:.Debug,package:true});
+    [exe.rule, small.rule]
+}"#;
+    assert_same_plan(dir, ts, tyl);
+    let build = |lang, label| {
+        let output = frontend(dir, &["build", label], true, Some(lang));
+        std::path::PathBuf::from(output.trim().split_once(' ').unwrap().1)
+    };
+    let original = build("ts", ":exe");
+    let bytes = fs::read(&original).unwrap();
+    let has_section =
+        |data: &[u8], section: &[u8]| data.windows(section.len()).any(|w| w == section);
+    assert!(has_section(&bytes, b".debug_info"));
+    let debug = build("tyle", ":small");
+    assert_eq!(debug, build("ts", ":small"));
+    let reduced = fs::read(&debug).unwrap();
+    assert!(reduced.len() < bytes.len());
+    assert!(!has_section(&reduced, b".debug_info"));
+    assert!(has_section(&reduced, b".symtab"));
+    assert!(Command::new(&debug).status().unwrap().success());
+    fs::write(dir.join("BUILD.tyl"), tyl.replace(".Debug", ".All")).unwrap();
+    let all = build("tyle", ":small");
+    assert_ne!(all, debug);
+    assert!(!has_section(&fs::read(&all).unwrap(), b".symtab"));
+    assert!(Command::new(&all).status().unwrap().success());
+    assert_eq!(fs::read(&original).unwrap(), bytes);
+    frontend(
+        dir,
+        &["package", "--out-dir", "out", ":small"],
+        true,
+        Some("tyle"),
+    );
+    assert_eq!(
+        fs::read(dir.join("out/demo")).unwrap(),
+        fs::read(all).unwrap()
+    );
+    assert!(dir.join("out/demo.sha256").is_file());
+
+    assert_same_plan(
+        dir,
+        &ts.replace("\"gnu\"", "\"llvm\",tool:\"llvm-strip-19\"")
+            .replace("\"debug\"", "\"unneeded\""),
+        &tyl.replace(".Gnu", ".Llvm,tool:.Some(\"llvm-strip-19\")")
+            .replace(".Debug", ".Unneeded"),
+    );
+    if Command::new("llvm-strip-19")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let llvm = build("ts", ":small");
+        assert!(Command::new(llvm).status().unwrap().success());
+    }
+    fs::write(dir.join("BUILD.ts"), ts.replace("\"debug\"", "\"invalid\"")).unwrap();
+    frontend(dir, &["check"], false, Some("ts"));
+    fs::write(dir.join("BUILD.tyl"), tyl.replace(".Debug", ".Invalid")).unwrap();
+    frontend(dir, &["check"], false, Some("tyle"));
+}

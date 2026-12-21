@@ -4,6 +4,47 @@ title: 应用打包
 
 `anvix package` 构建选中的打包目标，将每个文件和同名的 `.sha256` 校验文件导出到 `dist/`。用 `--out-dir` 更改目录。重复执行会替换同名产物，保留其他文件。只需缓存路径时用 `anvix build :portable`。普通的无参数 `anvix build` 跳过打包目标。
 
+## 裁剪二进制符号
+
+在链接完成后、签名或打包之前调用 `strip`。规则通过 `-o` 写入独立的缓存产物，保留原文件用于调试。工具、模式和输入都参与缓存计算。
+
+```ts title="BUILD.ts"
+import { binary } from "anvix/cc";
+import { strip } from "anvix/package";
+
+const exe = binary({ name: "demo", srcs: ["main.c"], flags: ["-g"] });
+strip({
+  name: "portable",
+  input: exe,
+  out: "demo",
+  provider: "gnu",
+  mode: "debug",
+  package: true,
+});
+```
+
+```text title="BUILD.tyl"
+pub fn build(ctx: BuildContext) -> Vec<Rule> {
+    let exe = cc_binary("demo", ["main.c"], .{ flags: ["-g"] });
+    let portable = strip("portable", exe.artifact, "demo", .{
+        provider: .Gnu, mode: .Debug, package: true,
+    });
+    [exe.rule, portable.rule]
+}
+```
+
+运行 `anvix package :portable` 导出 `dist/demo` 和校验文件。如果要继续生成压缩包，省略 `package: true`，将返回的产物传给归档规则。
+
+显式选择 `gnu`（`strip`）或 `llvm`（`llvm-strip`）。交叉编译时可以用 `tool` 指定支持目标格式的工具，例如 `aarch64-linux-gnu-strip` 或 `llvm-strip-19`。macOS 系统自带的 Apple strip 参数不同，请指定已安装的 LLVM 工具。
+
+| TS / Tyle 模式 | 效果 |
+| --- | --- |
+| `debug` / `.Debug` | 移除调试信息 |
+| `unneeded` / `.Unneeded` | 同时移除重定位不需要的符号 |
+| `all` / `.All` | 按工具对目标格式的 `--strip-all` 策略裁剪 |
+
+裁剪可能影响崩溃堆栈的可读性，建议保留原始文件用于符号化。GUI 组件的按需选择仍需在编译阶段完成。
+
 ## Docker 镜像
 
 安装 Docker 和 Buildx，在 `BUILD.ts` 旁的 `image/` 目录放入 Dockerfile 和构建上下文。第一个目标将镜像加载到本地 Docker，第二个目标等构建成功后执行 `docker image save`。两者都不会推送镜像。

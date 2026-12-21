@@ -362,3 +362,28 @@ pub fn target_alias(name: str, actual: Artifact) -> ArtifactRule {
 pub fn external_path(repository: str, path: str) -> str {
     "@external/" + repository + "/" + path
 }
+
+pub enum StripProvider { Gnu, Llvm }
+pub enum StripMode { Debug, Unneeded, All }
+pub struct StripOptions {
+    pub provider: StripProvider,
+    pub mode: StripMode,
+    pub tool: Option<str> = .None,
+    pub visibility: Option<Vec<str>> = .None,
+    pub package: bool = false,
+}
+
+pub fn strip(name: str, binary: Artifact, out: str, options: StripOptions) -> ArtifactRule {
+    let program = match options.provider {
+        .Gnu => "strip",
+        .Llvm => "llvm-strip",
+    };
+    let flag = match options.mode {
+        .Debug => "--strip-debug",
+        .Unneeded => "--strip-unneeded",
+        .All => "--strip-all",
+    };
+    gen_rule(name, options.tool.unwrap_or(program), out,
+        [arg(flag), arg("-o"), output_arg(), arg("--"), input(binary)],
+        options: .{ inputs: .{ visibility: options.visibility }, package: options.package })
+}

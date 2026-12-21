@@ -227,3 +227,31 @@ export function app(options: AppOptions) {
     ],
   });
 }
+
+/** Strip into a separate artifact. Select a tool that supports the target binary format. */
+export interface StripOptions {
+  name: string;
+  input: Dependency;
+  out: string;
+  provider: "gnu" | "llvm";
+  mode: "debug" | "unneeded" | "all";
+  /** Override the executable, e.g. a target-prefixed GNU strip or versioned llvm-strip. */
+  tool?: string;
+  visibility?: readonly Visibility[];
+  package?: boolean;
+}
+
+export function strip(options: StripOptions): Artifact {
+  const { name, input, out, provider, mode, visibility } = options;
+  const tool = options.tool ?? (provider === "llvm" ? "llvm-strip" : "strip");
+  if (!tool || tool.startsWith("anvix:")) throw Error("invalid strip tool");
+  return genRule({
+    name,
+    tool,
+    out,
+    deps: [input],
+    args: ["--strip-" + mode, "-o", "{out}", "--", "{dep:0}"],
+    ...(visibility && { visibility }),
+    ...(options.package && { package: true }),
+  });
+}

@@ -4,6 +4,47 @@ title: Application packaging
 
 `anvix package` builds selected packages and exports each file with a matching `.sha256` checksum to `dist/`. Set `--out-dir` to change the directory. Repeated exports replace matching names and leave unrelated files intact. Use `anvix build :portable` for just the cache path. A bare `anvix build` skips package targets.
 
+## Strip binary symbols
+
+Use `strip` after linking and before signing or packaging. The rule writes a separate cached artifact with `-o`, preserving the original for debugging. The tool, mode and input participate in the cache key.
+
+```ts title="BUILD.ts"
+import { binary } from "anvix/cc";
+import { strip } from "anvix/package";
+
+const exe = binary({ name: "demo", srcs: ["main.c"], flags: ["-g"] });
+strip({
+  name: "portable",
+  input: exe,
+  out: "demo",
+  provider: "gnu",
+  mode: "debug",
+  package: true,
+});
+```
+
+```text title="BUILD.tyl"
+pub fn build(ctx: BuildContext) -> Vec<Rule> {
+    let exe = cc_binary("demo", ["main.c"], .{ flags: ["-g"] });
+    let portable = strip("portable", exe.artifact, "demo", .{
+        provider: .Gnu, mode: .Debug, package: true,
+    });
+    [exe.rule, portable.rule]
+}
+```
+
+Run `anvix package :portable` to export `dist/demo` and its checksum. To include the result in an archive, omit `package: true` and pass the returned artifact to the archive rule.
+
+Choose `gnu` (`strip`) or `llvm` (`llvm-strip`) explicitly. Use `tool` to select a compatible executable for the target, such as `aarch64-linux-gnu-strip` or `llvm-strip-19`. On macOS, select an installed LLVM tool. The system Apple strip uses different flags.
+
+| TS / Tyle mode | Behavior |
+| --- | --- |
+| `debug` / `.Debug` | Remove debugging information |
+| `unneeded` / `.Unneeded` | Also remove symbols unnecessary for relocation |
+| `all` / `.All` | Apply the tool's `--strip-all` policy for the binary format |
+
+Stripping can reduce diagnostic detail. Keep the original binary for symbolication. Select GUI components separately at compile time.
+
 ## Docker images
 
 With Docker and Buildx installed, place your Dockerfile and its context in `image/` next to `BUILD.ts`. The first target loads the image into the local Docker store. The second runs `docker image save` after the build. Neither pushes to a registry.
