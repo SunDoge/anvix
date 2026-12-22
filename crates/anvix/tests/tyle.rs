@@ -1174,3 +1174,97 @@ fn output_prefix_requires_a_declared_output_and_rejects_raw_references() {
         assert!(error.contains(expected), "{error}");
     }
 }
+
+#[test]
+fn embedded_formatter_checks_without_writing_and_is_idempotent() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("BUILD.tyl");
+    let original = "pub fn build(ctx:BuildContext)->Vec<Rule>{[]}";
+    fs::write(&file, original).unwrap();
+    cli(dir.path(), &["tyle", "fmt", "--check", "BUILD.tyl"], false);
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+    assert!(cli(dir.path(), &["tyle", "fmt"], true).contains("BUILD.tyl"));
+    assert_ne!(fs::read_to_string(&file).unwrap(), original);
+    cli(dir.path(), &["tyle", "fmt", "--check", "."], true);
+    cli(dir.path(), &["tyle", "check", "BUILD.tyl"], true);
+}
+
+#[test]
+fn embedded_lsp_loads_sdk_and_tracks_sibling_entries_and_imports() {
+    use serde_json::{Value, json};
+    use std::{io::Write, process::Stdio};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let uri = |name: &str| {
+        reqwest::Url::from_file_path(root.join(name))
+            .unwrap()
+            .to_string()
+    };
+    let build = uri("BUILD.tyl");
+    let workspace = uri("WORKSPACE.tyl");
+    let module = uri("rules/data.tyl");
+    fs::create_dir(root.join("rules")).unwrap();
+    fs::write(root.join("rules/data.tyl"), "pub fn name() -> str { 42 }").unwrap();
+    let src = "import \"local/rules\";\npub fn build(ctx: BuildContext) -> Vec<Rule> {\n    [write_file(rules::name(), \"a\", \"b\").rule]\n}";
+    let mut child = Command::new(env!("CARGO_BIN_EXE_anvix"))
+        .current_dir(&root)
+        .args(["tyle", "lsp"])
+        .env("PATH", "")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let open = |uri: &str, text: &str| json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":text}}});
+    for mut message in [
+        json!({"id":1,"method":"initialize","params":{}}),
+        open(&build, src),
+        open(&module, "pub fn name() -> str { \"data\" }"),
+        json!({"id":2,"method":"textDocument/completion","params":{"textDocument":{"uri":build},"position":{"line":2,"character":11}}}),
+        json!({"id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":build},"position":{"line":2,"character":24}}}),
+        open(
+            &workspace,
+            "pub fn workspace() -> Vec<WorkspaceRule> { [false] }",
+        ),
+        json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":workspace,"version":2},"contentChanges":[{"text":"pub fn workspace() -> Vec<WorkspaceRule> { [] }"}]}}),
+        json!({"id":4,"method":"shutdown"}),
+        json!({"method":"exit"}),
+    ] {
+        message["jsonrpc"] = json!("2.0");
+        let body = message.to_string();
+        write!(input, "Content-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
+    }
+    drop(input);
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success());
+    let mut replies = vec![];
+    let mut bytes = std::str::from_utf8(&result.stdout).unwrap();
+    while !bytes.is_empty() {
+        let (header, data) = bytes.split_once("\r\n\r\n").unwrap();
+        let len = header
+            .strip_prefix("Content-Length: ")
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        replies.push(serde_json::from_str::<Value>(&data[..len]).unwrap());
+        bytes = &data[len..];
+    }
+    let response = |id: u64| &replies.iter().find(|msg| msg["id"] == id).unwrap()["result"];
+    assert!(
+        response(2)
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["label"] == "write_file"),
+        "{replies:?}"
+    );
+    assert_eq!(response(3)["uri"], module);
+    for file in [module, workspace] {
+        let errors: Vec<_> = replies
+            .iter()
+            .filter(|msg| msg["params"]["uri"] == file)
+            .map(|msg| !msg["params"]["diagnostics"].as_array().unwrap().is_empty())
+            .collect();
+        assert_eq!(errors, [true, false], "{file}: {replies:?}");
+    }
+}

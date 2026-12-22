@@ -38,13 +38,19 @@ pub fn build(ctx: BuildContext) -> Vec<Rule> {
 ```sh
 anvix tyle sdk
 anvix tyle check BUILD.tyl
+anvix tyle fmt --check BUILD.tyl WORKSPACE.tyl
+anvix tyle fmt BUILD.tyl
 anvix check
 anvix build :default
 ```
 
 The context exposes `package`, `host`, `target`, `host_os`, `target_os`, `target_arch`, `target_abi`, `target_env_key`, `cross`, `release` and `zig`. The first check validates the file without running the entry point. The second evaluates rules and checks the graph. The VM declares actions. Tools run as ordinary Anvix actions with the user's permissions, so review build files before building.
 
-See the [Tyle SDK guide](/en/tyle/) for workspace providers and rule constructors. Use `anvix tyle sdk` for exact fields. Run `tyle lsp` from the workspace and pass the JSON from `anvix tyle sdk --lsp` as `initializationOptions`. The [example](https://github.com/SunDoge/anvix/blob/main/examples/tyle/BUILD.tyl) uses `cp` and `cmp` to demonstrate dependencies, packaging and tests.
+See the [Tyle SDK guide](/en/tyle/) for workspace providers and rule constructors. Use `anvix tyle sdk` for exact fields. Configure your editor to run `anvix tyle lsp` over stdio from the workspace root. The embedded server loads the SDK for `BUILD.tyl`, `WORKSPACE.tyl` and imported rule modules. No separate Tyle installation or initialization options are needed. For a standalone `tyle lsp` server, pass the output of `anvix tyle sdk --lsp` as `initializationOptions`.
+
+`anvix tyle fmt` formats files in place. A directory argument selects only its immediate `.tyl` files. With no paths, it uses the current directory. `--check` prints paths that need formatting and exits with status 1 without writing files.
+
+The [example](https://github.com/SunDoge/anvix/blob/main/examples/tyle/BUILD.tyl) uses `cp` and `cmp` to demonstrate dependencies, packaging and tests.
 
 ### Import local rule modules
 

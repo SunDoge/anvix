@@ -38,13 +38,19 @@ pub fn build(ctx: BuildContext) -> Vec<Rule> {
 ```sh
 anvix tyle sdk
 anvix tyle check BUILD.tyl
+anvix tyle fmt --check BUILD.tyl WORKSPACE.tyl
+anvix tyle fmt BUILD.tyl
 anvix check
 anvix build :default
 ```
 
 上下文包含 `package`、`host`、`target`、`host_os`、`target_os`、`target_arch`、`target_abi`、`target_env_key`、`cross`、`release` 和 `zig`。第一条检查命令只验证文件和入口签名，第二条会求值并校验构建图。VM 只声明动作。工具执行时仍拥有当前用户的权限，构建前请审查脚本。
 
-工作区 Provider 和规则构造函数见 [Tyle SDK 指南](/tyle/)。用 `anvix tyle sdk` 查看字段。从工作区运行 `tyle lsp`，将 `anvix tyle sdk --lsp` 的 JSON 作为 `initializationOptions`。[完整示例](https://github.com/SunDoge/anvix/blob/main/examples/tyle/BUILD.tyl) 用 `cp` 和 `cmp` 演示依赖、打包和测试。
+工作区 Provider 和规则构造函数见 [Tyle SDK 指南](/tyle/)。用 `anvix tyle sdk` 查看字段。将编辑器的语言服务器命令设为 `anvix tyle lsp`，从工作区根目录通过标准输入输出启动。内嵌服务器自动为 `BUILD.tyl`、`WORKSPACE.tyl` 和导入的规则模块加载 SDK，无需另装 Tyle 或配置初始化参数。使用独立的 `tyle lsp` 时，仍可将 `anvix tyle sdk --lsp` 的输出作为 `initializationOptions`。
+
+`anvix tyle fmt` 原地格式化文件。传入目录时只处理当前层的 `.tyl` 文件，省略路径时使用当前目录。`--check` 只打印需要格式化的文件路径，有差异时以状态码 1 退出，不修改文件。
+
+[完整示例](https://github.com/SunDoge/anvix/blob/main/examples/tyle/BUILD.tyl) 用 `cp` 和 `cmp` 演示依赖、打包和测试。
 
 ### 导入本地规则模块
 

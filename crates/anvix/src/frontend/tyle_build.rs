@@ -716,18 +716,32 @@ fn entry<'a>(module: &Module) -> Result<tyle::Callback<(BuildContext,), Vec<Rule
         .context("expected pub fn build(ctx: BuildContext) -> Vec<Rule>")
 }
 
+fn lsp_options() -> serde_json::Value {
+    let standalone = sdk_source(false);
+    let prelude = standalone.trim_end();
+    serde_json::json!({
+        "preludes": {"BUILD.tyl": prelude, "WORKSPACE.tyl": prelude},
+        "projectPrelude": {"entry":"BUILD.tyl","additionalEntries":["WORKSPACE.tyl"],"specifier":"anvix","source":SDK.as_str()}
+    })
+}
+
 pub fn command(command: TyleCommand) -> Result<()> {
     match command {
-        TyleCommand::Sdk { lsp: false } => print!("{}", sdk_source(false)),
-        TyleCommand::Sdk { lsp: true } => {
-            let standalone = sdk_source(false);
-            let prelude = standalone.trim_end();
-            let output = serde_json::json!({
-                "preludes": {"BUILD.tyl": prelude, "WORKSPACE.tyl": prelude},
-                "projectPrelude": {"entry":"BUILD.tyl","specifier":"anvix","source":SDK.as_str()}
-            });
-            println!("{output}");
+        TyleCommand::Fmt { check, paths } => {
+            if tyle_cli::format::command(check, paths) != std::process::ExitCode::SUCCESS {
+                std::process::exit(1);
+            }
         }
+        TyleCommand::Lsp => {
+            let shutdown = tyle_cli::lsp::serve(
+                std::io::stdin().lock(),
+                std::io::stdout().lock(),
+                Some(&lsp_options()),
+            )?;
+            ensure!(shutdown, "Tyle language server exited without shutdown");
+        }
+        TyleCommand::Sdk { lsp: false } => print!("{}", sdk_source(false)),
+        TyleCommand::Sdk { lsp: true } => println!("{}", lsp_options()),
         TyleCommand::Check { file } if file.ends_with("WORKSPACE.tyl") => config::check(&file)?,
         TyleCommand::Check { file } if file.file_name().is_some_and(|f| f == "BUILD.tyl") => {
             entry(&compile(&file)?.0)?;

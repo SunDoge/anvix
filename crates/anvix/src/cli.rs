@@ -63,7 +63,7 @@ pub enum Commands {
         #[usage(value_hint=usage_rs::ValueHint::DirPath)]
         directory: PathBuf,
     },
-    /// Inspect standalone Tyle modules with the embedded compiler
+    /// Check, format and edit Tyle modules with embedded tools
     Tyle {
         #[usage(subcommand)]
         command: TyleCommand,
@@ -220,6 +220,15 @@ pub enum Commands {
 
 #[derive(Subcommands)]
 pub enum TyleCommand {
+    /// Format Tyle files or directories (current directory by default, non-recursive)
+    Fmt {
+        /// Report unformatted files without writing them
+        #[usage(long)]
+        check: bool,
+        paths: Vec<PathBuf>,
+    },
+    /// Serve the Tyle language server over stdio with the Anvix SDK
+    Lsp,
     /// Print the declarations available in BUILD.tyl
     Sdk {
         /// Emit Tyle LSP initializationOptions for BUILD.tyl
