@@ -1,0 +1,9 @@
+pub fn build(ctx: BuildContext) -> Vec<Rule> {
+    let source = gen_rule("source", "sed", "greeting.cpp", [
+        arg("-n"), .OutputWithPrefix("s/^/const char* greeting() { return \"/; s/$/\"; }/; w "), arg("{src:0}"),
+    ], .{ inputs: .{ sources: ["message.txt"], visibility: .Some(["//visibility:private"]) } });
+    let greeting = cc_library("greeting", [artifact_label(source.artifact)], .{
+        visibility: .Some(["//:__pkg__"]),
+    });
+    [source.rule, greeting.rule]
+}

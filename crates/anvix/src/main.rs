@@ -599,9 +599,14 @@ fn execute_inner(
     }
     let implicit = cargo::implicit(Path::new(".")) || uv::implicit(Path::new("."));
     fs::create_dir_all(".anvix")?;
+    // A legacy build.ts may coexist with its migrated Tyle graph.
+    // Explicit TS selection still runs the legacy entry for unlabelled commands.
+    let legacy_ts = env::var("ANVIX_FRONTEND").as_deref() == Ok("ts")
+        && Path::new("build.ts").is_file()
+        && !files::has_ts_graph(Path::new("."));
     if implicit
         || projects::implicit(Path::new("."))
-        || files::has_graph(Path::new("."))
+        || (!legacy_ts && files::has_graph(Path::new(".")))
         || Path::new("WORKSPACE.ts").is_file()
         || Path::new("WORKSPACE.tyl").is_file()
         || args.peek().is_some_and(|s| {

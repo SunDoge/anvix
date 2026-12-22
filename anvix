@@ -18,8 +18,10 @@ if [ ! -f "$ready" ] || [ ! -f "$sources/config.toml" ] ||
     "$helper/prepare"
 fi
 # Cargo provides the first executable only. Subsequent builds are targets
-# declared in BUILD.ts. Re-bootstrap explicitly after incompatible SDK edits.
+# declared in BUILD.tyl. Re-bootstrap explicitly after incompatible SDK edits.
 if [ ! -x "$root/target/release/anvix" ] || [ "${ANVIX_BOOTSTRAP:-0}" = 1 ]; then
     (cd "$root" && cargo build --quiet --locked --release --target-dir target)
 fi
+# This repository exercises Tyle by default. Keep the installed CLI neutral.
+export ANVIX_FRONTEND="${ANVIX_FRONTEND-tyle}"
 exec "$root/target/release/anvix" "$@"

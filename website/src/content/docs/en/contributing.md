@@ -18,7 +18,9 @@ Run these commands from the repository root.
 ./anvix test :fmt :lint
 ```
 
-The [root build file](https://github.com/SunDoge/anvix/blob/main/BUILD.ts) manages this repository. If `target/release/anvix` is missing, the launcher bootstraps the CLI with Cargo. Building Anvix requires no npm. Run `./anvix build :anvix` during development. If SDK or compiler interface changes prevent the old CLI from reading a new BUILD.ts, force a bootstrap with `ANVIX_BOOTSTRAP=1 ./anvix build :anvix`.
+The [root build file](https://github.com/SunDoge/anvix/blob/main/BUILD.tyl) manages this repository. If `target/release/anvix` is missing, the launcher bootstraps the CLI with Cargo. Building Anvix requires no npm. Run `./anvix build :anvix` during development. If SDK or compiler interface changes prevent the old CLI from reading a new build file, force a bootstrap with `ANVIX_BOOTSTRAP=1 ./anvix build :anvix`.
+
+The repository launcher and CI default to Tyle. Use `ANVIX_FRONTEND=ts ./anvix check` to check the TypeScript rules. In `examples/player` and `examples/score`, use `ANVIX_FRONTEND=ts ./anvix run examples/player` or the corresponding score command to exercise the legacy lowercase `build.ts` without a target label.
 
 For the CLI alone, run `./anvix build :anvix`. The full `./anvix build` also packages the runtime, builds documentation and checks benchmark scripts. Install mise first so Anvix can provision Bun as pinned in [WORKSPACE.ts](https://github.com/SunDoge/anvix/blob/main/WORKSPACE.ts). The `rust-toolchain.toml` file lets rustup select the same Rust version during bootstrap.
 
@@ -152,4 +154,4 @@ The development server supports hot reload. Stop it before checking and building
 ./anvix build //website:build
 ```
 
-`website/BUILD.ts` declares tasks with [bun.project()](/en/workspace/). The build depends on Astro and TypeScript checks and writes to `website/dist/`. Run `./anvix run //website:preview` from the repository root to preview the site and search.
+`website/BUILD.tyl` declares tasks with [bun_project()](/en/workspace/). The build depends on Astro and TypeScript checks and writes to `website/dist/`. Run `./anvix run //website:preview` from the repository root to preview the site and search.

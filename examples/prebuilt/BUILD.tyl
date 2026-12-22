@@ -1,0 +1,105 @@
+fn deb(name: str, url: str, digest: str) -> ArtifactRule {
+    http_file(name, name + ".deb", .{ urls: [url], checksum: .Sha256(digest) })
+}
+
+fn linux(ctx: BuildContext) -> Vec<Rule> {
+    let patch_source = deb("elf-tools.source-0",
+        "https://deb.debian.org/debian/pool/main/p/patchelf/patchelf_0.18.0-1.4_amd64.deb",
+        "1d39a7973504a4a5eb4101293cca142b83055a5a0f94e1d4286ded2563289b92");
+    let tools = native_sdk("elf-tools", .{
+        version: "0.18.0-1.4", layers: [.{ archive: patch_source.artifact, format: .Deb }],
+    });
+    let patch = sdk_file("patch", tools.artifact, "usr/bin/patchelf");
+
+    let version = "1.26.2-2";
+    let pool = "https://deb.debian.org/debian/pool/main/g/gstreamer1.0/";
+    let runtime = deb("gst.source-0", pool + "libgstreamer1.0-0_" + version + "_amd64.deb",
+        "08b463307fbde5496a346b1bb300b465cd22bd326f6f4634f482bf441af28a9b");
+    let headers = deb("gst.source-1", pool + "libgstreamer1.0-dev_" + version + "_amd64.deb",
+        "40fbcf46c24fa453c96134bb868b1ad664c7815c0cb512cc0ba3c949371f1296");
+    let lib = "lib/x86_64-linux-gnu";
+    let gst = native_sdk("gst", .{
+        version, layers: [
+            .{ archive: runtime.artifact, format: .Deb },
+            .{ archive: headers.artifact, format: .Deb },
+        ],
+        strip_prefix: .Some("usr"), relocate_prefix: .Some("/usr"),
+        pkg_config_dirs: [lib + "/pkgconfig"],
+    });
+    let media = cargo_workspace(.{
+        locked: true, inputs: .{}, builder: .Cargo,
+        native: .Some(.{ libraries: [.{
+            sdk: gst.artifact, linkage: .Sdk, files: [lib + "/libgstreamer-1.0.so"],
+            includes: ["include/gstreamer-1.0"], library_dirs: [lib], pkg_config_dirs: [lib + "/pkgconfig"],
+        }] }),
+    });
+    let staged = app_tree("staged", artifact(":media"), "media",
+        .Linux { patchelf: .Some(patch.artifact), max_glibc: .None }, .{
+            bundle: [.{
+                id: "gst", sdk: artifact_label(gst.artifact), directory: .Some(lib),
+                patterns: ["libgst*.so.*"],
+                plugins: [.{ directory: lib + "/gstreamer-1.0", patterns: ["libgstcoreelements.so"] }],
+                licenses: ["share/doc/libgstreamer1.0-0/copyright"],
+            }],
+            system: ["libgcc_s.so.*", "libc.so.*", "ld-linux*", "libgobject-*", "libglib-*", "libgmodule-*", "libm.so.*"],
+        });
+    let archive = archive_tree("portable", "portable-" + ctx.target + ".tar.gz", .TarGz, staged.artifact);
+    [patch_source.rule, tools.rule, patch.rule, runtime.rule, headers.rule, gst.rule, media, staged.rule, archive.rule]
+}
+
+fn windows(ctx: BuildContext) -> Vec<Rule> {
+    let source = http_file("gst.source-0", "gst.source-0.msi", .{
+        urls: ["https://gstreamer.freedesktop.org/data/pkg/windows/1.26.11/msvc/gstreamer-1.0-msvc-x86_64-1.26.11.msi"],
+        checksum: .Sha256("31cbc21fa0950b5c1e79c80959b2799805cb05a7a35953a13a9f790776137605"),
+    });
+    let gst = native_sdk("gst", .{
+        version: "1.26.11", strip_prefix: .Some("PFiles64/gstreamer/1.0/msvc_x86_64"),
+        layers: [.{ archive: source.artifact, format: .Msi(.{
+            tool: "msiextract", args: ["-C", "{dir}", "{archive}"],
+        }) }],
+    });
+    let bin = sdk_file("inspect", gst.artifact, "bin/gst-inspect-1.0.exe");
+    let app = app_tree("app", bin.artifact, "gst-inspect", .Windows, .{
+        bundle: [.{
+            id: "gst", sdk: artifact_label(gst.artifact), directory: .Some("bin"),
+            patterns: ["gst*.dll", "glib-*.dll", "gobject-*.dll", "gmodule-*.dll", "intl-*.dll", "ffi-*.dll", "pcre2-*.dll"],
+            plugins: [.{ directory: "lib/gstreamer-1.0", patterns: ["gstcoreelements.dll"] }],
+        }],
+        system: ["advapi32.dll", "api-ms-win-*.dll", "kernel32.dll", "ole32.dll", "shell32.dll", "user32.dll", "vcruntime140.dll", "ws2_32.dll"],
+    });
+    let archive = archive_tree("portable", "portable-" + ctx.target + ".zip", .Zip, app.artifact);
+    [source.rule, gst.rule, bin.rule, app.rule, archive.rule]
+}
+
+fn macos(ctx: BuildContext) -> Vec<Rule> {
+    let source = http_file("gst.source-0", "gst.source-0.pkg", .{
+        urls: ["https://gstreamer.freedesktop.org/data/pkg/osx/1.28.9/gstreamer-1.0-1.28.9-universal.pkg"],
+        checksum: .Sha256("05d27c8e9b4374bbcf1788cf1604bb4b1a4bdcbdc13bc37b67d3a225c8aa86a6"),
+    });
+    let gst = native_sdk("gst", .{
+        version: "1.28.9", layers: [.{ archive: source.artifact, format: .Pkg(.{
+            tool: "pkgutil", args: ["--expand-full", "{archive}", "{dir}"],
+            roots: ["base-system-1.0-1.28.9-universal.pkg/Payload", "gstreamer-1.0-core-1.28.9-universal.pkg/Payload"],
+        }) }],
+    });
+    let bin = sdk_file("inspect", gst.artifact, "bin/gst-inspect-1.0");
+    let app = app_tree("app", bin.artifact, "gst-inspect", .Macos { install_name_tool: .None }, .{
+        bundle: [.{
+            id: "gst", sdk: artifact_label(gst.artifact), directory: .Some("lib"),
+            patterns: ["libgst*.dylib", "libglib*.dylib", "libgio*.dylib", "libgobject*.dylib",
+                "libgmodule*.dylib", "libintl*.dylib", "libpcre*.dylib", "libffi*.dylib"],
+            plugins: [.{ directory: "lib/gstreamer-1.0", patterns: ["libgstcoreelements.dylib"] }],
+        }],
+        system: ["AppKit", "Foundation", "libSystem.B.dylib", "libobjc.A.dylib", "CoreFoundation", "libiconv.2.dylib",
+            "CoreServices", "Carbon", "libresolv.9.dylib", "libc++.1.dylib", "Security", "libz.1.dylib"],
+    });
+    let archive = archive_tree("portable", "portable-" + ctx.target + ".zip", .Zip, app.artifact);
+    [source.rule, gst.rule, bin.rule, app.rule, archive.rule]
+}
+
+pub fn build(ctx: BuildContext) -> Vec<Rule> {
+    if ctx.target == "x86_64-pc-windows-msvc" { return windows(ctx); }
+    if ctx.target == "aarch64-apple-darwin" || ctx.target == "x86_64-apple-darwin" { return macos(ctx); }
+    if ctx.target == "x86_64-unknown-linux-gnu" && ctx.host == ctx.target { return linux(ctx); }
+    [.Fail("Unsupported GStreamer SDK target or build host: " + ctx.target)]
+}

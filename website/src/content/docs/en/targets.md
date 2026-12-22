@@ -99,13 +99,14 @@ Use `LinuxApp` with explicit library bundles, system and exclusion lists, a pinn
 
 ### Run both frontends
 
-Anvix keeps parallel [root targets](https://github.com/SunDoge/anvix/blob/main/BUILD.tyl) and [release rules](https://github.com/SunDoge/anvix/blob/main/release/BUILD.tyl). Both expose `//:dist` and `//release:archive`. CI compares the plans for all five release targets.
+Anvix keeps parallel [root targets](https://github.com/SunDoge/anvix/blob/main/BUILD.tyl) and [release rules](https://github.com/SunDoge/anvix/blob/main/release/BUILD.tyl). Both expose `//:dist` and `//release:archive`. The repository launcher and CI default to Tyle. CI compares the plans for all five release targets.
 
 ```sh
 ./anvix check
-ANVIX_FRONTEND=tyle ./anvix check
-ANVIX_FRONTEND=tyle ./anvix test :rules
-ANVIX_FRONTEND=tyle ./anvix build :anvix
+./anvix test :rules
+./anvix build :anvix
+ANVIX_FRONTEND=ts ./anvix check
+ANVIX_FRONTEND=ts ./anvix test :rules
 ```
 
 Use `Rule::RustBinary` for explicit Cargo or Zigbuild selection and task-local environment variables. `Rule::ManualTest` runs only when requested. Return `Rule::RuleTest { name: "rules" }` to run the module's zero-argument `#[test]` functions returning `bool`. Each case runs in its own VM. Filter names with `-t`. Coverage is available for TypeScript only.

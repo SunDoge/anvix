@@ -81,6 +81,7 @@ struct EnvVar<'a> {
 
 #[derive(Tyle)]
 enum Rule<'a> {
+    Fail(&'a str),
     Provider(Vec<ProviderRule<'a>>),
     #[expect(clippy::enum_variant_names, reason = "Match the ruleTest SDK name")]
     RuleTest {
@@ -428,6 +429,7 @@ impl<'a> Rule<'a> {
                     package: false,
                 },
             ),
+            Self::Fail(message) => bail!("{message}"),
             Self::FileGroup { name, srcs } => (name, srcs, vec![], Kind::Filegroup),
             Self::Alias { name, actual } => (name, vec![], vec![actual.to_owned()], Kind::Alias),
             Self::GenRule {

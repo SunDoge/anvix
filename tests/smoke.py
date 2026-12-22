@@ -12,7 +12,8 @@ def edit(name,a,b):
     path.write_text(text.replace(a,b))
 def check(label,want,avoid=(),error=False):
     start=time.perf_counter()
-    p=subprocess.run([CLI,'run',proj],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=180)
+    # This suite edits the legacy TypeScript entry and checks its diagnostics.
+    p=subprocess.run([CLI,'run',proj],env={**os.environ, 'ANVIX_FRONTEND':'ts'},stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=180)
     ms=round((time.perf_counter()-start)*1000)
     if bool(p.returncode)!=error or any(w not in p.stdout for w in want) or any(w in p.stdout for w in avoid):
         raise AssertionError(label+'\n'+p.stdout)

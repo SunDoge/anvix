@@ -18,7 +18,9 @@ title: 从源码构建 Anvix
 ./anvix test :fmt :lint
 ```
 
-[根构建文件](https://github.com/SunDoge/anvix/blob/main/BUILD.ts) 管理本仓库。启动脚本在缺少 `target/release/anvix` 时调用 Cargo 编译第一份 CLI，构建 Anvix 本身无需 npm。之后开发时运行 `./anvix build :anvix` 更新 CLI。修改内置 SDK 或编译器接口导致旧 CLI 无法解析新的 BUILD.ts 时，可以用 `ANVIX_BOOTSTRAP=1 ./anvix build :anvix` 强制引导。
+[根构建文件](https://github.com/SunDoge/anvix/blob/main/BUILD.tyl) 管理本仓库。启动脚本在缺少 `target/release/anvix` 时调用 Cargo 编译第一份 CLI，构建 Anvix 本身无需 npm。之后开发时运行 `./anvix build :anvix` 更新 CLI。修改内置 SDK 或编译器接口导致旧 CLI 无法解析新的构建文件 时，可以用 `ANVIX_BOOTSTRAP=1 ./anvix build :anvix` 强制引导。
+
+仓库启动脚本和 CI 默认使用 Tyle。运行 `ANVIX_FRONTEND=ts ./anvix check` 检查 TypeScript 规则。`examples/player` 和 `examples/score` 仍保留小写的 `build.ts`。运行 `ANVIX_FRONTEND=ts ./anvix run examples/player` 或将目录换成 `examples/score`，不指定目标标签即可使用旧入口。
 
 只构建 CLI 时，用 `./anvix build :anvix` 即可。直接运行 `./anvix build` 还会生成运行包、构建文档站并检查基准脚本。请先安装 mise，Anvix 会按 [WORKSPACE.ts](https://github.com/SunDoge/anvix/blob/main/WORKSPACE.ts) 指定的版本准备 Bun。保留 `rust-toolchain.toml` 是为了让 rustup 在首次编译 CLI 时就能选择相同的 Rust 版本。
 
@@ -150,4 +152,4 @@ mise exec -- hk fix --from-ref origin/main
 ./anvix build //website:build
 ```
 
-`website/BUILD.ts` 用 [bun.project()](/workspace/) 声明站点任务。构建依赖 Astro 和 TypeScript 检查，产物写入 `website/dist/`。在仓库根目录运行 `./anvix run //website:preview` 可预览静态站点和搜索功能。
+`website/BUILD.tyl` 用 [bun_project()](/workspace/) 声明站点任务。构建依赖 Astro 和 TypeScript 检查，产物写入 `website/dist/`。在仓库根目录运行 `./anvix run //website:preview` 可预览静态站点和搜索功能。

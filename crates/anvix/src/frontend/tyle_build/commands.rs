@@ -31,6 +31,7 @@ pub(super) enum Arg<'a> {
         suffix: &'a str,
     },
     Output,
+    OutputWithPrefix(&'a str),
     OutputDir,
 }
 
@@ -123,14 +124,19 @@ impl Inputs<'_> {
         let args = args
             .into_iter()
             .map(|arg| match arg {
-                Arg::Literal(text) => {
+                Arg::Literal(text) | Arg::OutputWithPrefix(text) => {
                     ensure!(
                         !["{dep:", "{depdir:", "{out}", "{dir}"]
                             .iter()
                             .any(|pattern| text.contains(pattern)),
                         "use typed arguments for output and artifact references in {name}"
                     );
-                    Ok(text.to_owned())
+                    if matches!(arg, Arg::OutputWithPrefix(_)) {
+                        ensure!(output, "{name} does not declare an output");
+                        Ok(format!("{text}{{out}}"))
+                    } else {
+                        Ok(text.to_owned())
+                    }
                 }
                 Arg::Input(artifact) => Ok(reference(&mut deps, artifact)),
                 Arg::InputSuffix { artifact, suffix } => {

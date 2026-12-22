@@ -1126,3 +1126,51 @@ strip({name:"small",input:exe,out:"demo",provider:"gnu",mode:"debug",package:tru
     fs::write(dir.join("BUILD.tyl"), tyl.replace(".Debug", ".Invalid")).unwrap();
     frontend(dir, &["check"], false, Some("tyle"));
 }
+
+#[test]
+fn explicit_ts_selects_the_legacy_example_without_hiding_tyle_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("build.ts"),
+        include_str!("../../../examples/score/build.ts"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("BUILD.tyl"),
+        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
+        [.Fail("unsupported example platform")]
+    }"#,
+    )
+    .unwrap();
+    let ts = frontend(dir, &["plan"], true, Some("ts"));
+    let plan: serde_json::Value = serde_json::from_str(&ts).unwrap();
+    assert_eq!(plan["bin"], "score");
+    assert!(
+        frontend(dir, &["check"], false, Some("tyle")).contains("unsupported example platform")
+    );
+}
+
+#[test]
+fn output_prefix_requires_a_declared_output_and_rejects_raw_references() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for (expr, expected) in [
+        (
+            r#"command_run("bad", "echo", [.OutputWithPrefix("-o")])"#,
+            "does not declare an output",
+        ),
+        (
+            r#"gen_rule("bad", "echo", "file", [.OutputWithPrefix("{dep:0}")]).rule"#,
+            "use typed arguments",
+        ),
+    ] {
+        fs::write(
+            dir.join("BUILD.tyl"),
+            format!("pub fn build(ctx: BuildContext) -> Vec<Rule> {{ [{expr}] }}"),
+        )
+        .unwrap();
+        let error = cli(dir, &["check"], false);
+        assert!(error.contains(expected), "{error}");
+    }
+}

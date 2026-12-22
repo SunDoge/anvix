@@ -59,23 +59,36 @@ jobs:
     timeout-minutes: 45
     env:
       ASTRO_TELEMETRY_DISABLED: "1"
+      ANVIX_FRONTEND: tyle
     steps:
       - *checkout
       - *rust
       - *prepare-cargo-sources
       - name: Build the candidate CLI
         run: cargo build --locked --release --target-dir target
-      - name: Type-check build files
-        run: ./anvix check
-      - name: Verify Tyle rule tests and compare both build frontends
+      - name: Verify both frontends and compare build plans
         run: |
           set -euo pipefail
-          ANVIX_FRONTEND=tyle ./anvix check
-          ANVIX_FRONTEND=tyle ./anvix test :rules
-          for frontend in ts tyle; do
+          env -u ANVIX_FRONTEND ./anvix plan :rules | jq -e '.nodes["//:rules"].srcs == ["BUILD.tyl"]'
+          ANVIX_FRONTEND=ts ./anvix plan :rules | jq -e '.nodes["//:rules"].srcs == ["rules/distribution.test.ts"]'
+          ./anvix check examples/tyle
+          for frontend in tyle ts; do
             export ANVIX_FRONTEND="$frontend"
+            ./anvix check
+            ./anvix test :rules
+            ./anvix check examples/player
+            ./anvix check examples/score
             # The two frontends run their own rule test sources.
             ./anvix plan //... | jq -S 'del(.nodes["//:rules"].srcs)' > "$RUNNER_TEMP/$frontend.json"
+            ./anvix plan examples/graph //... | jq -S . >> "$RUNNER_TEMP/$frontend.json"
+            ./anvix plan examples/graph --debug //... | jq -S . >> "$RUNNER_TEMP/$frontend.json"
+            for target in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc x86_64-apple-darwin aarch64-apple-darwin; do
+              # Compare SDK payloads structurally, treating omitted optional fields as defaults.
+              ./anvix plan examples/prebuilt --target "$target" //... |
+                jq -S '.nodes[].args[]? |= (if startswith("{\"") then fromjson |
+                  walk(if type == "object" then with_entries(select(.value != null and .value != [])) else . end)
+                  else . end)' >> "$RUNNER_TEMP/$frontend.json"
+            done
             for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-gnu x86_64-apple-darwin aarch64-apple-darwin; do
               ./anvix plan --target "$target" --zig //release:archive | jq -S . >> "$RUNNER_TEMP/$frontend.json"
             done
@@ -91,7 +104,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('WORKSPACE.ts', 'website/bun.lock', 'benchmarks/bun.lock') }}
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('WORKSPACE.tyl', 'WORKSPACE.ts', 'website/bun.lock', 'benchmarks/bun.lock') }}
       - name: Build documentation and type-check benchmarks
         run: ./anvix build //website:build //benchmarks:check
 

@@ -99,13 +99,14 @@ let app = cargo_binary("app", "app", "app",
 
 ### 并行维护两套构建规则
 
-Anvix 的[根目录目标](https://github.com/SunDoge/anvix/blob/main/BUILD.tyl)和[发布规则](https://github.com/SunDoge/anvix/blob/main/release/BUILD.tyl)都有双语言实现，共用 `//:dist` 和 `//release:archive` 等标签。CI 会比较五个发布平台的构建计划。
+Anvix 的[根目录目标](https://github.com/SunDoge/anvix/blob/main/BUILD.tyl)和[发布规则](https://github.com/SunDoge/anvix/blob/main/release/BUILD.tyl)都有双语言实现，共用 `//:dist` 和 `//release:archive` 等标签。仓库启动脚本和 CI 默认使用 Tyle。CI 会比较五个发布平台的构建计划。
 
 ```sh
 ./anvix check
-ANVIX_FRONTEND=tyle ./anvix check
-ANVIX_FRONTEND=tyle ./anvix test :rules
-ANVIX_FRONTEND=tyle ./anvix build :anvix
+./anvix test :rules
+./anvix build :anvix
+ANVIX_FRONTEND=ts ./anvix check
+ANVIX_FRONTEND=ts ./anvix test :rules
 ```
 
 用 `Rule::RustBinary` 显式选择 Cargo 或 Zigbuild，并传入任务级环境变量。`Rule::ManualTest` 只在指定目标时运行。返回 `Rule::RuleTest { name: "rules" }` 可以执行当前文件中带 `#[test]` 的无参数函数，每个函数返回 `bool`，在独立 VM 中执行。用 `-t` 按名称筛选。覆盖率统计目前仅支持 TypeScript。

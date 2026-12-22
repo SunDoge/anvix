@@ -6,7 +6,7 @@ Define targets in TypeScript or try [Tyle](https://github.com/SunDoge/tyle) one 
 
 Use one CLI to discover targets with `anvix query --json`, find targets affected by your edits with `anvix affected`, and understand cache decisions with `anvix explain`.
 
-This repository maintains both frontends for [workspace configuration](WORKSPACE.tyl) and [build rules](BUILD.tyl). TypeScript is the default when both exist. Run `ANVIX_FRONTEND=tyle ./anvix build :anvix` to build the same CLI with Tyle rules.
+This repository maintains both frontends for [workspace configuration](WORKSPACE.tyl) and [build rules](BUILD.tyl). The repository launcher and CI default to Tyle. Run `ANVIX_FRONTEND=ts ./anvix build :anvix` to use TypeScript. The installed CLI still prefers TypeScript when both graph files exist.
 
 ## Core design principles
 
@@ -37,6 +37,6 @@ The guides below are in Chinese.
 - **Build scripts** · [Targets and rules](website/src/content/docs/targets.md) · [TypeScript](website/src/content/docs/typescript.md) · [External sources and patches](website/src/content/docs/external.md) · [Toolchains](website/src/content/docs/toolchains.md) · [Cross-compilation](website/src/content/docs/cross.md)
 - **Project guides** · [Rust and Cargo](website/src/content/docs/cargo.md) · [C/C++](website/src/content/docs/cpp.md) · [Python and uv](website/src/content/docs/uv.md) · [JS/TS workspaces](website/src/content/docs/workspace.md)
 - **Performance** · [Caching](website/src/content/docs/cache.md) · [Concurrency](website/src/content/docs/jobs.md) · [Tracing](website/src/content/docs/trace.md)
-- **Contributing** · [Anvix’s own BUILD.ts](BUILD.ts) · [Building, testing, and running the docs site](website/src/content/docs/contributing.md) · [Packaging and releases](website/src/content/docs/distribution.md)
+- **Contributing** · [Anvix’s own BUILD.tyl](BUILD.tyl) · [Building, testing, and running the docs site](website/src/content/docs/contributing.md) · [Packaging and releases](website/src/content/docs/distribution.md)
 
 [Apache-2.0](LICENSE)

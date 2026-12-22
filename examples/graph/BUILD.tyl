@@ -1,0 +1,13 @@
+pub fn build(ctx: BuildContext) -> Vec<Rule> {
+    let sources = file_group("sources", ["hello.cpp"]);
+    let greeting = artifact("//lib:greeting");
+    let flags = if ctx.release { Vec<str>() } else { Vec<str>("-Wall") };
+    let hello = cc_binary("hello", [artifact_label(sources.artifact)], .{
+        flags, deps: [greeting],
+    });
+    [
+        config_setting("debug", .{ profile: .Some("debug") }),
+        sources.rule, hello.rule, target_alias("demo", hello.artifact).rule,
+        cc_test("greeting_test", ["test.cpp"], .{ deps: [greeting] }),
+    ]
+}

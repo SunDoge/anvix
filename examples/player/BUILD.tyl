@@ -1,0 +1,30 @@
+pub fn build(ctx: BuildContext) -> Vec<Rule> {
+    let frame = cc_library("frame", ["native/frame.cpp"], .{ flags: ["-O2"] });
+    let script = gen_rule("overlay", "tsrs", "overlay.js", [
+        arg("--ignoreConfig"), arg("--strict"), arg("--target"), arg("ES2022"),
+        arg("--lib"), arg("ES2022"), arg("--outDir"), output_dir_arg(), arg("overlay.ts"),
+    ], .{ inputs: .{ sources: ["overlay.ts"] } });
+
+    // Enable only on a host with a Vulkan device.
+    let placebo = false;
+    let mut args = Vec<Arg>(arg("-v"), arg("error"));
+    if placebo {
+        args = args.push(arg("-init_hw_device")).push(arg("vulkan=vk:0"))
+            .push(arg("-filter_hw_device")).push(arg("vk"));
+    }
+    let filter = if placebo {
+        "format=yuv420p,hwupload,libplacebo=w=32:h=32,hwdownload,format=yuv420p,format=gray"
+    } else { "scale=32:32,format=gray" };
+    let frames = gen_rule("frames", "ffmpeg", "preview.gray",
+        args.push(arg("-i")).push(arg("clip.mkv")).push(arg("-vf")).push(arg(filter))
+            .push(arg("-frames:v")).push(arg("3")).push(arg("-f")).push(arg("rawvideo")).push(output_arg()),
+        .{ inputs: .{ sources: ["clip.mkv"] } });
+    let player = cargo_binary("player", "player", "player", .{
+        locked: true, builder: .Cargo,
+        inputs: .{ deps: [frame.artifact, script.artifact, frames.artifact], paths: [
+            paths_env("SCRIPT", [script.artifact], "/overlay.js"),
+            paths_env("FRAMES", [frames.artifact], "/preview.gray"),
+        ] },
+    });
+    [frame.rule, script.rule, frames.rule, player.rule]
+}
