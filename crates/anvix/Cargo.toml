@@ -53,7 +53,7 @@ flate2.workspace = true
 zip.workspace = true
 ar = "0.9"
 lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz"] }
-ruzstd = "0.8"
+ruzstd = "0.9"
 petgraph = { version = "0.8.3", default-features = false, features = ["std", "graphmap"] }
 indexmap = { version = "2", features = ["serde"] }
 lasso = { workspace = true, features = ["multi-threaded"] }
