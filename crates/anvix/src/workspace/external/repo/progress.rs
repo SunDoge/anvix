@@ -30,7 +30,7 @@ pub(super) fn active(source: &Source, dir: &Path) -> bool {
     source
         .local
         .as_ref()
-        .is_some_and(|p| dir.canonicalize().is_ok_and(|d| d == *p))
+        .is_some_and(|p| platform::canonicalize(dir).is_ok_and(|d| d == *p))
 }
 
 impl Config {

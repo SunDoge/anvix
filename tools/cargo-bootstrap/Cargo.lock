@@ -27,9 +27,10 @@ dependencies = [
 
 [[package]]
 name = "anvix-platform"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
+ "dunce",
  "glob",
  "globset",
  "inotify",
@@ -37,12 +38,13 @@ dependencies = [
  "rayon",
  "rustix",
  "signal-hook",
+ "which",
  "windows-sys",
 ]
 
 [[package]]
 name = "anvix-sources"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anvix-platform",
  "anyhow",
@@ -229,6 +231,12 @@ dependencies = [
  "quote",
  "syn",
 ]
+
+[[package]]
+name = "dunce"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "either"
@@ -828,6 +836,15 @@ name = "utf_types"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
+
+[[package]]
+name = "which"
+version = "8.0.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02dcfab1bfc27ac683a5d3575510a6790986484b7ff56ccfc0aece0ec490f7db"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "windows-link"

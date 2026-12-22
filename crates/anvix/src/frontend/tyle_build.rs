@@ -646,6 +646,7 @@ fn sdk_source(public: bool) -> String {
         } else {
             include_str!("tyle_build/host.tyl").replace("pub ", "")
         },
+        format!("fn host_path_separator() -> str {{ {:?} }}", if cfg!(windows) { ";" } else { ":" }),
         config::sdk(public),
         providers::sdk(public),
         distribution::sdk(public),

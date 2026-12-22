@@ -26,7 +26,7 @@ pub fn inputs() -> Inputs {
     Inputs {}
 }
 pub fn paths_env(key: str, values: Vec<Artifact>, suffix: str) -> PathEnv {
-    PathEnv { key: key, artifacts: values, suffix: suffix, separator: ":" }
+    PathEnv { key: key, artifacts: values, suffix: suffix, separator: host_path_separator() }
 }
 impl Inputs {
     pub fn with_sources(self, sources: Vec<str>) -> Inputs {

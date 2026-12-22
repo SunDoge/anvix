@@ -237,7 +237,7 @@ impl Unit {
                         let path = self.directory.join(inc);
                         !inc.is_empty()
                             && path.starts_with(&root)
-                            && path.canonicalize().is_ok_and(|real| real == path)
+                            && platform::canonicalize(&path).is_ok_and(|real| real == path)
                     })
             })
     }
@@ -297,7 +297,7 @@ impl Unit {
             generation.and_then(|n| Some((n, tempfile::NamedTempFile::new_in(".anvix").ok()?)));
         if let Some((_, file)) = &deps {
             cmd.args(["-MD", "-MT", "anvix", "-MF"])
-                .arg(file.path().canonicalize()?);
+                .arg(platform::canonicalize(file.path())?);
         }
         let slot = scheduler::command(&mut cmd)?;
         let pp = cmd
@@ -341,7 +341,7 @@ impl Unit {
         }
         action(&label, &id, "unit.o", |dir| {
             let _compile = trace::span("cc", "compile");
-            let dir = dir.canonicalize()?;
+            let dir = platform::canonicalize(dir)?;
             let src = dir.join(if self.file.extension().is_some_and(|e| e == "c") {
                 "unit.i"
             } else {
@@ -441,7 +441,7 @@ pub fn build(
     )?;
     action(name, &id, &out, |dir| {
         let _link = trace::span("cc", "link or archive");
-        let dest = dir.canonicalize()?.join(&out);
+        let dest = platform::canonicalize(dir)?.join(&out);
         let mut cmd = Command::new(exe);
         cmd.args(&prefix)
             .current_dir(Path::new(".").join(package(name)));

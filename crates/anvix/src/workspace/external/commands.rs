@@ -39,7 +39,7 @@ impl Config {
             }
             (Some(name), Some(path), false) => {
                 self.source(name)?;
-                let path = path.canonicalize()?;
+                let path = platform::canonicalize(path)?;
                 ensure!(
                     path.is_dir() && !path.starts_with(env::current_dir()?.join(".anvix")),
                     "expected a source directory outside .anvix"
@@ -132,7 +132,7 @@ impl Config {
             .unwrap_or(Path::new("."));
         fs::create_dir_all(parent)?;
         ensure!(
-            parent.canonicalize()?.starts_with(env::current_dir()?),
+            platform::canonicalize(parent)?.starts_with(env::current_dir()?),
             "patch must be inside the workspace"
         );
         let temp = tempfile::NamedTempFile::new_in(parent)?;

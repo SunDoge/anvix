@@ -101,7 +101,7 @@ fn members(root: &Path, config: &workspace::Config) -> Result<Vec<Member>> {
     );
     let mut results = vec![];
     for line in std::str::from_utf8(&output.stdout)?.lines() {
-        let path = root.join(line).canonicalize()?;
+        let path = platform::canonicalize(root.join(line))?;
         let file = path.join("pyproject.toml");
         incremental::track(|state| state.file(&file));
         let data: toml::Table = toml::from_str(&fs::read_to_string(&file)?)
@@ -238,9 +238,7 @@ pub fn expand(
             safe(path)?;
             root.push(path);
         }
-        let root = Path::new(".")
-            .join(root)
-            .canonicalize()
+        let root = platform::canonicalize(Path::new(".").join(root))
             .context("missing uv project directory")?;
         ensure!(
             root.join("pyproject.toml").is_file(),

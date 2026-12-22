@@ -155,7 +155,7 @@ impl Repository {
         } else {
             git(dir, &["merge-base", "--is-ancestor", &base, &head])
                 .context("repo HEAD does not descend from the locked commit")?;
-            let tmp = stage.canonicalize()?.join("pending.bundle");
+            let tmp = anvix_platform::canonicalize(stage)?.join("pending.bundle");
             let file = tmp.to_str().context("invalid bundle path")?;
             git(dir, &["bundle", "create", file, &format!("{base}..HEAD")])?;
             ensure!(
@@ -194,7 +194,7 @@ impl Repository {
                 !path.is_symlink() && path.is_file() && digest(&path)? == *id,
                 "missing or damaged repo bundle {id}"
             );
-            Some(path.canonicalize()?)
+            Some(anvix_platform::canonicalize(path)?)
         } else {
             None
         };
@@ -427,7 +427,7 @@ impl Publication {
 
 impl Pin {
     pub fn use_local_git(&self, cmd: &mut Command, dir: &Path) -> Result<()> {
-        let url = url::Url::from_file_path(dir.canonicalize()?)
+        let url = url::Url::from_file_path(anvix_platform::canonicalize(dir)?)
             .map_err(|_| anyhow::anyhow!("invalid checkout path"))?;
         let count = env::var("GIT_CONFIG_COUNT")
             .unwrap_or_else(|_| "0".into())

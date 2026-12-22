@@ -47,7 +47,7 @@ impl Config {
         );
         if let Some(local) = &source.local {
             ensure!(
-                dir.try_exists()? && *local == dir.canonicalize()?,
+                dir.try_exists()? && *local == platform::canonicalize(&dir)?,
                 "another local override is active for {name}"
             );
         }

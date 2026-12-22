@@ -123,7 +123,9 @@ fn manifests(meta: &Metadata, state: &mut incremental::Snapshot) -> Option<Vec<P
     let mut paths = vec![root.join("Cargo.toml")];
     for p in meta.workspace_packages() {
         let file = p.manifest_path.as_std_path();
-        if files::ignored(file.strip_prefix(&cwd).ok()?) || file.canonicalize().ok()? != file {
+        if files::ignored(file.strip_prefix(&cwd).ok()?)
+            || platform::canonicalize(file).ok()? != file
+        {
             return None;
         }
         paths.push(file.to_owned());
@@ -397,9 +399,7 @@ pub fn expand(
         };
         let path = opts.manifest.as_deref().unwrap_or("Cargo.toml");
         safe(path)?;
-        let manifest = pkg
-            .join(path)
-            .canonicalize()
+        let manifest = platform::canonicalize(pkg.join(path))
             .with_context(|| format!("missing Cargo manifest {path}"))?;
         let meta = match workspaces.entry((manifest.clone(), opts.locked)) {
             std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
@@ -647,7 +647,9 @@ pub fn build(
             environment,
         ),
     )?;
-    let dir = cmd.get_current_dir().and_then(|d| d.canonicalize().ok());
+    let dir = cmd
+        .get_current_dir()
+        .and_then(|d| platform::canonicalize(d).ok());
     let memory = eligible.then(|| ARTIFACTS.get(&id)).flatten();
     let hit = memory
         .as_ref()

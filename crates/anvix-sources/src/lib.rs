@@ -69,7 +69,9 @@ fn git_index(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<Vec<u8>>
         .env_remove("GIT_OBJECT_DIRECTORY")
         .env(
             "GIT_CEILING_DIRECTORIES",
-            dir.canonicalize()?.parent().context("missing Git parent")?,
+            anvix_platform::canonicalize(dir)?
+                .parent()
+                .context("missing Git parent")?,
         )
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_LFS_SKIP_SMUDGE", "1")
@@ -99,7 +101,7 @@ fn git_index(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<Vec<u8>>
 }
 // GIT_CEILING_DIRECTORIES keeps git apply out of the parent workspace.
 pub fn apply(root: &Path, patch: &Path) -> Result<()> {
-    let patch = patch.canonicalize()?;
+    let patch = anvix_platform::canonicalize(patch)?;
     git(
         root,
         &[
@@ -231,7 +233,7 @@ impl Repository {
             let index = tmp.path().join("index");
             git_index(path, &["read-tree", "HEAD"], Some(&index))?;
             for file in previous {
-                let file = Path::new(file).canonicalize()?;
+                let file = anvix_platform::canonicalize(Path::new(file))?;
                 git_index(
                     path,
                     &[
@@ -305,7 +307,7 @@ impl Repository {
                 ],
             )?;
         }
-        Ok((dir.canonicalize()?, lock))
+        Ok((anvix_platform::canonicalize(dir)?, lock))
     }
 
     // Each workspace gets a private checkout and index. The shared bare
@@ -328,7 +330,7 @@ impl Repository {
                 ],
             )?;
         }
-        let path = dir.join("objects").canonicalize()?;
+        let path = anvix_platform::canonicalize(dir.join("objects"))?;
         let path = path.to_str().context("invalid Git cache path")?;
         ensure!(!path.contains(['\n', '\r']), "invalid Git cache path");
         fs::write(
@@ -368,7 +370,7 @@ impl Repository {
                 ],
             )?;
         }
-        let dir = tmp.canonicalize()?.join("sparse-worktree");
+        let dir = anvix_platform::canonicalize(tmp)?.join("sparse-worktree");
         let path = dir.to_str().context("invalid sparse checkout path")?;
         git(
             &mirror,

@@ -231,8 +231,8 @@ type Tools = quick_cache::sync::Cache<String, ResolvedTool>;
 
 fn resolve_tool(pkg: &Path, tool: &str, graph: &Graph) -> Result<ResolvedTool> {
     let mut managed = BTreeMap::new();
-    let path = if tool.contains('/') {
-        std::path::absolute(pkg.join(tool))?
+    let path = if platform::is_tool_path(tool) {
+        platform::find_tool(std::path::absolute(pkg.join(tool))?)?
     } else if let Some(exe) = graph.workspace.resolve(tool)? {
         managed.insert(
             "PATH".into(),
@@ -328,7 +328,7 @@ impl Input {
             _ => "g++",
         };
         let resolve = |tool: &str| {
-            if tool.contains('/') {
+            if platform::is_tool_path(tool) {
                 resolve_tool(pkg, tool, graph)
             } else {
                 tools.get_or_insert_with(tool, || resolve_tool(pkg, tool, graph))
@@ -584,7 +584,7 @@ impl Input {
                     .envs(environment(env)?);
                 if let Some(out) = out {
                     let temp = tempfile::tempdir_in(".anvix")?;
-                    let dir = temp.path().canonicalize()?;
+                    let dir = platform::canonicalize(temp.path())?;
                     let dest = dir.join(out.as_ref());
                     fs::create_dir_all(dest.parent().unwrap())?;
                     run(cmd.args(expand(
@@ -595,7 +595,7 @@ impl Input {
                 } else {
                     progress::action(progress::Action::Run, name);
                     run(cmd.args(expand(&mut args.iter().map(String::as_str), None)?))?;
-                    pkg.canonicalize()?
+                    platform::canonicalize(pkg)?
                 }
             }
             Kind::CommandRun { tool, args, env }
@@ -673,7 +673,7 @@ impl Input {
                     ),
                 )?;
                 cache::generated(name, &id, out, publish, self.remote.as_ref(), |dir| {
-                    let dir = dir.canonicalize()?;
+                    let dir = platform::canonicalize(dir)?;
                     let dest = dir.join(out.as_ref());
                     if matches!(tool.as_ref(), WRITE_FILE | deploy::TOOL) {
                         // Literal SDK output must never undergo command placeholder expansion.

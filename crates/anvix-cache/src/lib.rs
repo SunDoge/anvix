@@ -238,7 +238,7 @@ pub fn reuse(label: &str, id: &str, name: &str) -> Option<PathBuf> {
     let (restored, _) = lookup(&dir, &manifest_path(&dir), id, name).ok()?;
     event.record("outcome", if restored { "restore" } else { "hit" });
     log_reuse(label, restored);
-    dir.join(name).canonicalize().ok()
+    platform::canonicalize(dir.join(name)).ok()
 }
 
 fn log_reuse(label: &str, restored: bool) {
@@ -290,7 +290,7 @@ fn cached_with_fetch(
                         tracing::warn!("global cache seed failed for {label}: {e}");
                     }
                 }
-                return Ok((output.canonicalize()?, entries));
+                return Ok((platform::canonicalize(&output)?, entries));
             }
             Err(err) => {
                 let reason = match err.to_string().as_str() {
@@ -330,7 +330,7 @@ fn cached_with_fetch(
                     .record("outcome", "restore")
                     .record("reason", "restored from the global worktree cache");
                 progress::action(Action::Restore, label);
-                return Ok((output.canonicalize()?, entries));
+                return Ok((platform::canonicalize(&output)?, entries));
             }
             Err(err) => {
                 cache.record("reason", "global cache verification failed");
@@ -357,7 +357,7 @@ fn cached_with_fetch(
     }
     tracing::debug!(target: "anvix::cache", target_label = label, outcome, "action completed");
     cache.record("outcome", outcome);
-    Ok((output.canonicalize()?, Arc::new(entries)))
+    Ok((platform::canonicalize(&output)?, Arc::new(entries)))
 }
 
 pub fn action(

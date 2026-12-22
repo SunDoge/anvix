@@ -7,6 +7,8 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
+dunce = "1.0.5"
+which = "8.0.6"
 glob.workspace = true
 globset.workspace = true
 jwalk = "0.8.1"

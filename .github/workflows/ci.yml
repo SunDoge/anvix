@@ -54,6 +54,15 @@ jobs:
       - run: cargo fmt --manifest-path tools/cargo-bootstrap/Cargo.toml -- --check
       - run: cargo test --manifest-path .anvix/cargo-bootstrap/Cargo.toml --locked
 
+  windows-paths:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *rust
+      - name: Test native Windows tool discovery and paths
+        run: cargo test --locked -p anvix-platform
+
   check:
     runs-on: ubuntu-24.04
     timeout-minutes: 45

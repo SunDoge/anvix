@@ -533,7 +533,7 @@ impl Script {
             if dep.is_dir() {
                 // A non-cacheable dependency can have arbitrary side effects.
                 execute()?;
-                return Ok(pkg.canonicalize()?);
+                return Ok(platform::canonicalize(pkg)?);
             }
             tokens.push((
                 dep.parent()
@@ -545,7 +545,7 @@ impl Script {
         }
         if self.task.cache == Some(false) {
             execute()?;
-            return Ok(pkg.canonicalize()?);
+            return Ok(platform::canonicalize(pkg)?);
         }
         let id = key("js-script-v2", (name, recipe, tokens))?;
         let (inc, exc) = patterns(&self.task.outputs)?;

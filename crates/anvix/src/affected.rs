@@ -124,7 +124,7 @@ pub fn select(base: &str, graph: &mut Graph, rules: &BTreeMap<String, Rule>) -> 
             | Kind::CommandTest { tool, .. }
             | Kind::CommandRun { tool, .. }
             | Kind::ToolBuild { tool, .. }
-                if tool.contains('/') =>
+                if platform::is_tool_path(tool) =>
             {
                 owners
                     .entry(pkg.join(tool.as_ref()))

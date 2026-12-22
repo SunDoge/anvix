@@ -144,24 +144,57 @@ pub fn running_image() -> io::Result<std::path::PathBuf> {
     Ok(path)
 }
 
-pub fn find_tool(dir: &Path, tool: &str) -> Option<std::path::PathBuf> {
-    let path = dir.join(tool);
-    if path.is_file() {
-        return Some(path);
-    }
-    #[cfg(windows)]
-    for ext in [".exe", ".cmd", ".bat"] {
-        let candidate = dir.join(format!("{tool}{ext}"));
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
+pub use dunce::canonicalize;
+
+pub fn is_tool_path(tool: &str) -> bool {
+    tool.contains(std::path::is_separator)
+}
+
+pub fn find_tool(tool: impl AsRef<std::ffi::OsStr>) -> anyhow::Result<std::path::PathBuf> {
+    use anyhow::Context;
+    let tool = tool.as_ref();
+    let found = which::which(tool)
+        .with_context(|| format!("missing tool {} on PATH", Path::new(tool).display()))?;
+    // Keep the invocation name for multicall executables such as rustup.
+    let path = std::path::absolute(found)?;
+    Ok(dunce::simplified(&path).to_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn tools_require_execute_permission_and_keep_aliases() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let alias = dir.path().join("my tool");
+        std::fs::write(&alias, "")?;
+        assert!(find_tool(&alias).is_err());
+        std::fs::remove_file(&alias)?;
+        std::os::unix::fs::symlink(std::env::current_exe()?, &alias)?;
+        assert_eq!(find_tool(&alias)?, alias);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_tool_paths() -> anyhow::Result<()> {
+        assert!(is_tool_path(r"tools\build"));
+        assert!(is_tool_path("tools/build"));
+        assert!(!is_tool_path("build"));
+        let dir = tempfile::tempdir()?;
+        let exe = dir.path().join("my tool.exe");
+        std::fs::write(&exe, "")?;
+        let resolved = find_tool(dir.path().join("my tool"))?;
+        assert_eq!(canonicalize(&resolved)?, canonicalize(&exe)?);
+        assert_eq!(
+            canonicalize(&exe)?,
+            canonicalize(dir.path())?.join("my tool.exe")
+        );
+        assert!(!canonicalize(&exe)?.to_string_lossy().starts_with(r"\\?\"));
+        Ok(())
+    }
 
     #[test]
     fn snapshots_are_independent() -> io::Result<()> {

@@ -96,8 +96,8 @@ pub fn validate(tool: &str, args: &[String], out: &str, count: usize) -> Result<
 }
 
 fn executable(pkg: &Path, tool: &str) -> Result<PathBuf> {
-    if tool.contains(['/', '\\']) {
-        Ok(pkg.join(tool).canonicalize()?)
+    if platform::is_tool_path(tool) {
+        platform::find_tool(std::path::absolute(pkg.join(tool))?)
     } else {
         find(tool)
     }
@@ -178,7 +178,7 @@ impl Extract {
         root: &Path,
         links: &mut Links,
     ) -> Result<()> {
-        let archive = path.canonicalize()?;
+        let archive = platform::canonicalize(path)?;
         let mut cmd = Command::new(executable(pkg, &self.tool)?);
         cmd.current_dir(pkg);
         for arg in &self.args {

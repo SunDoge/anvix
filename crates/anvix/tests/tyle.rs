@@ -1268,3 +1268,20 @@ fn embedded_lsp_loads_sdk_and_tracks_sibling_entries_and_imports() {
         assert_eq!(errors, [true, false], "{file}: {replies:?}");
     }
 }
+
+#[test]
+fn paths_env_uses_host_separator() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("BUILD.tyl"), r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
+        let a = write_file("a", "a", "a");
+        let b = write_file("b", "b", "b");
+        let config = inputs().with_paths([paths_env("SEARCH", [a.artifact, b.artifact], "")]);
+        [a.rule, b.rule, command_run_with("run", "cat", [input(a.artifact), input(b.artifact)], config)]
+    }"#).unwrap();
+    let plan = cli(root.path(), &["plan", ":run"], true);
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    assert!(
+        plan.contains(&format!("{{depdir:0}}{sep}{{depdir:1}}")),
+        "{plan}"
+    );
+}

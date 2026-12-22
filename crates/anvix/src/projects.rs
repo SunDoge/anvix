@@ -93,7 +93,7 @@ fn go(dir: &Path, cross: Option<&Cross>, config: &workspace::Config) -> Result<S
         "go list: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let root = dir.canonicalize()?;
+    let root = platform::canonicalize(dir)?;
     let mut s = String::new();
     for line in std::str::from_utf8(&output.stdout)?
         .lines()
@@ -102,7 +102,8 @@ fn go(dir: &Path, cross: Option<&Cross>, config: &workspace::Config) -> Result<S
         let rel = Path::new(line)
             .strip_prefix(&root)?
             .to_str()
-            .context("invalid Go package path")?;
+            .context("invalid Go package path")?
+            .replace(std::path::MAIN_SEPARATOR, "/");
         let (name, pkg) = if rel.is_empty() {
             ("app".to_owned(), ".".to_owned())
         } else {

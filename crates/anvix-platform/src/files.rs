@@ -101,7 +101,11 @@ impl Search<'_> {
     fn add(&self, path: &Path, out: &mut Vec<String>) -> Result<()> {
         let rel = path.strip_prefix(self.root)?;
         if self.include.matches(rel) && !self.exclude.matches(rel) {
-            out.push(rel.to_str().context("non-UTF8 source path")?.into());
+            out.push(
+                rel.to_str()
+                    .context("non-UTF8 source path")?
+                    .replace(std::path::MAIN_SEPARATOR, "/"),
+            );
         }
         Ok(())
     }
@@ -198,6 +202,7 @@ mod tests {
             serial.sort();
             parallel.sort();
             assert_eq!(parallel, serial);
+            assert!(parallel.iter().any(|path| path == "src/a.rs"));
             assert_eq!(parallel.len(), if local { 2 } else { 6 });
         }
     }

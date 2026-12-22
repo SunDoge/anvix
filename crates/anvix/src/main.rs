@@ -99,12 +99,7 @@ fn config_digest(value: impl Serialize) -> Result<String> {
 }
 
 fn find(tool: &str) -> Result<PathBuf> {
-    for p in env::split_paths(&env::var_os("PATH").unwrap_or_default()) {
-        if let Some(exe) = platform::find_tool(&p, tool) {
-            return Ok(std::path::absolute(exe)?);
-        }
-    }
-    bail!("missing tool {tool} on PATH")
+    platform::find_tool(tool)
 }
 fn run(cmd: &mut Command) -> Result<()> {
     let _slot = scheduler::command(cmd)?;
@@ -203,7 +198,7 @@ fn asset(a: &Asset) -> Result<PathBuf> {
                 &id,
                 output,
                 |dir| {
-                    let dir = dir.canonicalize()?;
+                    let dir = platform::canonicalize(dir)?;
                     let dest = dir.join(output);
                     run(Command::new(exe)
                         .args(toolchain::prefix(tool))
@@ -271,7 +266,8 @@ binary({{
         .collect::<Vec<_>>();
     if packages.len() != 1
         || bins.len() != 1
-        || packages[0].manifest_path.as_std_path() != Path::new("Cargo.toml").canonicalize()?
+        || packages[0].manifest_path.as_std_path()
+            != platform::canonicalize(Path::new("Cargo.toml"))?
     {
         return init_graph("import { workspace } from 'anvix/cargo';\nworkspace();\n");
     }
