@@ -150,7 +150,7 @@ rustup target add x86_64-pc-windows-gnu aarch64-apple-darwin x86_64-apple-darwin
 ./anvix build --target aarch64-unknown-linux-gnu --zig //release:archive
 ```
 
-只需要可执行文件时把目标换成 `:anvix`。构建 `//release:archive` 时，Anvix 为宿主机编译打包工具，由它执行 `bundle --binary` 复制目标文件和许可证。最后一行给出 `anvix-<triple>.tar.gz` 的缓存路径。两种 Linux 架构的发布包都使用根目录 `BUILD.ts` 声明的 glibc 基线。
+只需要可执行文件时把目标换成 `:anvix`。构建 `//release:archive` 时，Anvix 为宿主机编译打包工具，由它执行 `bundle --binary` 复制目标文件和许可证。最后一行给出 `anvix-<triple>.tar.gz` 的缓存路径。本地 Linux 构建使用根目录 BUILD 文件声明的 glibc 基线。[发布工作流](/distribution/) 单独设置基线，直接用 Cargo 构建。
 
 macOS 与 Windows 支持处于实验阶段。两个平台默认前台执行，显式请求 Linux daemon 会报错。Windows 使用 Job Object 管理服务，重新计算文件内容哈希以验证缓存。Linux 保留 inotify、reflink 和常驻进程优化。
 

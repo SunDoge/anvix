@@ -150,7 +150,7 @@ rustup target add x86_64-pc-windows-gnu aarch64-apple-darwin x86_64-apple-darwin
 ./anvix build --target aarch64-unknown-linux-gnu --zig //release:archive
 ```
 
-Use `:anvix` for just the executable. For `//release:archive`, Anvix builds a host packaging tool that runs `bundle --binary` to copy the target executable and license. The last line prints the cache path to `anvix-<triple>.tar.gz`. Both Linux releases use the glibc baseline declared in the root `BUILD.ts`.
+Use `:anvix` for just the executable. For `//release:archive`, Anvix builds a host packaging tool that runs `bundle --binary` to copy the target executable and license. The last line prints the cache path to `anvix-<triple>.tar.gz`. These local builds use the glibc baseline from the root BUILD file. The [release workflow](/en/distribution/) sets its own baseline and builds directly with Cargo.
 
 macOS and Windows support is experimental. Both run in the foreground by default and reject explicit Linux daemon requests. Windows manages services with Job Objects and rehashes files to verify caches. Linux retains inotify, reflink and daemon optimizations.
 

@@ -5,6 +5,7 @@ updates:
       - /
       - /examples/player
       - /examples/score
+      - /tools/xtask
     schedule:
       interval: weekly
     groups:

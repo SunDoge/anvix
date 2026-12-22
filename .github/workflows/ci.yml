@@ -39,6 +39,11 @@ jobs:
           cargo metadata --locked --format-version 1 |
             jq -e '[.packages[] | select((.source // "") | startswith("git+https://github.com/facebook/buck2?"))] |
               length > 0 and all(.manifest_path | contains("/.anvix/cargo-sources/"))'
+      - name: Check standalone release tooling
+        run: |
+          cargo fmt --manifest-path tools/xtask/Cargo.toml -- --check
+          cargo clippy --manifest-path tools/xtask/Cargo.toml --locked --all-targets -- -D warnings
+          cargo test --manifest-path tools/xtask/Cargo.toml --locked
       - name: Check workspace versions
         run: |
           cargo metadata --locked --no-deps --format-version 1 |

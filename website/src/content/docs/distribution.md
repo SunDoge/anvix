@@ -37,7 +37,15 @@ env -i PATH=/missing "$PWD/target/anvix-linux-x86_64/anvix" check examples/graph
 | macOS       | Intel         | `anvix-x86_64-apple-darwin.tar.gz`       |
 | Windows GNU | x64           | `anvix-x86_64-pc-windows-gnu.tar.gz`     |
 
-工作流验证每个包的二进制格式、架构和许可证，并运行 Linux x86_64 CLI 检查版本和离线类型检查。其余四个包通过 Zig 交叉编译。macOS 和 Windows 支持仍处于实验阶段，工作流没有在这些系统上运行 CLI。
+发布使用 `tools/xtask` 中的独立 Rust 工作区，通过 `cargo zigbuild --locked --release` 构建 CLI。xtask 有自己的锁文件，不依赖任何 Anvix crate。在 Linux 上安装 Zig、cargo-zigbuild、LLVM 和目标平台的 Rust 标准库后，可从仓库根目录复现发布包。若工具名带版本号，用 `LLVM_STRIP` 指定。
+
+```sh
+LLVM_STRIP=llvm-strip-18 cargo xtask release x86_64-unknown-linux-gnu target/dist
+# 五个平台的包都生成到同一目录后执行
+cargo xtask checksums target/dist
+```
+
+Linux 的 glibc 基线为 2.35。Linux 和 Windows 使用 `--strip-unneeded`，macOS 使用 `--strip-all`。xtask 解包验证二进制格式、架构和许可证后才导出压缩包。仅在 Linux x86_64 上运行新 CLI 的 `--version`。BUILD 文件检查和自举测试由日常 CI 单独执行。macOS 和 Windows 支持仍处于实验阶段。
 
 工作流从标签指向的提交构建。上传前再次核对标签与构建提交一致且 Release 仍为草稿，上传五个压缩包和 `SHA256SUMS`，再下载草稿附件并校验。只有全部通过才会公开发布。
 

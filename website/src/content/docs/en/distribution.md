@@ -37,7 +37,15 @@ On first setup, check **Allow GitHub Actions to create and approve pull requests
 | macOS       | Intel         | `anvix-x86_64-apple-darwin.tar.gz`       |
 | Windows GNU | x64           | `anvix-x86_64-pc-windows-gnu.tar.gz`     |
 
-The workflow checks binary format, architecture and licenses for each archive. It runs the Linux x86_64 CLI for version and offline type checks. Zig cross-compiles the other four archives. macOS and Windows remain experimental and the workflow does not execute the CLI on those systems.
+The standalone Rust workspace in `tools/xtask` builds the CLI with `cargo zigbuild --locked --release`. It has its own lockfile and no Anvix crate dependencies. To reproduce a release archive from the repository root on Linux, install Zig, cargo-zigbuild, LLVM and the target Rust standard library. Set `LLVM_STRIP` if the tool is installed under a versioned name.
+
+```sh
+LLVM_STRIP=llvm-strip-18 cargo xtask release x86_64-unknown-linux-gnu target/dist
+# After building all five targets into the same directory
+cargo xtask checksums target/dist
+```
+
+The Linux glibc baseline is 2.35. The task uses `--strip-unneeded` for Linux and Windows and `--strip-all` for macOS. It verifies the extracted binary format, architecture and notices before exporting each archive. Only the Linux x86_64 CLI runs, solely to check `--version`. CI handles BUILD file checks and self-hosting separately. macOS and Windows remain experimental.
 
 Builds use the tagged commit. Before uploading five archives and `SHA256SUMS`, the workflow confirms the tag still matches and the release is still a draft. It downloads and verifies draft assets before publishing.
 

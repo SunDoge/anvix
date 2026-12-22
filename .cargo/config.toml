@@ -5,3 +5,6 @@ include = [{ path = "../.anvix/cargo-sources/config.toml", optional = true }]
 # locked revisions without downloading the full repository history.
 [unstable]
 git = "shallow-deps"
+
+[alias]
+xtask = "run --locked --manifest-path tools/xtask/Cargo.toml --"
