@@ -182,10 +182,10 @@ impl Extract {
         let mut cmd = Command::new(executable(pkg, &self.tool)?);
         cmd.current_dir(pkg);
         for arg in &self.args {
-            cmd.arg(
-                arg.replace("{archive}", &archive.to_string_lossy())
-                    .replace("{dir}", &dir.to_string_lossy()),
-            );
+            let mut value = arg.clone();
+            platform::replace_command_path(&mut value, "{archive}", &archive);
+            platform::replace_command_path(&mut value, "{dir}", dir);
+            cmd.arg(value);
         }
         run(&mut cmd)?;
         ensure!(

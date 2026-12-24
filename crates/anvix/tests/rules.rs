@@ -2329,3 +2329,45 @@ strip=true
         .contains("no LLD retention")
     );
 }
+
+#[test]
+fn command_paths_expand_inside_arguments_and_environment() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(d, "packaging/icons/My App.ico", "icon");
+    for file in ["first", "second", "third"] {
+        write(d, file, "");
+    }
+    write(
+        d,
+        "probe.rs",
+        r#"
+fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let icon = if cfg!(windows) { r"packaging\icons\My App.ico" } else { "packaging/icons/My App.ico" };
+    assert_eq!(args[0], format!("/DICON={icon}"));
+    assert_eq!(args[1], "https://example.org/a/b");
+    assert_eq!(&args[2..6], &["first","second","third",icon]);
+    assert_eq!(std::env::var("ICON").unwrap(), icon);
+    assert!(std::path::Path::new(&args[6]).is_file());
+    if cfg!(windows) { assert!(args[6..].iter().all(|arg| !arg.contains('/'))); }
+    assert_eq!(std::path::Path::new(&args[6]).parent().unwrap().to_str().unwrap(),args[7]);
+    let suffix=if cfg!(windows) {r"nested\result"} else {"nested/result"};
+    assert!(args[8].ends_with(suffix));
+    std::fs::write(&args[8], std::fs::read(icon).unwrap()).unwrap();
+}
+"#,
+    );
+    write(
+        d,
+        "BUILD.ts",
+        r#"import { genRule } from "anvix/core";
+const probe = genRule({name:"probe",tool:"rustc",srcs:["probe.rs"],args:["{src:0}","-o","{out}"],out:"probe.exe"});
+genRule({name:"installer",tool:probe,srcs:["first","second","third","packaging/icons/My App.ico"],
+    args:["/DICON={src:3}","https://example.org/a/b","{srcs}","{dep:0}","{depdir:0}","{out}"],
+    env:{ICON:"{src:3}"},out:"nested/result"});"#,
+    );
+    let result = run(d, &["build", ":installer"], true);
+    let path = result.trim().split_once(' ').unwrap().1;
+    assert_eq!(fs::read_to_string(path).unwrap(), "icon");
+}

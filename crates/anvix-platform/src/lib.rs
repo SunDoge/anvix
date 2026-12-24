@@ -146,6 +146,27 @@ pub fn running_image() -> io::Result<std::path::PathBuf> {
 
 pub use dunce::canonicalize;
 
+/// Render a path for a host tool. Do not canonicalize package-relative inputs
+/// or rewrite surrounding argument text such as NSIS /D options.
+pub fn command_path(path: &Path) -> std::borrow::Cow<'_, str> {
+    render_path(path, std::path::MAIN_SEPARATOR_STR)
+}
+
+fn render_path<'a>(path: &'a Path, separator: &str) -> std::borrow::Cow<'a, str> {
+    let text = path.to_string_lossy();
+    if separator != "/" && text.contains('/') {
+        return text.replace('/', separator).into();
+    }
+    text
+}
+
+/// Avoid rendering or allocating paths for placeholders absent from this argument.
+pub fn replace_command_path(value: &mut String, token: &str, path: &Path) {
+    if value.contains(token) {
+        *value = value.replace(token, &command_path(path));
+    }
+}
+
 pub fn is_tool_path(tool: &str) -> bool {
     tool.contains(std::path::is_separator)
 }
@@ -163,6 +184,29 @@ pub fn find_tool(tool: impl AsRef<std::ffi::OsStr>) -> anyhow::Result<std::path:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_paths_only_replace_the_placeholder() {
+        let mut arg = "/DICON={src:3} /DURL=https://example.org/a/b".to_owned();
+        replace_command_path(
+            &mut arg,
+            "{src:3}",
+            Path::new("packaging/icons/App Name.ico"),
+        );
+        let expected = if cfg!(windows) {
+            r"/DICON=packaging\icons\App Name.ico /DURL=https://example.org/a/b"
+        } else {
+            "/DICON=packaging/icons/App Name.ico /DURL=https://example.org/a/b"
+        };
+        assert_eq!(arg, expected);
+        let mixed = Path::new(r"C:\stage/bin/tool.exe");
+        assert_eq!(render_path(mixed, r"\"), r"C:\stage\bin\tool.exe");
+        assert_eq!(render_path(mixed, "/"), r"C:\stage/bin/tool.exe");
+        assert_eq!(
+            render_path(Path::new("packaging/icons/plicowarden.ico"), r"\"),
+            r"packaging\icons\plicowarden.ico"
+        );
+    }
 
     #[cfg(unix)]
     #[test]

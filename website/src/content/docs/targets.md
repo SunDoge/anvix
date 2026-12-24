@@ -169,6 +169,8 @@ alias({ name: "demo", actual: hello });
 
 在动作的 `args` 中，单独一个 `"{srcs}"` 会为展开后的每个文件传入一个参数，路径里有空格也适用。`{src:0}` 指第一个文件。显式构建文件组或通过 `deps` 引用它会得到 `files.json` 清单。
 
+文件占位符按运行工具的主机展开。Windows 上的 `/DICON={src:3}` 可展开为 `/DICON=packaging\icons\app.ico`，Linux 上交叉打包 Windows 应用时仍使用 `/`。参数中的其他文字、URL 和脚本正文保持原样。
+
 `alias` 的 `actual` 接受目标对象或标签。查询图会保留别名，构建时复用实际目标的产物。可以显式对别名执行 `build`、`run` 或 `test`，具体取决于实际目标的类型。批量构建和测试会跳过别名。
 
 ## 限制跨包访问

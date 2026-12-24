@@ -169,6 +169,8 @@ alias({ name: "demo", actual: hello });
 
 A standalone `"{srcs}"` in `args` passes each file as a separate argument, even with spaces in paths. `{src:0}` selects the first file. Building a group directly or referencing it in `deps` yields a `files.json` manifest.
 
+File placeholders use the tool host’s path separators. On Windows, `/DICON={src:3}` can expand to `/DICON=packaging\icons\app.ico`. Linux keeps `/` when packaging a Windows application. Other argument text, URLs and literal script bodies stay unchanged.
+
 An `alias` accepts a target object or label as `actual`. Queries retain aliases and builds reuse the underlying artifact. Select an alias explicitly for `build`, `run` or `test` if its target supports the command. Bulk builds and tests skip aliases.
 
 ## Control package visibility

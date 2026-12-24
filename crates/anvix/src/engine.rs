@@ -9,6 +9,7 @@ use dice::{
 use graph::{Graph, Kind, Rule, package};
 use lasso::{Key as _, Spur, ThreadedRodeo};
 use pagable::{Pagable, pagable_typetag};
+use platform::{command_path, replace_command_path};
 use rayon::prelude::*;
 use std::sync::{Arc, LazyLock};
 
@@ -74,8 +75,10 @@ fn launcher_args(path: &Path, out: &str, params: &[String]) -> Result<Vec<String
     Ok(params
         .iter()
         .map(|s| {
-            s.replace("{dir}", &dir.to_string_lossy())
-                .replace("{out}", &path.to_string_lossy())
+            let mut value = s.clone();
+            replace_command_path(&mut value, "{dir}", dir);
+            replace_command_path(&mut value, "{out}", path);
+            value
         })
         .collect())
 }
@@ -454,7 +457,11 @@ impl Input {
                     continue;
                 }
                 if arg == "{srcs}" {
-                    expanded.extend(sources.iter().cloned());
+                    expanded.extend(
+                        sources
+                            .iter()
+                            .map(|src| command_path(Path::new(src)).into_owned()),
+                    );
                     continue;
                 }
                 if self.rule.native.is_some() && native.expand(arg, &mut expanded) {
@@ -471,7 +478,7 @@ impl Input {
                         .root
                         .as_ref()
                         .context("{sysroot} requires native.sysroot")?;
-                    value = value.replace("{sysroot}", &root.to_string_lossy());
+                    replace_command_path(&mut value, "{sysroot}", root);
                 }
                 if let Some(cross) = &self.rule.cross {
                     value = value.replace("{target}", &cross.target);
@@ -482,19 +489,19 @@ impl Input {
                         let quoted = dest.to_string_lossy().replace('\'', "'\\''");
                         value = value.replace("{out:posix}", &format!("'{quoted}'"));
                     }
-                    value = value
-                        .replace("{out}", &dest.to_string_lossy())
-                        .replace("{dir}", &dir.to_string_lossy());
+                    replace_command_path(&mut value, "{out}", dest);
+                    replace_command_path(&mut value, "{dir}", dir);
                 }
                 for (i, path) in deps.iter().enumerate() {
-                    value = value.replace(&format!("{{dep:{i}}}"), &path.to_string_lossy());
+                    replace_command_path(&mut value, &format!("{{dep:{i}}}"), path);
                     if let Some(parent) = path.parent() {
-                        value =
-                            value.replace(&format!("{{depdir:{i}}}"), &parent.to_string_lossy());
+                        replace_command_path(&mut value, &format!("{{depdir:{i}}}"), parent);
                     }
                 }
-                for (i, path) in sources.iter().enumerate() {
-                    value = value.replace(&format!("{{src:{i}}}"), path);
+                if value.contains("{src:") {
+                    for (i, path) in sources.iter().enumerate() {
+                        replace_command_path(&mut value, &format!("{{src:{i}}}"), Path::new(path));
+                    }
                 }
                 ensure!(
                     !value.contains("{src:")
@@ -658,9 +665,24 @@ impl Input {
                         .iter()
                         .map(|p| cache::dependency(&root, p))
                         .collect::<Result<Vec<_>>>()?;
-                    ("portable-genrule-v2", portable.as_slice())
+                    // Windows command placeholders now emit native paths.
+                    (
+                        if cfg!(windows) {
+                            "portable-genrule-v3"
+                        } else {
+                            "portable-genrule-v2"
+                        },
+                        portable.as_slice(),
+                    )
                 } else {
-                    ("target-v3", deps)
+                    (
+                        if cfg!(windows) {
+                            "target-v4"
+                        } else {
+                            "target-v3"
+                        },
+                        deps,
+                    )
                 };
                 let id = key(
                     version,
