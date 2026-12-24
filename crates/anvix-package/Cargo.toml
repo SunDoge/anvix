@@ -19,3 +19,4 @@ uuid.workspace = true
 tar.workspace = true
 flate2.workspace = true
 zip.workspace = true
+rustc-demangle = "0.1"

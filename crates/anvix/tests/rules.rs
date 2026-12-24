@@ -2201,3 +2201,131 @@ unsafe(({bash})=>{
     );
     assert!(!d.join("ran").exists() && !d.join("sub/ran").exists());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn inspect_elf_size_baselines_and_removed_functions() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(d, ".gitignore", ".anvix/\n");
+    write(
+        d,
+        "BUILD.ts",
+        r#"import {genRule} from "anvix/core";
+genRule({name:"app",tool:"cc",srcs:["main.c"],args:["main.c","-o","{out}"],out:"demo"});"#,
+    );
+    write(
+        d,
+        "main.c",
+        "char big[65536]; int removed(void){return big[0];} int main(void){return removed();}",
+    );
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["add", "."],
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(d)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let before = run(d, &["inspect", ":app", "--size", "--json"], true);
+    let value: serde_json::Value = serde_json::from_str(&before).unwrap();
+    assert!(value["functions"]["removed"].as_u64().unwrap() > 0);
+    assert!(value["sections"][".text"].as_u64().unwrap() > 0);
+    assert!(value["sections"][".bss"].is_null());
+    write(d, "before.json", &before);
+    write(d, "main.c", "int main(void){return 0;}");
+    for base in ["main", "before.json", "main"] {
+        let output = run(
+            d,
+            &["inspect", ":app", "--size", "--diff", base, "--json"],
+            true,
+        );
+        let result: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(
+            result["diff"]["functions"]["removed"].as_i64().unwrap(),
+            -value["functions"]["removed"].as_i64().unwrap()
+        );
+    }
+    assert!(
+        run(d, &["inspect", ":app", "--libs", "--diff", "main"], false).contains("--diff requires")
+    );
+    assert!(run(d, &["inspect", ":app", "--why-live", "abc,-o"], false).contains("literal"));
+    assert!(run(d, &["inspect", ":app", "--why-live", "main"], false).contains("Cargo binary"));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+fn inspect_stripped_cargo_binary() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "BUILD.ts",
+        r#"import {binary} from "anvix/cargo"; binary({name:"app",bin:"demo"});"#,
+    );
+    write(
+        d,
+        "Cargo.toml",
+        r#"[package]
+name="demo"
+version="0.1.0"
+edition="2024"
+[dependencies]
+avfixture={path="avfixture"}
+[profile.release]
+strip=true
+"#,
+    );
+    write(
+        d,
+        "avfixture/Cargo.toml",
+        "[package]\nname='avfixture'\nversion='0.1.0'\nedition='2024'\n",
+    );
+    write(
+        d,
+        "avfixture/src/lib.rs",
+        r#"#[inline(never)] pub fn greet(){println!("hello");}"#,
+    );
+    write(d, "src/main.rs", "fn main(){avfixture::greet()}");
+    let report = run(d, &["inspect", ":app", "--size", "--json"], true);
+    let value: serde_json::Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(value["attribution"], "link-map");
+    assert!(value["crates"]["avfixture"].as_u64().unwrap() > 0);
+    assert!(value["functions"]["avfixture::greet"].as_u64().unwrap() > 0);
+    for _ in 0..2 {
+        let report = run(
+            d,
+            &["inspect", ":app", "--why-live", "avfixture", "--json"],
+            true,
+        );
+        let value: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert!(value["chains"].as_array().unwrap().iter().any(|c| {
+            c["symbol"].as_str().unwrap().contains("avfixture::greet")
+                && c["references"].to_string().contains("demo::main")
+        }));
+    }
+    assert!(
+        run(
+            d,
+            &["inspect", ":app", "--why-live", "avnosuchfixture"],
+            false
+        )
+        .contains("no LLD retention")
+    );
+}

@@ -45,6 +45,24 @@ title: 命令行与自动补全
 | `anvix clean` | 清理当前工作区的缓存产物和文件指纹 |
 | `anvix trace show`                         | 查看最近一次构建耗时                            |
 
+## 分析 Linux ELF 体积
+
+```sh
+anvix inspect :app --size
+anvix inspect :app --size --json > /tmp/main-size.json
+anvix inspect :app --size --diff main
+anvix inspect :app --size --diff /tmp/main-size.json --json
+anvix inspect :app --why-live usvg
+```
+
+对应用规则，分析的是打包前的可执行文件。普通构建不采集链接诊断。对 Cargo 二进制，分析会显式重新链接最终目标，生成临时 Link Map。使用支持的 ELF LLD 时，Anvix 按输入对象的文件占用归因到 crate 或静态库。即使二进制已经 strip，也可以从 Map 提取函数信息。其他 ELF 产物可直接读取符号表。JSON 中的 `attribution` 为 `link-map`、`symbols` 或 `none`。按符号路径推断 crate 只是估算，内联、LTO 和合并的常量都会影响归因。
+
+`bytes` 是完整文件大小。`sections`、`crates` 和 `functions` 分别按名称列出字节数，三种统计有重叠，不能相加。磁盘体积不计入没有文件内容的 `.bss`。终端每组最多显示 30 项，JSON 保留全部条目。CI 可读取 `diff.bytes` 和 `diff.crates` 等有符号增量，删除的条目为负数。
+
+先在干净的 main 提交上运行一次 `--size`，再在同一工作区、同一目标和配置下使用 `--diff main`。本地索引指向 Anvix 缓存中的报告，脏工作区不会覆盖提交基线。没有基线时命令会报错。跨 CI 任务请保存和传递 JSON，确保使用相同工具链和配置。
+
+`--why-live` 仅支持由兼容的 ELF LLD 链接的 Cargo 二进制。传入字面片段，可能匹配多个符号。终端从根到目标显示链接器报告的引用链，`--json` 保留对象路径。这是链接器的保留原因，不能当成运行时调用栈。Anvix 不会自动更换链接器。
+
 ## 审查 unsafe 规则
 
 `anvix audit` 列出当前配置下通过 [unsafe 块](/typescript/) 声明的 Bash 目标。默认检查 `//...`。指定标签时检查该目标及其传递依赖，包括 `after` 中的前置步骤。分析过程会求值构建声明，不执行其中的 Bash 命令。

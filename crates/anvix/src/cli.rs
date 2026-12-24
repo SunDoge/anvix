@@ -120,12 +120,21 @@ pub enum Commands {
     },
     /// Build targets and print their artifact paths
     Build(Build),
-    /// Inspect runtime library imports and their packaging policy
+    /// Inspect runtime libraries, ELF sizes or linker retention chains
     Inspect {
         #[usage(flatten)]
         analysis: Analysis,
         #[usage(long)]
         libs: bool,
+        /// Report ELF file, section, crate and function sizes
+        #[usage(long)]
+        size: bool,
+        /// Compare --size against a cached Git revision or saved JSON report
+        #[usage(long)]
+        diff: Option<String>,
+        /// Ask the Cargo binary's ELF linker why matching symbols are live
+        #[usage(long)]
+        why_live: Option<String>,
         #[usage(long)]
         json: bool,
     },

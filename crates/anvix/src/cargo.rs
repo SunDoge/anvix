@@ -46,6 +46,8 @@ pub struct Options {
     #[serde(skip)]
     pub direct: bool,
     #[serde(skip)]
+    pub diagnostics: Option<LinkDiagnostics>,
+    #[serde(skip)]
     manifests: Vec<PathBuf>,
 }
 
@@ -509,6 +511,12 @@ pub fn expand(
     Ok(out)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Allocative)]
+pub struct LinkDiagnostics {
+    pub dir: PathBuf,
+    pub why_live: Option<String>,
+}
+
 impl Options {
     pub fn args(&self, subcommand: &str, release: bool) -> Vec<String> {
         let mut args = vec![
@@ -564,7 +572,10 @@ pub fn build(
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     drop(waiting);
-    let native = !links.files.is_empty() || !links.flags.is_empty() || !links.trailing.is_empty();
+    let native = opts.diagnostics.is_some()
+        || !links.files.is_empty()
+        || !links.flags.is_empty()
+        || !links.trailing.is_empty();
     // Both cargo and cargo-zigbuild expose rustc for final-target link arguments.
     cmd.args(opts.args(
         if native {
@@ -576,12 +587,33 @@ pub fn build(
         },
         release,
     ))
-    .arg("--message-format=json-render-diagnostics");
+    .arg(
+        if opts
+            .diagnostics
+            .as_ref()
+            .is_some_and(|d| d.why_live.is_some())
+        {
+            "--message-format=json"
+        } else {
+            "--message-format=json-render-diagnostics"
+        },
+    );
     if opts.bin.is_none() {
         cmd.arg("--lib");
     }
     if native {
         cmd.arg("--");
+        if let Some(diag) = &opts.diagnostics {
+            // A unique map path forces Cargo to rerun the final link even on a warm build.
+            let map = diag.dir.join("link.map");
+            let path = map.to_str().context("non-UTF8 link map path")?;
+            ensure!(!path.contains(','), "link map path cannot contain commas");
+            cmd.arg("-C").arg(format!("link-arg=-Wl,-Map={path}"));
+            if let Some(query) = &diag.why_live {
+                cmd.arg("-C")
+                    .arg(format!("link-arg=-Wl,--why-live=*{query}*"));
+            }
+        }
         for flag in links.flags {
             cmd.arg("-C").arg(format!("link-arg={flag}"));
         }
@@ -678,7 +710,13 @@ pub fn build(
         progress!("HIT", "{}", hit.path.display());
         hit.path.clone()
     } else {
-        let binary = artifact(&mut cmd, name, Some(&opts.package_id), opts.bin.as_deref())?;
+        let binary = artifact_with_diagnostics(
+            &mut cmd,
+            name,
+            Some(&opts.package_id),
+            opts.bin.as_deref(),
+            opts.diagnostics.as_ref().filter(|d| d.why_live.is_some()),
+        )?;
         if eligible
             && let Some(dir) = dir
             && let Some(entry) = remember_artifact(opts, &dir, &binary)
@@ -707,6 +745,16 @@ pub fn artifact(
     package_id: Option<&str>,
     bin: Option<&str>,
 ) -> Result<PathBuf> {
+    artifact_with_diagnostics(cmd, label, package_id, bin, None)
+}
+
+fn artifact_with_diagnostics(
+    cmd: &mut Command,
+    label: &str,
+    package_id: Option<&str>,
+    bin: Option<&str>,
+    diagnostics: Option<&LinkDiagnostics>,
+) -> Result<PathBuf> {
     let target = trace::span("cargo-target", label);
     target.record("outcome", "failed");
     let event = trace::span("cargo", "compile");
@@ -730,6 +778,28 @@ pub fn artifact(
     }
     let _slot = scheduler::command(cmd)?;
     let out = cmd.stderr(std::process::Stdio::inherit()).output()?;
+    if let Some(diag) = diagnostics {
+        let mut text = String::new();
+        for msg in Message::parse_stream(out.stdout.as_slice()) {
+            if let Message::CompilerMessage(m) = msg? {
+                if m.message.message.starts_with("linker stdout: ")
+                    && Some(m.package_id.repr.as_str()) == package_id
+                {
+                    text.push_str(&m.message.message);
+                    text.push('\n');
+                } else if !out.status.success()
+                    && let Some(rendered) = m.message.rendered
+                {
+                    eprint!("{rendered}");
+                }
+            }
+        }
+        ensure!(
+            out.status.success(),
+            "Cargo build failed; --why-live requires an ELF linker supporting LLD --why-live"
+        );
+        fs::write(diag.dir.join("references"), text)?;
+    }
     ensure!(out.status.success(), "Cargo build failed");
     for msg in Message::parse_stream(out.stdout.as_slice()) {
         let Message::CompilerArtifact(a) = msg? else {

@@ -207,7 +207,13 @@ pub fn export(analysis: cli::Analysis, out: &Path, algorithms: &str) -> Result<(
     Ok(())
 }
 
-pub fn inspect(analysis: cli::Analysis, json: bool) -> Result<()> {
+pub fn inspect(
+    analysis: cli::Analysis,
+    json: bool,
+    libs: bool,
+    diff: Option<String>,
+    why: Option<String>,
+) -> Result<()> {
     let cli::Analysis {
         mut selection,
         cross,
@@ -246,13 +252,24 @@ pub fn inspect(analysis: cli::Analysis, json: bool) -> Result<()> {
         false,
         scheduler::jobs(),
     );
-    let graph = graph::Graph::selected(
+    let mut graph = graph::Graph::selected(
         &selection.targets,
-        "inspect",
+        if libs { "inspect" } else { "build" },
         cross.as_ref(),
         &scope,
         release,
     )?;
+    let inspection = if libs {
+        None
+    } else {
+        Some(inspect::Inspection::prepare(
+            &mut graph,
+            release,
+            cross.as_ref(),
+            diff,
+            why,
+        )?)
+    };
     let node = &graph.nodes[graph.actual(&graph.roots[0])];
     let products = scheduler::runtime()?.block_on(async {
         engine::Engine::new()
@@ -261,6 +278,11 @@ pub fn inspect(analysis: cli::Analysis, json: bool) -> Result<()> {
             .await
     })?;
     let path = &products[0].path;
+    if let Some(inspection) = inspection {
+        inspection.report(path, json)?;
+        session.finish();
+        return Ok(());
+    }
     let report = runtime_libs::inspect(path, node.kind.is_app())?;
     if json {
         println!("{}", serde_json::to_string(&report)?);

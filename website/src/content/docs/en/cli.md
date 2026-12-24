@@ -45,6 +45,24 @@ title: CLI and shell completion
 | `anvix clean` | Clear this workspace's cached outputs and fingerprints |
 | `anvix trace show`                         | Inspect the latest build timings                                   |
 
+## Analyze Linux ELF size
+
+```sh
+anvix inspect :app --size
+anvix inspect :app --size --json > /tmp/main-size.json
+anvix inspect :app --size --diff main
+anvix inspect :app --size --diff /tmp/main-size.json --json
+anvix inspect :app --why-live usvg
+```
+
+For an app rule, inspection targets the executable before packaging. Regular builds collect no link diagnostics. Inspecting a Cargo binary relinks the final target with a temporary link map. With a supported ELF LLD map, Anvix attributes file-backed input sections to crates or static libraries and can recover functions even after stripping. Other ELF artifacts use the available symbol tables. JSON reports `attribution` as `link-map`, `symbols` or `none`. Symbol paths only approximate crate ownership. Inlining, LTO and merged constants can affect attribution.
+
+`bytes` measures the whole file. The `sections`, `crates` and `functions` maps give overlapping views in bytes. Do not add them together. Sections without file contents such as `.bss` are excluded. The terminal shows up to 30 entries per group. JSON includes all entries. CI can read signed changes in `diff.bytes`, `diff.crates` and the other maps. Removed entries have negative deltas.
+
+Run `--size` on a clean main checkout first. Use `--diff main` in the same workspace with the same target and configuration. A local revision index points to reports in the Anvix cache. Dirty builds leave the baseline intact. A missing baseline produces an error. Between CI jobs, pass a saved JSON report and use matching toolchains and configurations.
+
+`--why-live` requires a Cargo binary linked with an ELF LLD that supports this option. A literal fragment may match several symbols. The terminal prints linker retention chains from root to symbol. JSON preserves object paths. These chains describe link-time reachability and may differ from runtime call stacks. Anvix keeps the configured linker.
+
 ## Audit unsafe rules
 
 Run `anvix audit` to list Bash targets declared through [unsafe blocks](/en/typescript/) in the current configuration. By default it selects `//...`. A label selects that target and its transitive dependencies, including prerequisites in `after`. Analysis evaluates build declarations without running their Bash commands.

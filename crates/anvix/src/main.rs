@@ -11,6 +11,7 @@ mod engine;
 mod frontend;
 mod graph;
 mod incremental;
+mod inspect;
 mod js;
 mod native;
 mod packaging;
@@ -446,12 +447,23 @@ fn main() -> Result<()> {
         Inspect {
             mut analysis,
             libs,
+            size,
+            diff,
+            why_live,
             json,
         } => {
-            ensure!(libs, "specify --libs");
+            ensure!(
+                [libs, size, why_live.is_some()]
+                    .into_iter()
+                    .filter(|v| *v)
+                    .count()
+                    == 1,
+                "specify exactly one of --libs, --size or --why-live"
+            );
+            ensure!(size || diff.is_none(), "--diff requires --size");
             analysis.selection.quiet |= json;
             analysis.selection.configure_progress(false)?;
-            return packaging::inspect(analysis, json);
+            return packaging::inspect(analysis, json, libs, diff, why_live);
         }
         Deploy {
             options,
