@@ -90,3 +90,39 @@ SDK 还提供 `glob`、相对路径操作、语义版本比较函数 `compare` �
 ## 迁移说明
 
 需要直接导入 npm 模块的包可以保留 TypeScript。直接构造旧版 `Rule::CargoBuild` 的代码请改用公开的 `cargo_binary` 函数。
+
+## 在 BUILD.ts 中打包应用脚本
+
+TypeScript SDK 可以为应用生成 Tyle 源码包。先安装 Tyle CLI 并拉取锁定的依赖。
+
+```ts
+import { bundle } from "anvix/tyle";
+
+bundle({
+  name: "ui",
+  source: "ui/main.tyl",
+  srcs: ["ui/types.tyl", "tyle.toml", "tyle.lock"],
+  entries: ["view", "update"],
+});
+```
+
+运行 `anvix build :ui` 生成 `ui.tylb`。每个入口对应一个 `--entry` 参数，
+同时启用无用代码裁剪。将导入文件和锁文件列入 `srcs`，让文件变更使缓存失效。
+可通过 `tool` 指定其他版本的 Tyle CLI。
+
+如果需要自定义编译器，把宿主工具产物传给 `compiler` 并设置 `out`。
+Anvix 依次传入源文件路径和输出路径，编译器负责选择入口和产物格式。
+
+在 `BUILD.tyl` 里可以直接声明相同的目标。
+
+```tyle
+pub fn build(ctx: BuildContext) -> Vec<Rule> {
+    let ui = tyle_bundle("ui", "ui/main.tyl",
+        ["ui/types.tyl", "tyle.toml", "tyle.lock"], ["view", "update"]);
+    [ui.rule]
+}
+```
+
+自定义宿主编译器使用
+`tyle_compile("ui", compiler.artifact, "ui/main.tyl", "ui.bin", sources)`，
+记得在返回的构建图里包含编译器规则。

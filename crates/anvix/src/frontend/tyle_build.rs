@@ -666,13 +666,26 @@ fn sdk_source(public: bool) -> String {
 }
 
 pub(crate) fn compile(path: &Path) -> Result<(Module, Vec<String>)> {
+    // Tyle retains one checked package graph per project. Loading WORKSPACE.tyl
+    // before BUILD.tyl must not evict the previous build's checked functions.
     thread_local! {
-        static PROJECT: RefCell<tyle::Project> = RefCell::new(tyle::Project::with_syntax_cache());
+        static BUILD: RefCell<tyle::Project> = RefCell::new(tyle::Project::incremental());
+        static WORKSPACE: RefCell<tyle::Project> = RefCell::new(tyle::Project::incremental());
     }
-    PROJECT.with_borrow_mut(|project| compile_project(project, path))
+    let (session, name) = if path.ends_with("WORKSPACE.tyl") {
+        (&WORKSPACE, "compile WORKSPACE.tyl")
+    } else {
+        (&BUILD, "compile BUILD.tyl")
+    };
+    session.with_borrow_mut(|project| compile_project(project, path, name))
 }
 
-fn compile_project(project: &mut tyle::Project, path: &Path) -> Result<(Module, Vec<String>)> {
+fn compile_project(
+    project: &mut tyle::Project,
+    path: &Path,
+    name: &'static str,
+) -> Result<(Module, Vec<String>)> {
+    let span = trace::tyle_compile_span(name, path);
     let verified = project
         .compile_with_prelude(
             modules::ENTRY,
@@ -704,6 +717,10 @@ fn compile_project(project: &mut tyle::Project, path: &Path) -> Result<(Module, 
         .iter()
         .map(|(name, _)| name.clone())
         .collect();
+    let stats = project.incremental_stats();
+    span.record("checked_functions", stats.checked as u64);
+    span.record("reused_functions", stats.reused as u64);
+    span.record("syntax_hits", project.syntax_cache_hits() as u64);
     if project.syntax_cache_hits() != 0 {
         let span = trace::span("tyle", "reuse imported syntax");
         span.record("outcome", "hit");
@@ -761,10 +778,7 @@ pub(super) fn load(
     release: bool,
 ) -> Result<Vec<graph::Rule>> {
     let path = package.join("BUILD.tyl");
-    let (module, _) = {
-        let _compile = trace::span("tyle", "compile BUILD.tyl");
-        compile(&path)?
-    };
+    let (module, _) = compile(&path)?;
     let build = entry(&module)?;
     with_vm(&module, &path, |vm| {
         let host = anvix_runtime::host_triple();

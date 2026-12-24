@@ -64,6 +64,25 @@ pub fn gen_rule(name: str, tool: str, out: str, args: Vec<Arg>, options: GenOpti
 pub fn gen_rule_with(name: str, tool: str, out: str, args: Vec<Arg>, options: GenOptions) -> ArtifactRule {
     ArtifactRule { artifact: .Local(name), rule: .GenAction { name, tool, args, out, options } }
 }
+// List imported modules and lockfiles in sources so edits invalidate the action.
+pub fn tyle_bundle(name: str, source: str, sources: Vec<str> = [], entries: Vec<str> = [], tree_shake: bool = false, tool: str = "tyle") -> ArtifactRule {
+    let mut files = Vec<str>(source);
+    for file in sources { files = files.push(file); }
+    let mut args = Vec<Arg>(arg("bundle"));
+    if tree_shake { args = args.push(arg("--tree-shake")); }
+    for entry in entries { args = args.push(arg("--entry")).push(arg(entry)); }
+    gen_rule(name, tool, name + ".tylb", args.push(arg("-o")).push(output_arg()).push(arg("{src:0}")),
+        .{ inputs: .{ sources: files } })
+}
+
+// A host tool accepting an input path and an output path.
+pub fn tyle_compile(name: str, compiler: Artifact, source: str, out: str, sources: Vec<str> = []) -> ArtifactRule {
+    let mut files = Vec<str>(source);
+    for file in sources { files = files.push(file); }
+    gen_rule(name, "{dep:0}", out, [arg("{src:0}"), output_arg()],
+        .{ inputs: .{ sources: files, deps: [compiler] } })
+}
+
 pub fn write_file(name: str, out: str, content: str) -> ArtifactRule {
     artifact_rule(name, Rule::WriteFile { name: name, out: out, content: content })
 }

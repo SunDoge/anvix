@@ -29,6 +29,7 @@ modules!(
     "cc.ts",
     "docker.ts",
     "cargo.ts",
+    "tyle.ts",
     "uv.ts",
     "zig.ts",
     "dart.ts",

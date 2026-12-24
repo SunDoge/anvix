@@ -509,6 +509,11 @@ pub fn build(ctx: BuildContext) -> Vec<Rule> {
 fn daemon_reanalyzes_transitive_module_edits_and_directory_membership() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
+    fs::write(
+        dir.join("WORKSPACE.tyl"),
+        r#"pub fn workspace() -> Vec<WorkspaceRule> { [.Project(.{ name: "demo", members: [] })] }"#,
+    )
+    .unwrap();
     fs::create_dir_all(dir.join("rules")).unwrap();
     fs::create_dir_all(dir.join("values")).unwrap();
     fs::write(
@@ -562,8 +567,27 @@ pub fn message() -> anvix::Rule {
             .iter()
             .any(|e| e["name"] == name)
     };
+    let stats = || {
+        let trace: serde_json::Value =
+            serde_json::from_str(&cli(dir, &["trace", "json"], true)).unwrap();
+        let event = trace["traceEvents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == "compile BUILD.tyl")
+            .unwrap();
+        let c = &event["args"]["tyle_compile"];
+        (
+            c["checked_functions"].as_u64().unwrap(),
+            c["reused_functions"].as_u64().unwrap(),
+            c["syntax_hits"].as_u64().unwrap(),
+        )
+    };
     std::thread::sleep(std::time::Duration::from_millis(100));
     assert_eq!(build(), "one");
+    let (cold, reused, hits) = stats();
+    assert!(cold > 0);
+    assert_eq!((reused, hits), (0, 0));
     let status = || cli(dir, &["daemon", "status"], true);
     let pid = status();
     assert!(pid.starts_with("running"));
@@ -573,6 +597,10 @@ pub fn message() -> anvix::Rule {
     assert_eq!(build(), "two");
     assert!(traced("graph analysis"));
     assert!(traced("reuse imported syntax"));
+    let (checked, reused, hits) = stats();
+    assert!(checked > 0 && reused > 0 && hits > 0);
+    assert_eq!(checked + reused, cold);
+    assert!(cli(dir, &["trace", "show"], true).contains("checked, "));
     let duplicate = dir.join("values/new.tyl");
     fs::write(&duplicate, "pub fn value() -> str { \"duplicate\" }").unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_anvix"))

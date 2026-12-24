@@ -2898,3 +2898,76 @@ for (const hash of [sha256, sha512, blake3]) {
     .unwrap();
     assert!(cli(d, &["check"], false).contains("TS2345"));
 }
+
+#[test]
+fn tyle_bundle_tracks_imports_and_selects_the_host_compiler() {
+    let dir = tempdir().unwrap();
+    let d = dir.path();
+    for file in ["main.tyl", "types.tyl", "tyle.lock", "compiler.rs"] {
+        fs::write(d.join(file), "").unwrap();
+    }
+    fs::write(
+        d.join("BUILD.ts"),
+        r#"import { bundle } from "anvix/tyle";
+import { genRule } from "anvix/core";
+const compiler = genRule({ name: "compiler", srcs: ["compiler.rs"], tool: "rustc",
+  args: ["{src:0}", "-o", "{out}"], out: "compiler" });
+bundle({ name: "app", source: "main.tyl", srcs: ["types.tyl", "tyle.lock"],
+  entries: ["view", "update"], treeShake: true });
+bundle({ name: "native", compiler, source: "main.tyl", out: "ui.bin" });"#,
+    )
+    .unwrap();
+    fs::write(
+        d.join("BUILD.tyl"),
+        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
+    let compiler = gen_rule("compiler", "rustc", "compiler",
+        [arg("{src:0}"), arg("-o"), output_arg()], .{ inputs: .{ sources: ["compiler.rs"] } });
+    let app = tyle_bundle("app", "main.tyl", ["types.tyl", "tyle.lock"], ["view", "update"], true);
+    let native = tyle_compile("native", compiler.artifact, "main.tyl", "ui.bin");
+    [compiler.rule, app.rule, native.rule]
+}"#,
+    )
+    .unwrap();
+    let plan = |frontend: &str| -> serde_json::Value {
+        let output = Command::new(env!("CARGO_BIN_EXE_anvix"))
+            .current_dir(d)
+            .env("ANVIX_FRONTEND", frontend)
+            .args(["plan", ":app", ":native"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let graph = plan("ts");
+    assert_eq!(graph, plan("tyle"));
+    let app = &graph["nodes"]["//:app"];
+    assert_eq!(
+        app["srcs"],
+        serde_json::json!(["main.tyl", "types.tyl", "tyle.lock"])
+    );
+    assert_eq!(app["tool"], "tyle");
+    assert_eq!(app["out"], "app.tylb");
+    assert_eq!(
+        app["args"],
+        serde_json::json!([
+            "bundle",
+            "--tree-shake",
+            "--entry",
+            "view",
+            "--entry",
+            "update",
+            "-o",
+            "{out}",
+            "{src:0}"
+        ])
+    );
+    let native = &graph["nodes"]["//:native"];
+    assert_eq!(native["args"], serde_json::json!(["{src:0}", "{out}"]));
+    assert_eq!(native["out"], "ui.bin");
+    assert_eq!(native["tool"], "{dep:0}");
+    assert_eq!(native["deps"], serde_json::json!(["//:compiler"]));
+}

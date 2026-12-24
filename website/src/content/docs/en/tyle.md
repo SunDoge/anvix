@@ -90,3 +90,41 @@ The SDK also provides `glob`, relative path operations, `compare` and `satisfies
 ## Migration notes
 
 Keep packages that import npm modules in TypeScript. Use the public `cargo_binary` helper in place of constructing the old `Rule::CargoBuild` variant directly.
+
+## Bundle application scripts from BUILD.ts
+
+The TypeScript SDK can also build Tyle source bundles for an application.
+Install the Tyle CLI and fetch locked imports before building.
+
+```ts
+import { bundle } from "anvix/tyle";
+
+bundle({
+  name: "ui",
+  source: "ui/main.tyl",
+  srcs: ["ui/types.tyl", "tyle.toml", "tyle.lock"],
+  entries: ["view", "update"],
+});
+```
+
+Run `anvix build :ui` to produce `ui.tylb`. Each entry becomes a
+`--entry` argument and enables tree shaking. List imported files and
+lockfiles in `srcs` so that edits invalidate the action. Use `tool` to
+select another Tyle CLI.
+
+For a custom compiler, pass a host tool artifact as `compiler` and set
+`out`. Anvix passes the input and output paths as the two positional
+arguments. The compiler owns its output format and entry selection.
+
+The same targets are available directly in `BUILD.tyl`:
+
+```tyle
+pub fn build(ctx: BuildContext) -> Vec<Rule> {
+    let ui = tyle_bundle("ui", "ui/main.tyl",
+        ["ui/types.tyl", "tyle.toml", "tyle.lock"], ["view", "update"]);
+    [ui.rule]
+}
+```
+
+Use `tyle_compile("ui", compiler.artifact, "ui/main.tyl", "ui.bin", sources)`
+for a custom host compiler. Include its rule in the returned graph.

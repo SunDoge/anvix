@@ -100,6 +100,23 @@ struct Args {
     reason: Option<Box<str>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tyle_profile: Option<TyleProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tyle_compile: Option<Box<TyleCompile>>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct TyleCompile {
+    checked_functions: u64,
+    reused_functions: u64,
+    syntax_hits: u64,
+}
+
+pub fn tyle_compile_span(name: &'static str, path: &Path) -> tracing::Span {
+    tracing::trace_span!(
+        target: TARGET, parent: None, "build", cat = "tyle", name, key = path.to_string_lossy().as_ref(),
+        checked_functions = tracing::field::Empty, reused_functions = tracing::field::Empty,
+        syntax_hits = tracing::field::Empty
+    )
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -180,10 +197,14 @@ impl Visit for Slice {
         }
     }
     fn record_u64(&mut self, field: &Field, value: u64) {
+        let compile = &mut self.args.tyle_compile;
         let profile = &mut self.args.tyle_profile;
         match field.name() {
             "bytes" => self.args.bytes = Some(value),
             "compressed_bytes" => self.args.compressed_bytes = Some(value),
+            "checked_functions" => compile.get_or_insert_default().checked_functions = value,
+            "reused_functions" => compile.get_or_insert_default().reused_functions = value,
+            "syntax_hits" => compile.get_or_insert_default().syntax_hits = value,
             "vm_execution_ns" => profile.get_or_insert_default().vm_execution_ns = value,
             "rule_binding_ns" => profile.get_or_insert_default().rule_binding_ns = value,
             "heap_growths" => profile.get_or_insert_default().heap_growths = value,
@@ -473,6 +494,17 @@ impl Report {
             )?;
         }
         for event in &self.events {
+            if let Some(c) = &event.args.tyle_compile {
+                writeln!(
+                    out,
+                    "Tyle {}  compile {:.2} ms  functions {} checked, {} reused  syntax hits {}",
+                    event.args.key.as_deref().unwrap_or(&event.name),
+                    event.dur as f64 / 1e3,
+                    c.checked_functions,
+                    c.reused_functions,
+                    c.syntax_hits
+                )?;
+            }
             if let Some(p) = &event.args.tyle_profile {
                 writeln!(
                     out,

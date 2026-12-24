@@ -36,6 +36,16 @@ Anvix type-checks the benchmark script and runs it from `benchmarks/`, so use ab
 
 PR checks build both revisions on one runner and report in the Actions summary. Wall includes CLI startup and communication. Engine measures server time from the trace. Peak is the daemon's peak resident memory so far. Queue sums scheduling waits across tasks and may exceed wall time. Unexpected execution or restore counts, incorrect sampled outputs and incomplete traces fail checks. Timing changes are informational because shared runners vary.
 
+## Tyle incremental type checking
+
+`anvix trace show` reports compile time, function bodies checked and reused, and syntax cache hits in files for each entry point. Inspect `args.tyle_compile` in `anvix trace json` without enabling the VM profiler. Whole-graph reuse skips compilation and produces no compile event.
+
+On Linux, build two release binaries with the same Tyle version and run this command from the repository root. The benchmark generates 40,000 rules with and without a local module and builds only `:r0`. Each round starts a fresh daemon and edits an entry comment five times to force reanalysis without changing the plan. Each JSON line reports times in milliseconds, daemon peak RSS since startup in MiB (`peak`), and VM heap growth in bytes (`heapGrowth`). The first analysis has `i=0`.
+
+```sh
+bun benchmarks/tyle.ts /path/to/baseline/anvix /path/to/candidate/anvix
+```
+
 ## Measure a no-op build
 
 On Linux, keep the working directory, environment and job count stable. Hyperfine 2 injects per-iteration variables that restart the daemon. Remove those two variables when measuring a resident worker. Replace `//:media` with your target. Check for a stable PID in `anvix trace list` and review executions and restores in `anvix trace show`. Cargo projects with custom build scripts may still invoke Cargo to validate inputs even when all actions hit the cache.
