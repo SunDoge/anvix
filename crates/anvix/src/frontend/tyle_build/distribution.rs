@@ -113,6 +113,15 @@ pub(super) struct SdkOptions<'a> {
 
 #[derive(Tyle)]
 pub(super) enum Distribution<'a> {
+    Nsis {
+        name: &'a str,
+        out: &'a str,
+        script: &'a str,
+        defines: Vec<EnvVar<'a>>,
+        files: Vec<ArchiveFile<'a>>,
+        tree: Option<&'a str>,
+        tree_prefix: Option<&'a str>,
+    },
     Desktop {
         name: &'a str,
         out: &'a str,
@@ -157,6 +166,30 @@ pub(super) fn builtin(tool: &'static str, out: &str, args: Vec<String>) -> Kind 
 impl<'a> Distribution<'a> {
     pub(super) fn lower(self, ctx: &BuildContext) -> Result<RuleParts<'a>> {
         Ok(match self {
+            Self::Nsis {
+                name,
+                out,
+                script,
+                defines,
+                files,
+                tree,
+                tree_prefix,
+            } => {
+                let mut parts = Package {
+                    name,
+                    out,
+                    files,
+                    tree,
+                    tree_prefix,
+                    format: "nsis",
+                    metadata: Metadata::Nsis {
+                        defines: environment(name, defines)?,
+                    },
+                }
+                .lower(&ctx.target_arch)?;
+                parts.1.push(script.to_owned());
+                parts
+            }
             Self::Desktop {
                 name,
                 out,

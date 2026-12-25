@@ -144,6 +144,53 @@ Anvix 原样导出 `out` 指定的单个文件，并为它生成同名的 `.sha2
 
 要让无标签的 `anvix package` 从仓库根目录选中这个子包，在 `WORKSPACE.ts` 的 `workspace({ ... })` 中加入 `members: ["packaging"]`。无参数的 `anvix build` 会跳过打包目标，仍可用 `anvix build //packaging:installer` 单独构建。省略 `package` 或设为 `false` 时，普通规则的行为不变，文件扩展名不影响目标选择。
 
+## 在 Linux 上生成 Windows NSIS 安装包
+
+在宿主机安装 NSIS，并确保 PATH 中有 `makensis`。把 CI 编译好的 Windows 程序放在 `ci/demo.exe`，准备图标和安装脚本。以下两个构建文件任选一个。打包过程不会运行目标程序。
+
+```rust title="BUILD.tyl"
+pub fn build(ctx: BuildContext) -> Vec<Rule> {
+    let setup = nsis("setup", "Demo Setup.exe", "installer.nsi", .{ files: [
+        .{path: "Demo App.exe", source: "ci/demo.exe"},
+        .{path: "assets/icon.ico", source: "assets/icon.ico"},
+    ] }, [.{key: "TITLE", value: "Demo App"}]);
+    [setup.rule]
+}
+```
+
+```ts title="BUILD.ts"
+import { nsis } from "anvix/package";
+
+nsis({
+  name: "setup",
+  out: "Demo Setup.exe",
+  script: "installer.nsi",
+  files: { "Demo App.exe": "ci/demo.exe", "assets/icon.ico": "assets/icon.ico" },
+  defines: { TITLE: "Demo App" },
+});
+```
+
+```text title="installer.nsi"
+Unicode true
+Name "${TITLE}"
+OutFile "${ANVIX_OUT}"
+RequestExecutionLevel user
+InstallDir "$LOCALAPPDATA\Demo"
+Icon "${ANVIX_ROOT}\assets\icon.ico"
+Section
+  SetOutPath "$INSTDIR"
+  File "${ANVIX_ROOT}\Demo App.exe"
+SectionEnd
+```
+
+```sh
+anvix package :setup --target x86_64-pc-windows-msvc --checksums sha256,blake3
+```
+
+Anvix 在临时目录运行 `makensis`。`${ANVIX_ROOT}` 指向按 `files` 和 `tree` 布局准备的目录，`${ANVIX_OUT}` 是脚本必须写入的文件，`${ANVIX_ARCH}` 是目标架构。自定义宏通过 `defines` 传入，名字不能以 `ANVIX_` 开头。脚本、ICO、项目的 .nsh 文件都要声明为输入，项目头文件可通过 `!include "${ANVIX_ROOT}\common.nsh"` 引入。只使用可信脚本，NSIS 预处理器可以在宿主机执行命令。
+
+已有 `app` 运行目录时，把它交给 `tree` 并设置 `treePrefix: "app"`（Tyle 使用 `tree_prefix`）。脚本可通过 `File /r "${ANVIX_ROOT}\app\*"` 一次加入 EXE 和 DLL。ZIP 和安装包可以复用同一目录。Windows 目标的 ZIP、MSI 和 NSIS 会检查大小写冲突、保留设备名、非法字符以及结尾的点和空格。
+
 ## 一个应用，多个平台
 
 假设项目已有 `main.go`、`go.mod` 和 `README.md`。在 `BUILD.ts` 中声明文件在包内的位置。其他语言的二进制 Artifact 也能直接传入。跨平台编译仍需对应的[目标工具链](/cross/)。

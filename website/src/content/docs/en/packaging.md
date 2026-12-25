@@ -144,6 +144,53 @@ Anvix exports the single file declared by `out` byte for byte and generates a ma
 
 To include this subpackage in a bare `anvix package` from the repository root, add `members: ["packaging"]` to the `workspace({ ... })` declaration in `WORKSPACE.ts`. A bare `anvix build` skips package targets. You can still build one explicitly with `anvix build //packaging:installer`. Omitting `package` or setting it to `false` keeps ordinary rule behavior regardless of the filename extension.
 
+## Build a Windows NSIS installer on Linux
+
+Install NSIS on the host and put `makensis` on PATH. Supply the Windows executable from CI at `ci/demo.exe`, an icon and an installer script. Choose either build file below. Packaging never runs the target executable.
+
+```rust title="BUILD.tyl"
+pub fn build(ctx: BuildContext) -> Vec<Rule> {
+    let setup = nsis("setup", "Demo Setup.exe", "installer.nsi", .{ files: [
+        .{path: "Demo App.exe", source: "ci/demo.exe"},
+        .{path: "assets/icon.ico", source: "assets/icon.ico"},
+    ] }, [.{key: "TITLE", value: "Demo App"}]);
+    [setup.rule]
+}
+```
+
+```ts title="BUILD.ts"
+import { nsis } from "anvix/package";
+
+nsis({
+  name: "setup",
+  out: "Demo Setup.exe",
+  script: "installer.nsi",
+  files: { "Demo App.exe": "ci/demo.exe", "assets/icon.ico": "assets/icon.ico" },
+  defines: { TITLE: "Demo App" },
+});
+```
+
+```text title="installer.nsi"
+Unicode true
+Name "${TITLE}"
+OutFile "${ANVIX_OUT}"
+RequestExecutionLevel user
+InstallDir "$LOCALAPPDATA\Demo"
+Icon "${ANVIX_ROOT}\assets\icon.ico"
+Section
+  SetOutPath "$INSTDIR"
+  File "${ANVIX_ROOT}\Demo App.exe"
+SectionEnd
+```
+
+```sh
+anvix package :setup --target x86_64-pc-windows-msvc --checksums sha256,blake3
+```
+
+Anvix runs `makensis` in a temporary directory. `${ANVIX_ROOT}` points to the staged `files` and `tree` layout. Write the installer to `${ANVIX_OUT}`. Read the target architecture from `${ANVIX_ARCH}`. Pass extra macros through `defines` and reserve the `ANVIX_` prefix for Anvix. Declare the script, icons and project .nsh files as inputs. Include project headers with `!include "${ANVIX_ROOT}\common.nsh"`. Only build trusted scripts because the NSIS preprocessor can run host commands.
+
+To reuse an `app` runtime directory, pass it as `tree` with `treePrefix: "app"` (`tree_prefix` in Tyle). Use `File /r "${ANVIX_ROOT}\app\*"` to include the executable and DLLs together. A ZIP can reuse the same tree. Windows ZIP targets, MSI and NSIS check for case collisions, reserved device names, invalid characters and trailing dots or spaces.
+
 ## One application, multiple platforms
 
 Start with a project containing `main.go`, `go.mod` and `README.md`. Declare package destinations in `BUILD.ts`. You can also pass binary artifacts from other languages. Cross-compilation requires the corresponding [target toolchain](/en/cross/).

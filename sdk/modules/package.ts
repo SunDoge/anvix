@@ -39,10 +39,11 @@ export type MacAppOptions = Layout & {
   executable: string;
 };
 
-function pack(options: Layout, format: string, metadata: object) {
+function pack(options: Layout, format: string, metadata: object, script?: Source) {
+  const extension = format === "nsis" ? "exe" : format;
   const {
     name,
-    out = `${name}-${target.triple}.${format}`,
+    out = `${name}-${target.triple}.${extension}`,
     visibility,
     files = {},
     tree,
@@ -51,13 +52,14 @@ function pack(options: Layout, format: string, metadata: object) {
   if (format !== "bundle") {
     if (out.includes("/") || out.includes("\\") || /[\r\n]/.test(out))
       throw Error("expected a package filename");
-    if (!out.endsWith("." + format)) throw Error("expected ." + format + " output");
+    if (!out.endsWith("." + extension)) throw Error("expected ." + extension + " output");
   }
   if (treePrefix && !tree) throw Error("treePrefix requires a tree");
   const paths = Object.keys(files).sort();
   const srcs = paths.map((path) => files[path]!);
   if (tree) srcs.push(tree);
   if (!srcs.length) throw Error("empty package " + name);
+  if (script !== undefined) srcs.push(script);
   return genRule({
     name,
     out: format === "bundle" ? "bundle/.ready" : out,
@@ -70,12 +72,25 @@ function pack(options: Layout, format: string, metadata: object) {
 
 export function archive(options: ArchiveOptions) {
   const format = options.format ?? (target.os === "windows" ? "zip" : "tar.gz");
-  return pack(options, format, { prefix: options.prefix });
+  return pack(options, format, {
+    prefix: options.prefix,
+    ...(format === "zip" && target.os === "windows" && { windows: true }),
+  });
 }
 
 export function deb(options: DebOptions) {
   const { package: pkg, version, maintainer, description, depends } = options;
   return pack(options, "deb", { package: pkg, version, maintainer, description, depends });
+}
+
+export type NsisOptions = Layout & {
+  /** Tracked .nsi source, compiled by the host makensis. */
+  readonly script: Source;
+  readonly defines?: Readonly<Record<string, string>>;
+};
+
+export function nsis(options: NsisOptions) {
+  return pack(options, "nsis", { defines: options.defines ?? {} }, options.script);
 }
 
 export function msi(options: MsiOptions) {

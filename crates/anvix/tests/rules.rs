@@ -2371,3 +2371,88 @@ genRule({name:"installer",tool:probe,srcs:["first","second","third","packaging/i
     let path = result.trim().split_once(' ').unwrap().1;
     assert_eq!(fs::read_to_string(path).unwrap(), "icon");
 }
+
+#[test]
+fn windows_zip_rejects_case_collisions_on_cross_builds() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(d, "one", "1");
+    write(d, "two", "2");
+    write(
+        d,
+        "BUILD.ts",
+        r#"import {archive} from "anvix/package";
+archive({name:"portable",format:"zip",files:{"Demo.dll":"one","DEMO.DLL":"two"}});"#,
+    );
+    assert!(
+        run(
+            d,
+            &["plan", "--target", "x86_64-pc-windows-msvc", ":portable"],
+            false
+        )
+        .contains("conflicting Windows package paths")
+    );
+    run(
+        d,
+        &["plan", "--target", "x86_64-unknown-linux-gnu", ":portable"],
+        true,
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires makensis and 7z"]
+fn windows_nsis_roundtrip_and_script_invalidation() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(d, "assets with spaces/ci.exe", "original bytes");
+    write(
+        d,
+        "BUILD.ts",
+        r#"import {nsis} from "anvix/package";
+nsis({name:"setup",script:"installer.nsi",defines:{TITLE:"Demo App"},files:{"Demo App.exe":"assets with spaces/ci.exe"}});"#,
+    );
+    let script = r#"Unicode true
+Name "${TITLE}"
+OutFile "${ANVIX_OUT}"
+RequestExecutionLevel user
+Section
+ SetOutPath "$INSTDIR"
+ File "${ANVIX_ROOT}\Demo App.exe"
+SectionEnd"#;
+    write(d, "installer.nsi", script);
+    let package = || {
+        run(
+            d,
+            &[
+                "package",
+                "--target",
+                "x86_64-pc-windows-msvc",
+                ":setup",
+                "--checksums",
+                "sha256,blake3",
+            ],
+            true,
+        );
+        let file = d.join("dist/setup-x86_64-pc-windows-msvc.exe");
+        assert!(file.with_extension("exe.sha256").is_file());
+        assert!(file.with_extension("exe.blake3").is_file());
+        let out = Command::new("7z")
+            .args(["x", "-so"])
+            .arg(&file)
+            .arg("Demo App.exe")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout, b"original bytes");
+        fs::read(file).unwrap()
+    };
+    let first = package();
+    assert_eq!(first, package());
+    write(
+        d,
+        "installer.nsi",
+        &script.replace("Name ", "Caption \"Changed\"\nName "),
+    );
+    assert_ne!(first, package());
+}

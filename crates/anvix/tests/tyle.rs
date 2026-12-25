@@ -1313,3 +1313,39 @@ fn paths_env_uses_host_separator() {
         "{plan}"
     );
 }
+
+#[test]
+fn windows_nsis_frontends_track_the_same_script_and_payload() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("ci.exe"), "prebuilt").unwrap();
+    fs::write(dir.join("installer.nsi"), "script").unwrap();
+    fs::write(dir.join("BUILD.ts"),r#"import {nsis} from "anvix/package";
+nsis({name:"setup",out:"Demo Setup.exe",script:"installer.nsi",files:{"Demo App.exe":"ci.exe"},defines:{TITLE:"My App"}});"#).unwrap();
+    fs::write(
+        dir.join("BUILD.tyl"),
+        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
+    let setup = nsis("setup","Demo Setup.exe","installer.nsi",
+        .{ files:[.{path:"Demo App.exe",source:"ci.exe"}] },[.{key:"TITLE",value:"My App"}]);
+    [setup.rule]
+}"#,
+    )
+    .unwrap();
+    let plan = |lang| {
+        let output = frontend(
+            dir,
+            &["plan", "--target", "aarch64-pc-windows-msvc", ":setup"],
+            true,
+            Some(lang),
+        );
+        let value: serde_json::Value = serde_json::from_str(&output).unwrap();
+        value["nodes"]["//:setup"].clone()
+    };
+    let node = plan("tyle");
+    assert_eq!(node, plan("ts"));
+    assert_eq!(node["srcs"], serde_json::json!(["ci.exe", "installer.nsi"]));
+    let spec: serde_json::Value = serde_json::from_str(node["args"][0].as_str().unwrap()).unwrap();
+    assert_eq!(spec["arch"], "aarch64");
+    assert_eq!(spec["format"], "nsis");
+    assert_eq!(spec["defines"]["TITLE"], "My App");
+}

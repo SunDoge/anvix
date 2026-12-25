@@ -214,27 +214,48 @@ fn copy(src: &Path, dest: &Path) -> Result<()> {
     platform::set_mode(&fs::File::open(dest)?, 0o755)?;
     Ok(())
 }
-fn sdk_file(marker: &Path, dir: &str, name: &str, windows: bool) -> Result<PathBuf> {
+// Scoped to one staging operation. A case-sensitive host may contain two
+// spellings of a DLL even when one spelling exactly matches the PE import.
+#[derive(Default)]
+struct DllIndex(BTreeMap<PathBuf, BTreeMap<String, Option<PathBuf>>>);
+
+impl DllIndex {
+    fn resolve(&mut self, directory: &Path, name: &str) -> Result<PathBuf> {
+        let entries = match self.0.entry(directory.to_owned()) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => {
+                let mut files = BTreeMap::new();
+                for entry in fs::read_dir(directory)? {
+                    let path = entry?.path();
+                    if let Some(file) = path.file_name().and_then(|n| n.to_str()) {
+                        files
+                            .entry(file.to_ascii_lowercase())
+                            .and_modify(|p| *p = None)
+                            .or_insert(Some(path));
+                    }
+                }
+                e.insert(files)
+            }
+        };
+        entries
+            .get(&name.to_ascii_lowercase())
+            .with_context(|| format!("missing DLL {name}"))?
+            .clone()
+            .with_context(|| format!("ambiguous DLL {name}"))
+    }
+}
+
+fn sdk_file(marker: &Path, dir: &str, name: &str, dlls: Option<&mut DllIndex>) -> Result<PathBuf> {
     let root = marker
         .parent()
         .context("missing SDK root")?
         .canonicalize()?;
     let directory = root.join(dir).canonicalize()?;
     ensure!(directory.starts_with(&root), "SDK directory escapes root");
-    let mut file = directory.join(name);
-    if windows && !file.exists() {
-        for entry in fs::read_dir(directory)? {
-            let path = entry?.path();
-            if path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s.eq_ignore_ascii_case(name))
-            {
-                ensure!(!file.exists(), "ambiguous DLL {name}");
-                file = path;
-            }
-        }
-    }
+    let file = match dlls {
+        Some(index) => index.resolve(&directory, name)?,
+        None => directory.join(name),
+    };
     let file = file.canonicalize()?;
     ensure!(
         file.starts_with(root) && file.is_file(),
@@ -328,7 +349,7 @@ fn extras(
             for name in selected {
                 filename(name)?;
                 let path = format!("{prefix}{leaf}/{name}");
-                copy(&sdk_file(marker, dir, name, false)?, &root.join(&path))?;
+                copy(&sdk_file(marker, dir, name, None)?, &root.join(&path))?;
                 queue.push_back((path, Role::Plugin));
             }
         }
@@ -394,6 +415,7 @@ pub fn build(run: Run, args: &[String], deps: &[PathBuf], tool: &Path, dest: &Pa
     let classifier = Classifier::new(&p)?;
     let root = dest.parent().context("missing app output directory")?;
     let windows = p.os == "windows";
+    let mut dlls = windows.then(DllIndex::default);
     let mac = p.os == "macos";
     let (binary, lib) = match p.os.as_str() {
         "linux" => (format!("bin/{}", p.executable), "lib"),
@@ -441,7 +463,7 @@ pub fn build(run: Run, args: &[String], deps: &[PathBuf], tool: &Path, dest: &Pa
                     };
                     if let Some(i) = index {
                         let g = &p.groups[i];
-                        let src = sdk_file(&deps[i + 1], &g.directory, name, windows)
+                        let src = sdk_file(&deps[i + 1], &g.directory, name, dlls.as_mut())
                             .with_context(|| {
                                 format!(
                                     "{}: missing or invalid {name} required by {relative}",
@@ -544,6 +566,24 @@ pub fn inspect(path: &Path, staged: bool) -> Result<Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_imports_share_a_case_insensitive_directory_index() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        fs::write(root.join("First.DLL"), "a")?;
+        fs::write(root.join("Second.dll"), "b")?;
+        let mut index = DllIndex::default();
+        assert_eq!(index.resolve(root, "FIRST.dll")?, root.join("First.DLL"));
+        assert_eq!(index.resolve(root, "second.DLL")?, root.join("Second.dll"));
+        assert_eq!(index.0.len(), 1);
+        if !root.join("first.dll").exists() {
+            fs::write(root.join("first.dll"), "c")?;
+            let err = DllIndex::default().resolve(root, "First.DLL").unwrap_err();
+            assert!(err.to_string().contains("ambiguous DLL"));
+        }
+        Ok(())
+    }
 
     #[test]
     fn resolve_relocation_tools_without_executing_target_code() {

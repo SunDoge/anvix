@@ -58,6 +58,9 @@ struct Layout<'a> {
 #[serde(untagged)]
 pub(super) enum Metadata<'a> {
     Msi(distribution::Msi),
+    Nsis {
+        defines: BTreeMap<String, String>,
+    },
     Mac {
         app: distribution::MacApp,
     },
@@ -65,6 +68,8 @@ pub(super) enum Metadata<'a> {
         product: String,
     },
     Archive {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        windows: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         prefix: Option<&'a str>,
     },
@@ -90,15 +95,19 @@ pub(super) struct Package<'a> {
 impl<'a> Package<'a> {
     pub(super) fn lower(mut self, arch: &str) -> Result<RuleParts<'a>> {
         let bundle = self.format == "bundle";
+        let extension = if self.format == "nsis" {
+            "exe"
+        } else {
+            self.format
+        };
         ensure!(
             if bundle {
                 self.out == "bundle/.ready"
             } else {
                 !self.out.contains(['/', '\\', '\r', '\n'])
-                    && self.out.ends_with(&format!(".{}", self.format))
+                    && self.out.ends_with(&format!(".{extension}"))
             },
-            "expected a .{} package filename",
-            self.format
+            "expected a .{extension} package filename"
         );
         ensure!(
             !self.files.is_empty() || self.tree.is_some(),

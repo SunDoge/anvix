@@ -359,7 +359,10 @@ impl<'a> Rule<'a> {
                     files,
                     tree,
                     tree_prefix,
-                    metadata: Metadata::Archive { prefix },
+                    metadata: Metadata::Archive {
+                        prefix,
+                        windows: (os == "windows" && format == "zip").then_some(true),
+                    },
                 }
                 .lower(arch)?
             }

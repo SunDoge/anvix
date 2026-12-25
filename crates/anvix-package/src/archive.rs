@@ -14,6 +14,7 @@ use std::{
 };
 
 pub mod signing;
+mod windows;
 pub const BUNDLE: &str = "anvix:bundle";
 pub const TOOL: &str = "anvix:package";
 
@@ -43,6 +44,8 @@ enum Format {
         prefix: Option<String>,
     },
     Zip {
+        #[serde(default)]
+        windows: bool,
         prefix: Option<String>,
         app: Option<MacApp>,
     },
@@ -53,6 +56,9 @@ enum Format {
         description: String,
         #[serde(default)]
         depends: Vec<String>,
+    },
+    Nsis {
+        defines: BTreeMap<String, String>,
     },
     Msi {
         product: String,
@@ -206,11 +212,50 @@ fn parse(args: &[String]) -> Result<Layout> {
     {
         relative(prefix)?;
     }
+    if layout.format.windows() {
+        windows::paths(layout.paths.iter())?;
+        if let Some(prefix) = &layout.tree_prefix {
+            windows::paths([prefix])?;
+        }
+        match &layout.format {
+            Format::Msi { product, .. } => windows::paths([product])?,
+            Format::Zip {
+                prefix: Some(prefix),
+                ..
+            } => windows::paths([prefix])?,
+            Format::Nsis { defines } => windows::defines(defines)?,
+            _ => {}
+        }
+    }
     Ok(layout)
+}
+
+impl Format {
+    fn windows(&self) -> bool {
+        matches!(
+            self,
+            Self::Msi { .. } | Self::Nsis { .. } | Self::Zip { windows: true, .. }
+        )
+    }
+
+    // Keep the script outside the payload, including when the payload is a tree.
+    fn inputs<'a>(&self, srcs: &'a [String]) -> Result<(&'a [String], Option<&'a str>)> {
+        if matches!(self, Self::Nsis { .. }) {
+            let (script, payload) = srcs.split_last().context("missing NSIS script")?;
+            ensure!(
+                !payload.is_empty() && !script.is_empty(),
+                "expected NSIS script and payload"
+            );
+            Ok((payload, Some(script)))
+        } else {
+            Ok((srcs, None))
+        }
+    }
 }
 
 pub fn validate(args: &[String], srcs: &[String]) -> Result<()> {
     let layout = parse(args)?;
+    let (srcs, _) = layout.format.inputs(srcs)?;
     let n = layout.paths.len();
     ensure!(
         srcs.len() == n || (srcs.len() == n + 1 && srcs[n].starts_with("//")),
@@ -255,6 +300,7 @@ pub fn required_tool(args: &[String]) -> Result<Option<&'static str>> {
         Format::Xz { .. } => Some("xz"),
         Format::Deb { .. } => Some("dpkg-deb"),
         Format::Msi { .. } => Some("wixl"),
+        Format::Nsis { .. } => Some("makensis"),
         Format::Dmg { .. } => Some("hdiutil"),
     };
     Ok(tool)
@@ -499,6 +545,7 @@ pub fn build(
         _ => None,
     };
     let prefix = prefix.map(|s| format!("{s}/")).unwrap_or_default();
+    let (sources, script) = format.inputs(sources)?;
     let count = paths.len();
     ensure!(
         sources.len() == count || sources.len() == count + 1,
@@ -524,6 +571,9 @@ pub fn build(
         links = tree_links(marker, &format!("{prefix}{sub}"), &files)?;
     }
     ensure!(!files.is_empty(), "empty package");
+    if format.windows() {
+        windows::paths(files.keys())?;
+    }
     for name in files.keys() {
         for (index, _) in name.match_indices('/') {
             ensure!(
@@ -536,6 +586,15 @@ pub fn build(
     let staged = matches!(&format, Format::Bundle { .. });
     let disk = matches!(&format, Format::Dmg { .. });
     match format {
+        Format::Nsis { defines } => windows::nsis(
+            run,
+            &files,
+            exe,
+            dest,
+            &arch,
+            &pkg.join(script.context("missing NSIS script")?),
+            &defines,
+        )?,
         Format::Zip { app: None, .. } => zip(&files, &links, dest)?,
         Format::Gzip { .. } => {
             let mut gz =

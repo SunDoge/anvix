@@ -308,6 +308,11 @@ pub fn sdk_file(name: str, sdk: Artifact, path: str) -> ArtifactRule {
 pub struct PackageLayout {
     pub files: Vec<ArchiveFile> = [], pub tree: Option<Artifact> = .None, pub tree_prefix: Option<str> = .None
 }
+pub fn nsis(name: str, out: str, script: str, layout: PackageLayout, defines: Vec<EnvVar> = []) -> ArtifactRule {
+    artifact_rule(name, provider_rule(.Distribution(.Nsis {
+        name, out, script, defines, files: layout.files, tree: layout.tree.map(artifact_label), tree_prefix: layout.tree_prefix,
+    })))
+}
 pub fn desktop_package(name: str, out: str, kind: DesktopPackage, layout: PackageLayout) -> ArtifactRule {
     artifact_rule(name, provider_rule(.Distribution(.Desktop {
         name, out, kind, files: layout.files, tree: layout.tree.map(artifact_label), tree_prefix: layout.tree_prefix,
