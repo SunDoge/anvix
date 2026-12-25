@@ -160,8 +160,12 @@ impl Search<'_> {
             });
         for entry in entries {
             let e = entry?;
-            if let Some(err) = e.read_children_error {
-                return Err(err.into());
+            if let Some(err) = e
+                .read_children
+                .as_ref()
+                .and_then(|children| children.error())
+            {
+                anyhow::bail!("{err}");
             }
             if e.file_type().is_file() {
                 self.add(&e.path(), out)?;
@@ -174,6 +178,28 @@ impl Search<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn parallel_walk_reports_unreadable_children() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir()?;
+        let blocked = tmp.path().join("blocked");
+        fs::create_dir(&blocked)?;
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000))?;
+        // Privileged test runners can read directories regardless of their mode.
+        if fs::read_dir(&blocked).is_err() {
+            let search = Search {
+                root: tmp.path(),
+                include: Patterns::paths(&["**/*.rs".into()])?,
+                exclude: Patterns::paths(&[])?,
+                local: false,
+            };
+            let err = search.walk(tmp.path(), &mut vec![]).unwrap_err();
+            assert!(err.to_string().contains("blocked"), "{err}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn parallel_walk_preserves_boundaries_hidden_paths_and_links() {
         let tmp = tempfile::tempdir().unwrap();
