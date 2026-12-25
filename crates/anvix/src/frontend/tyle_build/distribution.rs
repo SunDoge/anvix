@@ -148,8 +148,19 @@ pub(super) enum Distribution<'a> {
     },
 }
 
-pub(super) fn sdk(public: bool) -> String {
-    declarations!(public; MacApp,Msi,DesktopPackage,CodeSign,Signer,Extract,LayerFormat,SdkLayer,SdkOptions,Distribution)
+pub(super) fn sdk() -> String {
+    declarations!(
+        MacApp,
+        Msi,
+        DesktopPackage,
+        CodeSign,
+        Signer,
+        Extract,
+        LayerFormat,
+        SdkLayer,
+        SdkOptions,
+        Distribution
+    )
 }
 
 pub(super) fn builtin(tool: &'static str, out: &str, args: Vec<String>) -> Kind {

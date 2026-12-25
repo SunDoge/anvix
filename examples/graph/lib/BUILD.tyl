@@ -1,8 +1,11 @@
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
-    let source = gen_rule("source", "sed", "greeting.cpp", [
-        arg("-n"), .OutputWithPrefix("s/^/const char* greeting() { return \"/; s/$/\"; }/; w "), arg("{src:0}"),
-    ], .{ inputs: .{ sources: ["message.txt"], visibility: .Some(["//visibility:private"]) } });
-    let greeting = cc_library("greeting", [artifact_label(source.artifact)], .{
+import "anvix/cc";
+import "anvix/core";
+
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    let source = core::gen_rule(name: "source", tool: "sed", out: "greeting.cpp", args: [
+        core::arg("-n"), .OutputWithPrefix("s/^/const char* greeting() { return \"/; s/$/\"; }/; w "), core::arg("{src:0}"),
+    ], options: .{ inputs: .{ sources: ["message.txt"], visibility: .Some(["//visibility:private"]) } });
+    let greeting = cc::library(name: "greeting", sources: [core::artifact_label(source.artifact)], options: .{
         visibility: .Some(["//:__pkg__"]),
     });
     [source.rule, greeting.rule]

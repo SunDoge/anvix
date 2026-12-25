@@ -1,0 +1,14 @@
+import "anvix/core";
+
+pub fn binary(name: str, sources: Vec<str>, options: core::CcOptions = .{}) -> core::ArtifactRule {
+    core::artifact_rule(name, core::provider_rule(core::ProviderRule::Cc { name, kind: .Binary, sources, options }))
+}
+pub fn library(name: str, sources: Vec<str>, options: core::CcOptions = .{}) -> core::ArtifactRule {
+    core::artifact_rule(name, core::provider_rule(core::ProviderRule::Cc { name, kind: .Library, sources, options }))
+}
+pub fn shared(name: str, sources: Vec<str>, options: core::CcOptions = .{}) -> core::ArtifactRule {
+    core::artifact_rule(name, core::provider_rule(core::ProviderRule::Cc { name, kind: .Shared, sources, options }))
+}
+pub fn test(name: str, sources: Vec<str>, options: core::CcOptions = .{}) -> core::Rule {
+    core::provider_rule(core::ProviderRule::Cc { name, kind: .Test, sources, options })
+}

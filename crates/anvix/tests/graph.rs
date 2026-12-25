@@ -2919,11 +2919,11 @@ bundle({ name: "native", compiler, source: "main.tyl", out: "ui.bin" });"#,
     .unwrap();
     fs::write(
         d.join("BUILD.tyl"),
-        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
-    let compiler = gen_rule("compiler", "rustc", "compiler",
-        [arg("{src:0}"), arg("-o"), output_arg()], .{ inputs: .{ sources: ["compiler.rs"] } });
-    let app = tyle_bundle("app", "main.tyl", ["types.tyl", "tyle.lock"], ["view", "update"], true);
-    let native = tyle_compile("native", compiler.artifact, "main.tyl", "ui.bin");
+        r#"import "anvix/core"; import "anvix/tyle"; pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    let compiler = core::gen_rule("compiler", "rustc", "compiler",
+        [core::arg("{src:0}"), core::arg("-o"), core::output_arg()], .{ inputs: .{ sources: ["compiler.rs"] } });
+    let app = tyle::bundle("app", "main.tyl", ["types.tyl", "tyle.lock"], ["view", "update"], true);
+    let native = tyle::compile("native", compiler.artifact, "main.tyl", "ui.bin");
     [compiler.rule, app.rule, native.rule]
 }"#,
     )

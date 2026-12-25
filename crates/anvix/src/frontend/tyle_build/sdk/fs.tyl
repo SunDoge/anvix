@@ -1,0 +1,6 @@
+import "anvix/core";
+import "anvix/host";
+
+pub fn glob_group(name: str, include: Vec<str>, exclude: Vec<str> = []) -> core::ArtifactRule {
+    core::file_group(name, host::glob(include, exclude))
+}

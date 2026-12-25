@@ -1,0 +1,52 @@
+import "anvix/core";
+
+pub fn cargo_options() -> core::CargoOptions {
+    core::CargoOptions { inputs: core::inputs(), builder: core::CargoBuilder::Cargo }
+}
+pub struct Binary {
+    pub name: str,
+    pub package: str = "",
+    pub bin: str = "",
+    pub inputs: core::Inputs = .{},
+    pub locked: bool = false,
+    pub builder: core::CargoBuilder = .Cargo,
+    pub native: Option<core::NativeInputs> = .None,
+    pub freshness: Option<core::CargoFreshness> = .None,
+    pub manifest: Option<str> = .None,
+    pub external_sources: Vec<str> = [],
+    pub features: Vec<str> = [],
+    pub all_features: bool = false,
+    pub no_default_features: bool = false,
+    pub target: Option<str> = .None,
+    pub profile: Option<str> = .None,
+}
+
+pub fn binary(spec: Binary) -> core::ArtifactRule {
+    let name = spec.name;
+    let package = if spec.package == "" { name } else { spec.package };
+    let bin = if spec.bin == "" { name } else { spec.bin };
+    let options = core::CargoOptions {
+        inputs: spec.inputs, locked: spec.locked, builder: spec.builder,
+        native: spec.native, freshness: spec.freshness, manifest: spec.manifest,
+        external_sources: spec.external_sources, features: spec.features,
+        all_features: spec.all_features, no_default_features: spec.no_default_features,
+        target: spec.target, profile: spec.profile,
+    };
+    core::artifact_rule(name, core::provider_rule(core::ProviderRule::CargoBuild { name, package, bin, options }))
+}
+pub fn test(name: str, package: str, config: core::Inputs = .{}, locked: bool = false) -> core::Rule {
+    test_with(name, package, config, locked)
+}
+pub fn test_with(name: str, package: str, config: core::Inputs, locked: bool) -> core::Rule {
+    core::Rule::CargoCheck { name: name, package: package, inputs: config, locked: locked }
+}
+
+pub fn library(name: str, package: str, options: core::CargoOptions = .{ inputs: .{}, builder: .Cargo }) -> core::ArtifactRule {
+    core::artifact_rule(name, core::provider_rule(core::ProviderRule::Cargo { name, action: .Library, package: .Some(package), options }))
+}
+pub fn workspace(options: core::CargoOptions = .{ inputs: .{}, builder: .Cargo }) -> core::Rule {
+    core::provider_rule(core::ProviderRule::Cargo { name: "__cargo", action: .Workspace, package: .None, options })
+}
+pub fn suite(name: str, package: str, test_suite: Option<str> = .None, options: core::CargoOptions = .{ inputs: .{}, builder: .Cargo }) -> core::Rule {
+    core::provider_rule(.Cargo { name, action: .Test(test_suite), package: .Some(package), options })
+}

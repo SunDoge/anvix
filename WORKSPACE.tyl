@@ -1,4 +1,6 @@
-pub fn workspace() -> Vec<WorkspaceRule> {
+import "anvix/core";
+
+pub fn workspace() -> Vec<core::WorkspaceRule> {
     [
         .Project(.{ name: "anvix", members: ["website", "benchmarks"] }),
         .Toolchain { name: "bun", version: "1.4.5", provider: .Mise },
@@ -8,7 +10,7 @@ pub fn workspace() -> Vec<WorkspaceRule> {
             source: .Git(.{
                 url: "https://github.com/SunDoge/tyle.git",
                 push_url: .Some("ssh://git@github.com/SunDoge/tyle.git"),
-                revision: .Branch("main"),
+                revision: .Branch("feat/explicit-sdk-modules"),
             }),
         }),
     ]

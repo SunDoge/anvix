@@ -1,8 +1,8 @@
 //! Typed, declarative BUILD.tyl frontend. Host functions are limited to tracked reads and pure helpers.
 use super::*;
 macro_rules! declarations {
-    ($public:expr; $($ty:ty),+ $(,)?) => {
-        [$(if $public { <$ty>::public_declaration() } else { <$ty>::declaration() }),+].join("\n")
+    ($($ty:ty),+ $(,)?) => {
+        [$(<$ty>::public_declaration()),+].join("\n")
     };
 }
 mod commands;
@@ -639,34 +639,63 @@ impl<'a> Rule<'a> {
     }
 }
 
-// All packages share a prelude. Generate the derived declarations once per process.
-static SDK: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| sdk_source(true));
+// One module registry for compilation, SDK inspection and editor tooling.
+static SDK: std::sync::LazyLock<std::collections::BTreeMap<&str, &str>> =
+    std::sync::LazyLock::new(|| {
+        std::collections::BTreeMap::from([
+            ("anvix/core", CORE.as_str()),
+            ("anvix/host", include_str!("tyle_build/host.tyl")),
+            ("anvix/cc", include_str!("tyle_build/sdk/cc.tyl")),
+            ("anvix/docker", include_str!("tyle_build/sdk/docker.tyl")),
+            ("anvix/fs", include_str!("tyle_build/sdk/fs.tyl")),
+            ("anvix/js", include_str!("tyle_build/sdk/js.tyl")),
+            ("anvix/native", include_str!("tyle_build/sdk/native.tyl")),
+            ("anvix/package", include_str!("tyle_build/sdk/package.tyl")),
+            ("anvix/rust", include_str!("tyle_build/sdk/rust.tyl")),
+            ("anvix/systemd", include_str!("tyle_build/sdk/systemd.tyl")),
+            ("anvix/tools", include_str!("tyle_build/sdk/tools.tyl")),
+            ("anvix/tyle", include_str!("tyle_build/sdk/tyle.tyl")),
+            ("anvix/uv", include_str!("tyle_build/sdk/uv.tyl")),
+        ])
+    });
 
-fn sdk_source(public: bool) -> String {
+static CORE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     [
-        if public {
-            include_str!("tyle_build/host.tyl").into()
-        } else {
-            include_str!("tyle_build/host.tyl").replace("pub ", "")
-        },
-        format!("fn host_path_separator() -> str {{ {:?} }}", if cfg!(windows) { ";" } else { ":" }),
-        config::sdk(public),
-        providers::sdk(public),
-        distribution::sdk(public),
-        docker::sdk(public),
-        services::sdk(public),
-        tools::sdk(public),
-        declarations!(public; BuildContext, ArchiveFormat, ArchiveFile, packaging::PluginGroup, LibraryBundle, AppPlatform, AppLibraries, ZigLinuxToolchain, CargoFreshness, CargoBuilder, EnvVar, Rule, Artifact, Arg, PathEnv, ProviderRule, Inputs, GenOptions, CargoOptions),
-        if public {
-            include_str!("tyle_build/sdk.tyl").to_owned()
-        } else {
-            // A standalone SDK dump uses the ordinary parser's visibility grammar.
-            include_str!("tyle_build/sdk.tyl").replace("pub ", "")
-        },
-        String::new(),
+        format!(
+            "fn host_path_separator() -> str {{ {:?} }}",
+            if cfg!(windows) { ";" } else { ":" }
+        ),
+        config::sdk(),
+        providers::sdk(),
+        distribution::sdk(),
+        docker::sdk(),
+        services::sdk(),
+        tools::sdk(),
+        declarations!(
+            BuildContext,
+            ArchiveFormat,
+            ArchiveFile,
+            packaging::PluginGroup,
+            LibraryBundle,
+            AppPlatform,
+            AppLibraries,
+            ZigLinuxToolchain,
+            CargoFreshness,
+            CargoBuilder,
+            EnvVar,
+            Rule,
+            Artifact,
+            Arg,
+            PathEnv,
+            ProviderRule,
+            Inputs,
+            GenOptions,
+            CargoOptions
+        ),
+        include_str!("tyle_build/sdk.tyl").to_owned(),
     ]
     .join("\n")
-}
+});
 
 pub(crate) fn compile(path: &Path) -> Result<(Module, Vec<String>)> {
     // Tyle retains one checked package graph per project. Loading WORKSPACE.tyl
@@ -690,12 +719,7 @@ fn compile_project(
 ) -> Result<(Module, Vec<String>)> {
     let span = trace::tyle_compile_span(name, path);
     let verified = project
-        .compile_with_prelude(
-            modules::ENTRY,
-            &mut modules::Modules::new(path),
-            false,
-            modules::SDK,
-        )
+        .compile(modules::ENTRY, &mut modules::Modules::new(path), false)
         .map_err(|e| {
             let display = path.display().to_string();
             let (file, line, column) =
@@ -734,15 +758,12 @@ fn compile_project(
 fn entry<'a>(module: &Module) -> Result<tyle::Callback<(BuildContext,), Vec<Rule<'a>>>> {
     module
         .function("build")
-        .context("expected pub fn build(ctx: BuildContext) -> Vec<Rule>")
+        .context("expected pub fn build(ctx: core::BuildContext) -> Vec<core::Rule>")
 }
 
 fn lsp_options() -> serde_json::Value {
-    let standalone = sdk_source(false);
-    let prelude = standalone.trim_end();
     serde_json::json!({
-        "preludes": {"BUILD.tyl": prelude, "WORKSPACE.tyl": prelude},
-        "projectPrelude": {"entry":"BUILD.tyl","additionalEntries":["WORKSPACE.tyl"],"specifier":"anvix","source":SDK.as_str()}
+        "projectPrelude": {"entry":"BUILD.tyl","additionalEntries":["WORKSPACE.tyl"],"hostTypes":"anvix/core","modules": &*SDK}
     })
 }
 
@@ -761,7 +782,11 @@ pub fn command(command: TyleCommand) -> Result<()> {
             )?;
             ensure!(shutdown, "Tyle language server exited without shutdown");
         }
-        TyleCommand::Sdk { lsp: false } => print!("{}", sdk_source(false)),
+        TyleCommand::Sdk { lsp: false } => {
+            for (name, source) in SDK.iter() {
+                println!("// {name}\n{source}");
+            }
+        }
         TyleCommand::Sdk { lsp: true } => println!("{}", lsp_options()),
         TyleCommand::Check { file } if file.ends_with("WORKSPACE.tyl") => config::check(&file)?,
         TyleCommand::Check { file } if file.file_name().is_some_and(|f| f == "BUILD.tyl") => {

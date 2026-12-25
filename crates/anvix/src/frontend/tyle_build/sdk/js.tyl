@@ -1,0 +1,11 @@
+import "anvix/core";
+
+pub fn script(name: str, options: core::Task = .{}) -> core::JsTask {
+    core::JsTask { name, options }
+}
+pub fn bun_project(tasks: Vec<core::JsTask>) -> core::Rule {
+    core::provider_rule(core::ProviderRule::Js(.Bun(tasks)))
+}
+pub fn workspace(tasks: Vec<core::JsTask>, manager: Option<core::Manager> = .None, packages: Option<Vec<str>> = .None, global_inputs: Vec<str> = []) -> core::Rule {
+    core::provider_rule(core::ProviderRule::Js(.Workspace { manager, packages, global_inputs, tasks }))
+}

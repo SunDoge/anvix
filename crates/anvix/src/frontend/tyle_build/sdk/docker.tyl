@@ -1,0 +1,15 @@
+import "anvix/core";
+import "anvix/tools";
+
+pub struct LocalImage { pub tag: str, pub step: str, pub rule: core::Rule }
+pub fn build(name: str, options: core::DockerOptions, config: core::Inputs = .{}) -> LocalImage {
+    let item = core::provider_rule(.Docker { name, options, inputs: config, format: .None, out: .None });
+    LocalImage { tag: options.tag, step: ":" + name, rule: item }
+}
+pub fn archive(name: str, out: str, format: core::DockerFormat, options: core::DockerOptions, config: core::Inputs = .{}) -> core::ArtifactRule {
+    core::artifact_rule(name, core::provider_rule(.Docker { name, options, inputs: config, format: .Some(format), out: .Some(out) }))
+}
+pub fn save(name: str, out: str, image: LocalImage) -> core::ArtifactRule {
+    tools::tool_build(name, "docker", [core::arg("image"), core::arg("save"), core::arg("--output"), core::output_arg(), core::arg(image.tag)],
+        .{out, package: true}, .{after: [image.step]})
+}

@@ -24,9 +24,13 @@ strip({
 ```
 
 ```text title="BUILD.tyl"
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
-    let exe = cc_binary("demo", ["main.c"], .{ flags: ["-g"] });
-    let portable = strip("portable", exe.artifact, "demo", .{
+import "anvix/cc";
+import "anvix/core";
+import "anvix/package";
+
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    let exe = cc::binary(name: "demo", sources: ["main.c"], options: .{ flags: ["-g"] });
+    let portable = package::strip(name: "portable", binary: exe.artifact, out: "demo", options: .{
         provider: .Gnu, mode: .Debug, package: true,
     });
     [exe.rule, portable.rule]
@@ -149,11 +153,14 @@ Anvix 原样导出 `out` 指定的单个文件，并为它生成同名的 `.sha2
 在宿主机安装 NSIS，并确保 PATH 中有 `makensis`。把 CI 编译好的 Windows 程序放在 `ci/demo.exe`，准备图标和安装脚本。以下两个构建文件任选一个。打包过程不会运行目标程序。
 
 ```rust title="BUILD.tyl"
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
-    let setup = nsis("setup", "Demo Setup.exe", "installer.nsi", .{ files: [
+import "anvix/core";
+import "anvix/package";
+
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    let setup = package::nsis(name: "setup", out: "Demo Setup.exe", script: "installer.nsi", layout: .{ files: [
         .{path: "Demo App.exe", source: "ci/demo.exe"},
         .{path: "assets/icon.ico", source: "assets/icon.ico"},
-    ] }, [.{key: "TITLE", value: "Demo App"}]);
+    ] }, defines: [.{key: "TITLE", value: "Demo App"}]);
     [setup.rule]
 }
 ```

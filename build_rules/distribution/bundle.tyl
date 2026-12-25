@@ -1,10 +1,10 @@
-import "anvix";
+import "anvix/core";
 
-pub fn distribution(os: str, cross: bool) -> anvix::Rule {
+pub fn distribution(os: str, cross: bool) -> core::Rule {
     // The first dependency runs on the host. The second is the target binary.
     let args = Vec<str>("bundle", "{dir}/dist");
     let deps = Vec<str>(":anvix");
-    anvix::Rule::GenRule {
+    core::Rule::GenRule {
         name: "dist",
         tool: "{dep:0}",
         args: if cross { args.push("--binary").push("{dep:1}") } else { args },
@@ -12,6 +12,6 @@ pub fn distribution(os: str, cross: bool) -> anvix::Rule {
         srcs: Vec<str>(),
         out: if os == "windows" { "dist/anvix.exe" } else { "dist/anvix" },
         package: false,
-        env: Vec<anvix::EnvVar>(), publish: Vec<str>(),
+        env: Vec<core::EnvVar>(), publish: Vec<str>(),
     }
 }

@@ -111,8 +111,18 @@ pub(super) enum ServiceTarget<'a> {
     Deploy(Deployment<'a>),
 }
 
-pub(super) fn sdk(public: bool) -> String {
-    declarations!(public; ServiceScope,ServiceType,Restart,ServiceArg,ProtectSystem,ServiceOptions,HealthCheck,Deployment,ServiceTarget)
+pub(super) fn sdk() -> String {
+    declarations!(
+        ServiceScope,
+        ServiceType,
+        Restart,
+        ServiceArg,
+        ProtectSystem,
+        ServiceOptions,
+        HealthCheck,
+        Deployment,
+        ServiceTarget
+    )
 }
 
 fn literal(s: &str) -> Result<String> {

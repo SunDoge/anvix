@@ -257,14 +257,27 @@ impl WorkspaceRule {
     }
 }
 
-pub(super) fn sdk(public: bool) -> String {
-    declarations!(public; GitRevision, GitSource, Checksum, Download, Repository, RustProfile, Rustup, ToolProvider, NpmDependency, Workspace, External, WorkspaceRule)
+pub(super) fn sdk() -> String {
+    declarations!(
+        GitRevision,
+        GitSource,
+        Checksum,
+        Download,
+        Repository,
+        RustProfile,
+        Rustup,
+        ToolProvider,
+        NpmDependency,
+        Workspace,
+        External,
+        WorkspaceRule
+    )
 }
 
 fn entry(module: &Module) -> Result<tyle::Callback<(), Vec<WorkspaceRule>>> {
     module
         .function("workspace")
-        .context("expected pub fn workspace() -> Vec<WorkspaceRule>")
+        .context("expected pub fn workspace() -> Vec<core::WorkspaceRule>")
 }
 
 pub(super) fn check(path: &Path) -> Result<()> {

@@ -1,13 +1,16 @@
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
-    let sources = file_group("sources", ["hello.cpp"]);
-    let greeting = artifact("//lib:greeting");
+import "anvix/cc";
+import "anvix/core";
+
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    let sources = core::file_group(name: "sources", sources: ["hello.cpp"]);
+    let greeting = core::artifact("//lib:greeting");
     let flags = if ctx.release { Vec<str>() } else { Vec<str>("-Wall") };
-    let hello = cc_binary("hello", [artifact_label(sources.artifact)], .{
+    let hello = cc::binary(name: "hello", sources: [core::artifact_label(sources.artifact)], options: .{
         flags, deps: [greeting],
     });
     [
-        config_setting("debug", .{ profile: .Some("debug") }),
-        sources.rule, hello.rule, target_alias("demo", hello.artifact).rule,
-        cc_test("greeting_test", ["test.cpp"], .{ deps: [greeting] }),
+        core::config_setting(name: "debug", values: .{ profile: .Some("debug") }),
+        sources.rule, hello.rule, core::target_alias(name: "demo", actual: hello.artifact).rule,
+        cc::test(name: "greeting_test", sources: ["test.cpp"], options: .{ deps: [greeting] }),
     ]
 }

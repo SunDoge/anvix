@@ -5,6 +5,23 @@ description: Configure a workspace and declare build targets with Tyle.
 
 Anvix checks Tyle scripts before evaluation. Both frontends produce the same Rust build graph. You can migrate one package at a time.
 
+## Import SDK modules
+
+Each file imports its own modules. The SDK adds no global names. `name` is the Anvix target name. Cargo's `package` and `bin` each default to `name`. Set them independently when they differ.
+
+```text
+import "anvix/core";
+import "anvix/rust";
+
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    let app = rust::binary(.{ name: "app", locked: true });
+    let cli = rust::binary(.{
+        name: "admin", package: "admin-tools", bin: "admin-cli", locked: true,
+    });
+    [app.rule, cli.rule]
+}
+```
+
 ## Choose an entry point
 
 Anvix selects the root workspace and each package independently. If both files exist, TypeScript wins by default. Set `ANVIX_FRONTEND=tyle` to prefer Tyle. A single file is used regardless of preference. Errors in the selected file stop analysis.
@@ -21,7 +38,8 @@ ANVIX_FRONTEND=ts anvix plan //...
 In `WORKSPACE.tyl`, return one project declaration and any providers you need. Git references use the same `anvix.lock` as TypeScript. The workspace can also declare HTTP archives, npm dependencies for TypeScript packages and a remote cache.
 
 ```text
-pub fn workspace() -> Vec<WorkspaceRule> {
+import "anvix/core";
+pub fn workspace() -> Vec<core::WorkspaceRule> {
     [
         .Project(.{ name: "demo", members: ["website"] }),
         .Toolchain { name: "bun", version: "1.4.5", provider: .Mise },
@@ -33,12 +51,14 @@ pub fn workspace() -> Vec<WorkspaceRule> {
 In `website/BUILD.tyl`, connect scripts from the local `package.json`. Use `script` when the original name contains a colon.
 
 ```text
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
-    let check = js_task("check");
-    let web = js_task("web", .{
+import "anvix/core";
+import "anvix/js";
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    let check = js::script(name: "check");
+    let web = js::script(name: "web", options: .{
         script: .Some("build:web"), depends_on: [check.name], outputs: ["dist/**"],
     });
-    [bun_project([check, web])]
+    [js::bun_project([check, web])]
 }
 ```
 
@@ -47,49 +67,51 @@ pub fn build(ctx: BuildContext) -> Vec<Rule> {
 Return every rule you declare. Pass its `artifact` to consumers. For output-free steps, use `after` to require success without requesting a file.
 
 ```text
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
-    let lib = cc_library("core", ["core.c"]);
-    let app = cc_binary("demo", ["main.c"], .{ deps: [lib.artifact] });
-    let verify = cc_test("suite", ["tests.c"], .{ deps: [lib.artifact] });
+import "anvix/cc";
+import "anvix/core";
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    let lib = cc::library(name: "core", sources: ["core.c"]);
+    let app = cc::binary(name: "demo", sources: ["main.c"], options: .{ deps: [lib.artifact] });
+    let verify = cc::test(name: "suite", sources: ["tests.c"], options: .{ deps: [lib.artifact] });
     [lib.rule, app.rule, verify]
 }
 ```
 
-The CLI prints the installed SDK with `anvix tyle sdk`. Import local modules with `import "local/rules";` and import `"anvix"` in those modules. Anvix tracks changes to imported sources and directory membership.
+The CLI prints the installed SDK with `anvix tyle sdk`. Import local modules with `import "local/rules";` and import `"anvix/core"` in those modules. Anvix tracks changes to imported sources and directory membership.
 
 | Task | Tyle entry points |
 | --- | --- |
-| Cargo | `cargo_binary`, `cargo_library`, `cargo_suite`, `cargo_workspace` |
-| C and C++ | `cc_binary`, `cc_library`, `cc_shared`, `cc_test` |
-| JavaScript and Python | `bun_project`, `js_workspace`, `uv_workspace`, `uv_sync`, `uv_wheel`, `uv_test`, `uv_run` |
-| Native dependencies | `http_file` → `native_sdk` → `sdk_file` or `NativeInputs` |
-| Packaging | `app_tree`, `archive_tree`, `deb_tree`, `desktop_package`, `mac_bundle`, `sign_file`, `sign_bundle`, `bundle_dmg` |
-| Operations | `docker_build`, `docker_save`, `docker_archive`, `systemd_service`, `systemd_deployment` |
-| Commands | `build_step`, `tool_build`, `tool_binary`, `tool_test`, `gen_rule`, `command_run`, `command_test`, `unsafe_bash` |
+| Cargo | `rust::binary`, `rust::library`, `rust::suite`, `rust::workspace` |
+| C and C++ | `cc::binary`, `cc::library`, `cc::shared`, `cc::test` |
+| JavaScript and Python | `js::bun_project`, `js::workspace`, `uv::workspace`, `uv::sync`, `uv::wheel`, `uv::test`, `uv::run` |
+| Native dependencies | `core::http_file` → `native::sdk` → `native::sdk_file` or `NativeInputs` |
+| Packaging | `package::app_tree`, `package::archive_tree`, `package::deb_tree`, `package::desktop_package`, `package::mac_bundle`, `package::sign_file`, `package::sign_bundle`, `package::bundle_dmg` |
+| Operations | `docker::build`, `docker::save`, `docker::archive`, `systemd::service`, `systemd::deployment` |
+| Commands | `core::build_step`, `tools::tool_build`, `tools::tool_binary`, `tools::tool_test`, `core::gen_rule`, `core::command_run`, `core::command_test`, `core::unsafe_bash` |
 
 Use `ctx.target` to select an SDK download for the target triple. List native libraries in linker order. Choose each backend explicitly. Generating a systemd deployment does not activate it. Bash commands run at execution time and appear in `anvix audit`.
 
 ## Read configuration
 
-Use `read_json` for validated JSON text or `read_toml` for TOML converted to JSON text. Decode the result with a Tyle schema. The example expects `version = "1.2.3"` in `version.toml`. Both readers track package-local files, reject paths that escape the package and limit files to 8 MiB.
+Use `host::read_json` for validated JSON text or `host::read_toml` for TOML converted to JSON text. Decode the result with a Tyle schema. The example expects `version = "1.2.3"` in `version.toml`. Both readers track package-local files, reject paths that escape the package and limit files to 8 MiB.
 
 ```text
-import "anvix" as host;
-
+import "anvix/core";
+import "anvix/host";
 struct Version { version: str }
 
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
     let data = host::read_toml("version.toml");
     let info = json::decode(Version, data).unwrap_or(Version { version: "unknown" });
-    [write_file("version", "version.txt", info.version).rule]
+    [core::write_file(name: "version", out: "version.txt", content: info.version).rule]
 }
 ```
 
-The SDK also provides `glob`, relative path operations, `compare` and `satisfies` for SemVer, and UTF-8 text digests with `sha256`, `sha512` and `blake3`. No shell command runs during analysis.
+The SDK also provides `host::glob`, relative path operations, `host::compare` and `host::satisfies` for SemVer, and UTF-8 text digests with `host::sha256`, `host::sha512` and `host::blake3`. No shell command runs during analysis.
 
 ## Migration notes
 
-Keep packages that import npm modules in TypeScript. Use the public `cargo_binary` helper in place of constructing the old `Rule::CargoBuild` variant directly.
+Keep packages that import npm modules in TypeScript. Use the public `rust::binary` helper in place of constructing the old `Rule::CargoBuild` variant directly.
 
 ## Bundle application scripts from BUILD.ts
 
@@ -119,12 +141,14 @@ arguments. The compiler owns its output format and entry selection.
 The same targets are available directly in `BUILD.tyl`:
 
 ```tyle
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
-    let ui = tyle_bundle("ui", "ui/main.tyl",
-        ["ui/types.tyl", "tyle.toml", "tyle.lock"], ["view", "update"]);
+import "anvix/core";
+import "anvix/tyle";
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    let ui = tyle::bundle(name: "ui", source: "ui/main.tyl",
+        sources: ["ui/types.tyl", "tyle.toml", "tyle.lock"], entries: ["view", "update"]);
     [ui.rule]
 }
 ```
 
-Use `tyle_compile("ui", compiler.artifact, "ui/main.tyl", "ui.bin", sources)`
+Use `tyle::compile(name: "ui", compiler: compiler.artifact, source: "ui/main.tyl", out: "ui.bin", sources: sources)`
 for a custom host compiler. Include its rule in the returned graph.

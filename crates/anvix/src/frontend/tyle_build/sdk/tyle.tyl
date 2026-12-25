@@ -1,0 +1,20 @@
+import "anvix/core";
+
+// List imported modules and lockfiles in sources so edits invalidate the action.
+pub fn bundle(name: str, source: str, sources: Vec<str> = [], entries: Vec<str> = [], tree_shake: bool = false, tool: str = "tyle") -> core::ArtifactRule {
+    let mut files = Vec<str>(source);
+    for file in sources { files = files.push(file); }
+    let mut args = Vec<core::Arg>(core::arg("bundle"));
+    if tree_shake { args = args.push(core::arg("--tree-shake")); }
+    for entry in entries { args = args.push(core::arg("--entry")).push(core::arg(entry)); }
+    core::gen_rule(name, tool, name + ".tylb", args.push(core::arg("-o")).push(core::output_arg()).push(core::arg("{src:0}")),
+        .{ inputs: .{ sources: files } })
+}
+
+// A host tool accepting an input path and an output path.
+pub fn compile(name: str, compiler: core::Artifact, source: str, out: str, sources: Vec<str> = []) -> core::ArtifactRule {
+    let mut files = Vec<str>(source);
+    for file in sources { files = files.push(file); }
+    core::gen_rule(name, "{dep:0}", out, [core::arg("{src:0}"), core::output_arg()],
+        .{ inputs: .{ sources: files, deps: [compiler] } })
+}

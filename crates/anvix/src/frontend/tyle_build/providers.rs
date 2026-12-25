@@ -304,8 +304,25 @@ pub(super) enum CargoAction<'a> {
     Workspace,
 }
 
-pub(super) fn sdk(public: bool) -> String {
-    declarations!(public; ConfigValues, native::Linkage, Sysroot, NativeLibrary, NativeInputs, CcKind, CcCompiler, CcOptions, js::Manager, js::Task, JsTask, JsProject, UvAction, UvOptions, ToolOutput, CargoAction)
+pub(super) fn sdk() -> String {
+    declarations!(
+        ConfigValues,
+        native::Linkage,
+        Sysroot,
+        NativeLibrary,
+        NativeInputs,
+        CcKind,
+        CcCompiler,
+        CcOptions,
+        js::Manager,
+        js::Task,
+        JsTask,
+        JsProject,
+        UvAction,
+        UvOptions,
+        ToolOutput,
+        CargoAction
+    )
 }
 
 // Tyle stores enum payloads inline. Keep large provider settings behind a

@@ -2,8 +2,8 @@
   "sources": {
     "tyle": {
       "url": "https://github.com/SunDoge/tyle.git",
-      "reference": "refs/heads/main",
-      "commit": "582dc2ddde44111e981428a77e89f8283454e2ab"
+      "reference": "refs/heads/feat/explicit-sdk-modules",
+      "commit": "aa75a8c52012cdc13c7862f02c2fba199c9c7e19"
     }
   },
   "format": 1,

@@ -1,15 +1,17 @@
+import "anvix/core";
+
 fn profile(release: bool) -> str {
     if release { return "release"; }
     return "debug";
 }
 
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
-    let message = Rule::WriteFile {
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    let message = core::Rule::WriteFile {
         name: "message",
         out: "message.txt",
         content: ctx.target + " " + profile(ctx.release) + "\n",
     };
-    let copy = Rule::GenRule {
+    let copy = core::Rule::GenRule {
         name: "portable",
         tool: "cp",
         args: Vec<str>("{dep:0}", "{out}"),
@@ -17,14 +19,14 @@ pub fn build(ctx: BuildContext) -> Vec<Rule> {
         deps: Vec<str>(":message"),
         out: "portable.txt",
         package: true,
-        env: Vec<EnvVar>(), publish: Vec<str>(),
+        env: Vec<core::EnvVar>(), publish: Vec<str>(),
     };
-    let test = Rule::CommandTest {
+    let test = core::Rule::CommandTest {
         name: "same",
         tool: "cmp",
         args: Vec<str>("{dep:0}", "{dep:1}"),
         srcs: Vec<str>(),
         deps: Vec<str>(":message", ":portable"),
     };
-    return Vec<Rule>(message, copy, test);
+    return Vec<core::Rule>(message, copy, test);
 }

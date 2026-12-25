@@ -31,10 +31,11 @@ function measure(binary: string, modular: boolean) {
   const write = (name: string, text: string) => writeFileSync(join(cwd, name), text);
   try {
     write("input", "content");
-    const rule = `fn make_rule(i: i64) -> Rule {
+    const rule = `import "anvix/core";
+fn make_rule(i: i64) -> core::Rule {
     let name = "r\${i}";
-    gen_rule_with(name, "cp", name, Vec<Arg>(arg("{src:0}"), output_arg()),
-        gen_options().with_inputs(inputs().with_sources(Vec<str>("input")))).rule
+    core::gen_rule_with(name, "cp", name, Vec<core::Arg>(core::arg("{src:0}"), core::output_arg()),
+        core::gen_options().with_inputs(core::inputs().with_sources(Vec<str>("input")))).rule
 }`;
     if (modular) {
       mkdirSync(join(cwd, "rules"));
@@ -49,7 +50,7 @@ function measure(binary: string, modular: boolean) {
       write(
         "BUILD.tyl",
         `${source}
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
     return (0..40000).map(make_rule).collect();
 }
 // edit ${i}

@@ -1,0 +1,17 @@
+import "anvix/core";
+
+pub fn workspace(options: core::UvOptions = .{}) -> core::Rule {
+    core::provider_rule(core::ProviderRule::Uv { name: "__uv", action: .Workspace, options })
+}
+pub fn sync(name: str, options: core::UvOptions = .{}) -> core::Rule {
+    core::provider_rule(core::ProviderRule::Uv { name, action: .Sync, options })
+}
+pub fn wheel(name: str, options: core::UvOptions = .{}) -> core::ArtifactRule {
+    core::artifact_rule(name, core::provider_rule(core::ProviderRule::Uv { name, action: .Wheel, options }))
+}
+pub fn run(name: str, args: Vec<str>, options: core::UvOptions = .{}) -> core::Rule {
+    core::provider_rule(core::ProviderRule::Uv { name, action: .Run(args), options })
+}
+pub fn test(name: str, args: Vec<str> = [], options: core::UvOptions = .{}) -> core::Rule {
+    core::provider_rule(core::ProviderRule::Uv { name, action: .Test(args), options })
+}

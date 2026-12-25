@@ -12,8 +12,8 @@ anvix-runtime = { path = "../anvix-runtime" }
 anvix-sources = { path = "../anvix-sources" }
 anvix-trace = { path = "../anvix-trace" }
 anvix-typescript = { path = "../anvix-typescript" }
-tyle = { features = ["incremental"], git = "https://github.com/SunDoge/tyle.git", branch = "main", version = "0.4" }
-tyle-cli = { git = "https://github.com/SunDoge/tyle.git", branch = "main", version = "0.4" }
+tyle = { features = ["incremental"], git = "https://github.com/SunDoge/tyle.git", branch = "feat/explicit-sdk-modules", version = "0.4" }
+tyle-cli = { git = "https://github.com/SunDoge/tyle.git", branch = "feat/explicit-sdk-modules", version = "0.4" }
 serde = { workspace = true, features = ["rc"] }
 postcard.workspace = true
 bytesize = "2.9"

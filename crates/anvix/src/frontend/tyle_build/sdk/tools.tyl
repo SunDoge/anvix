@@ -1,0 +1,14 @@
+import "anvix/core";
+
+pub fn tool_build(name: str, tool: str, args: Vec<core::Arg>, product: core::ToolOutput, config: core::Inputs = .{}) -> core::ArtifactRule {
+    core::artifact_rule(name, core::provider_rule(core::ProviderRule::ToolBuild { name, tool, args, inputs: config, output: .Some(product) }))
+}
+pub fn tool_binary(name: str, tool: core::BuildTool, flags: Vec<str> = [], config: core::Inputs = .{}) -> core::ArtifactRule {
+    core::artifact_rule(name, core::provider_rule(.Tool { name, tool: .Binary(tool), flags, inputs: config }))
+}
+pub fn tool_test(name: str, tool: core::TestTool, flags: Vec<str> = [], config: core::Inputs = .{}) -> core::Rule {
+    core::provider_rule(.Tool { name, tool: .Test(tool), flags, inputs: config })
+}
+pub fn lisette_library(name: str, target: Option<str> = .None, flags: Vec<str> = [], config: core::Inputs = .{}) -> core::Rule {
+    core::provider_rule(.Tool { name, tool: .LisetteLibrary(target), flags, inputs: config })
+}

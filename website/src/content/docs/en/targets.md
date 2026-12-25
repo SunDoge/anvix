@@ -25,13 +25,14 @@ Use `//lib/...` with `build`, `test`, `check` and [dependency queries](/en/cli/#
 A package can use a single `BUILD.tyl`. Anvix injects the types, checks the public entry signature and calls it in a fuel-limited VM with a fixed set of read-only host functions. The returned rules enter the same graph as TypeScript targets. Both languages can reference each other using labels. When both files exist, Anvix selects `BUILD.ts` by default. Set `ANVIX_FRONTEND=tyle` to select `BUILD.tyl` or `ANVIX_FRONTEND=ts` to explicitly select TypeScript. Packages with a single build file always use it. Only the selected file is checked and evaluated. If it fails, the build stops.
 
 ```rust
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
-    let info = Rule::WriteFile {
+import "anvix/core";
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    let info = core::Rule::WriteFile {
         name: "info",
         out: "target.txt",
         content: ctx.target,
     };
-    return Vec<Rule>(info, Rule::Alias { name: "default", actual: ":info" });
+    return Vec<core::Rule>(info, core::Rule::Alias { name: "default", actual: ":info" });
 }
 ```
 
@@ -57,45 +58,49 @@ The [example](https://github.com/SunDoge/anvix/blob/main/examples/tyle/BUILD.tyl
 Use `import "local/rules/messages";` in `BUILD.tyl` to load the direct `.tyl` files in `rules/messages/` under that build file's directory. The last path segment becomes the local name, so you can call `messages::greeting()`. If that name is invalid or already in use, write `import "local/rules/messages" as greetings;`. Inside imported modules, `local` still refers to the directory containing `BUILD.tyl`. For packages that also use TypeScript, keep Tyle modules under a separate directory such as `build_rules/`.
 
 ```text
+import "anvix/core";
 // rules/messages/value.tyl
-import "anvix";
-pub fn greeting() -> anvix::Rule {
-    anvix::Rule::WriteFile { name: "greeting", out: "hello.txt", content: "hello" }
+
+pub fn greeting() -> core::Rule {
+    core::Rule::WriteFile { name: "greeting", out: "hello.txt", content: "hello" }
 }
 ```
 
 ```text
+import "anvix/core";
 // BUILD.tyl
 import "local/rules/messages";
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
-    Vec<Rule>(messages::greeting())
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    Vec<core::Rule>(messages::greeting())
 }
 ```
 
-Anvix tracks files and directories loaded through local imports. Editing, adding or removing a module file invalidates the cached graph. Module directories and source files must be real paths inside the build package. Imported modules use `import "anvix";` to reference the typed build SDK. Use `anvix tyle check BUILD.tyl` to check the full module graph. The language server loads the module graph, uses unsaved buffers for project diagnostics, and supports completion and go-to-definition for qualified members such as `messages::greeting`.
+Anvix tracks files and directories loaded through local imports. Editing, adding or removing a module file invalidates the cached graph. Module directories and source files must be real paths inside the build package. Imported modules use `import "anvix/core";` to reference the typed build SDK. Use `anvix tyle check BUILD.tyl` to check the full module graph. The language server loads the module graph, uses unsaved buffers for project diagnostics, and supports completion and go-to-definition for qualified members such as `messages::greeting`.
 
 ### Connect rules with typed artifacts
 
-Constructors provide defaults. Return an output's `rule` to register the target, and use its `artifact` to refer to the output. Use `artifact_label(value)` when you need its label as a string. In a command, `input()` adds the artifact dependency and `output_arg()` refers to the current rule's output.
+Constructors provide defaults. Return an output's `rule` to register the target, and use its `artifact` to refer to the output. Use `core::artifact_label(value)` when you need its label as a string. In a command, `core::input()` adds the artifact dependency and `core::output_arg()` refers to the current rule's output.
 
 ```text
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
-    let data = write_file("data", "data.txt", "hello");
-    let copy = gen_rule("copy", "cp", "copy.txt", Vec<Arg>(input(data.artifact), output_arg()));
-    Vec<Rule>(data.rule, copy.rule)
+import "anvix/core";
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    let data = core::write_file(name: "data", out: "data.txt", content: "hello");
+    let copy = core::gen_rule(name: "copy", tool: "cp", out: "copy.txt", args: Vec<core::Arg>(core::input(data.artifact), core::output_arg()));
+    Vec<core::Rule>(data.rule, copy.rule)
 }
 ```
 
 With Tyle 0.2, optional rule parameters have typed defaults and dynamic collections use `Vec<T>`. Override selected fields directly with named parameters and inferred struct literals:
 
 ```text
-let copy = gen_rule("copy", "cp", "copy.txt", [arg("{src:0}"), output_arg()],
+import "anvix/core";
+import "anvix/rust";
+let copy = core::gen_rule(name: "copy", tool: "cp", out: "copy.txt", args: [core::arg("{src:0}"), core::output_arg()],
     options: .{ inputs: .{ sources: ["input.txt"] } });
-let app = cargo_binary("app", "app", "app",
-    options: .{ inputs: .{}, builder: .Cargo, locked: true });
+let app = rust::binary(.{ name: "app", locked: true });
 ```
 
-Existing `gen_rule_with`, `cargo_binary_with`, and `archive_tree_with` builders can also override defaults. `paths_env` builds library search paths from artifacts and resolves them against the declared dependencies. The editor completes SDK constructors, `Arg::…` variants, and options on constructor chains.
+Existing `core::gen_rule_with`, `rust::binary`, and `package::archive_tree_with` builders can also override defaults. `core::paths_env` builds library search paths from artifacts and resolves them against the declared dependencies. The editor completes SDK constructors, `Arg::…` variants, and options on constructor chains.
 
 ### Build and package Linux applications
 
@@ -119,7 +124,7 @@ Use `Rule::RustBinary` for explicit Cargo or Zigbuild selection and task-local e
 
 Set `ANVIX_TYLE_PROFILE=1` alongside `ANVIX_FRONTEND=tyle` to attach native profiler counters to build traces. Use `anvix trace show` for VM and binding times, heap capacity growth counts, bytes and time. Use `anvix trace json` for the raw counters. The profiler is off by default and requires trace recording.
 
-Use `(0..count).map(make_rule).collect()` to generate a large `Vec<Rule>` in order. Repeated calls to `push` copy the array prefix on each append.
+Use `(0..count).map(make_rule).collect()` to generate a large `Vec<core::Rule>` in order. Repeated calls to `push` copy the array prefix on each append.
 
 Choose `ArchiveFormat::TarGz`, `TarXz` or `Zip`. Each `ArchiveFile` maps a source file or target label to a relative destination. Set `tree` to `Option<str>::None` for individual files. With `Option<str>::Some(label)`, the archive also includes files beside the generated marker, excluding the marker itself. List the executable separately when it serves as the marker.
 

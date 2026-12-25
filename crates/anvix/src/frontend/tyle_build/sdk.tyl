@@ -1,4 +1,4 @@
-fn provider_rule(value: ProviderRule) -> Rule { Rule::Provider([value]) }
+pub fn provider_rule(value: ProviderRule) -> Rule { Rule::Provider([value]) }
 pub struct ArtifactRule { pub artifact: Artifact, pub rule: Rule }
 
 pub fn artifact(label: str) -> Artifact { Artifact::Label(label) }
@@ -10,7 +10,7 @@ pub fn artifact_label(value: Artifact) -> str {
     }
 }
 
-fn artifact_rule(name: str, definition: Rule) -> ArtifactRule {
+pub fn artifact_rule(name: str, definition: Rule) -> ArtifactRule {
     ArtifactRule { artifact: Artifact::Local(name), rule: definition }
 }
 
@@ -64,25 +64,6 @@ pub fn gen_rule(name: str, tool: str, out: str, args: Vec<Arg>, options: GenOpti
 pub fn gen_rule_with(name: str, tool: str, out: str, args: Vec<Arg>, options: GenOptions) -> ArtifactRule {
     ArtifactRule { artifact: .Local(name), rule: .GenAction { name, tool, args, out, options } }
 }
-// List imported modules and lockfiles in sources so edits invalidate the action.
-pub fn tyle_bundle(name: str, source: str, sources: Vec<str> = [], entries: Vec<str> = [], tree_shake: bool = false, tool: str = "tyle") -> ArtifactRule {
-    let mut files = Vec<str>(source);
-    for file in sources { files = files.push(file); }
-    let mut args = Vec<Arg>(arg("bundle"));
-    if tree_shake { args = args.push(arg("--tree-shake")); }
-    for entry in entries { args = args.push(arg("--entry")).push(arg(entry)); }
-    gen_rule(name, tool, name + ".tylb", args.push(arg("-o")).push(output_arg()).push(arg("{src:0}")),
-        .{ inputs: .{ sources: files } })
-}
-
-// A host tool accepting an input path and an output path.
-pub fn tyle_compile(name: str, compiler: Artifact, source: str, out: str, sources: Vec<str> = []) -> ArtifactRule {
-    let mut files = Vec<str>(source);
-    for file in sources { files = files.push(file); }
-    gen_rule(name, "{dep:0}", out, [arg("{src:0}"), output_arg()],
-        .{ inputs: .{ sources: files, deps: [compiler] } })
-}
-
 pub fn write_file(name: str, out: str, content: str) -> ArtifactRule {
     artifact_rule(name, Rule::WriteFile { name: name, out: out, content: content })
 }
@@ -93,9 +74,6 @@ pub fn command_run_with(name: str, tool: str, args: Vec<Arg>, config: Inputs) ->
     Rule::RunAction { name: name, tool: tool, args: args, inputs: config }
 }
 
-pub fn cargo_options() -> CargoOptions {
-    CargoOptions { inputs: inputs(), builder: CargoBuilder::Cargo }
-}
 impl CargoOptions {
     pub fn with_inputs(self, config: Inputs) -> CargoOptions {
         CargoOptions { inputs: config, ..self }
@@ -111,178 +89,12 @@ impl CargoOptions {
     }
 }
 
-pub fn cargo_binary(name: str, package: str, bin: str, options: CargoOptions = .{ inputs: .{}, builder: .Cargo }) -> ArtifactRule {
-    cargo_binary_with(name, package, bin, options)
-}
-pub fn cargo_binary_with(name: str, package: str, bin: str, options: CargoOptions) -> ArtifactRule {
-    artifact_rule(name, provider_rule(ProviderRule::CargoBuild { name: name, package: package, bin: bin, options: options }))
-}
-pub fn cargo_test(name: str, package: str, config: Inputs = .{}, locked: bool = false) -> Rule {
-    cargo_test_with(name, package, config, locked)
-}
-pub fn cargo_test_with(name: str, package: str, config: Inputs, locked: bool) -> Rule {
-    Rule::CargoCheck { name: name, package: package, inputs: config, locked: locked }
-}
-
-pub fn archive_file(path: str, source: Artifact) -> ArchiveFile {
-    ArchiveFile { path: path, source: artifact_label(source) }
-}
-pub fn archive_tree(name: str, out: str, format: ArchiveFormat, tree: Artifact, layout: ArchiveLayout = .{}) -> ArtifactRule {
-    archive_tree_with(name, out, format, tree, layout)
-}
-pub fn archive_tree_with(name: str, out: str, format: ArchiveFormat, tree: Artifact, layout: ArchiveLayout) -> ArtifactRule {
-    artifact_rule(name, Rule::Archive {
-        name: name, out: out, format: format, files: layout.files, tree: Option<str>::Some(artifact_label(tree)),
-        tree_prefix: layout.tree_prefix, prefix: layout.prefix,
-    })
-}
-
-pub struct ArchiveLayout {
-    pub files: Vec<ArchiveFile> = [], pub tree_prefix: Option<str> = .None, pub prefix: Option<str> = .None
-}
-pub fn archive_layout() -> ArchiveLayout {
-    ArchiveLayout {}
-}
-impl ArchiveLayout {
-    pub fn with_files(self, files: Vec<ArchiveFile>) -> ArchiveLayout {
-        ArchiveLayout { files, ..self }
-    }
-    pub fn with_tree_prefix(self, prefix: str) -> ArchiveLayout {
-        ArchiveLayout { tree_prefix: Option<str>::Some(prefix), ..self }
-    }
-    pub fn with_prefix(self, prefix: str) -> ArchiveLayout {
-        ArchiveLayout { prefix: Option<str>::Some(prefix), ..self }
-    }
-}
-
-pub struct DebMetadata {
-    pub package: str, pub version: str, pub maintainer: str, pub description: str, pub depends: Vec<str> = []
-}
-pub fn deb_metadata(package: str, version: str, maintainer: str, description: str) -> DebMetadata {
-    DebMetadata { package, version, maintainer, description }
-}
-impl DebMetadata {
-    pub fn with_depends(self, deps: Vec<str>) -> DebMetadata {
-        DebMetadata { depends: deps, ..self }
-    }
-}
-pub struct DebLayout { pub files: Vec<ArchiveFile> = [], pub tree_prefix: Option<str> = .None }
-pub fn deb_layout() -> DebLayout {
-    DebLayout {}
-}
-impl DebLayout {
-    pub fn with_files(self, files: Vec<ArchiveFile>) -> DebLayout {
-        DebLayout { files, ..self }
-    }
-    pub fn with_tree_prefix(self, prefix: str) -> DebLayout {
-        DebLayout { tree_prefix: Option<str>::Some(prefix), ..self }
-    }
-}
-pub fn deb_tree(name: str, out: str, tree: Artifact, metadata: DebMetadata, layout: DebLayout = .{}) -> ArtifactRule {
-    deb_tree_with(name, out, tree, metadata, layout)
-}
-pub fn deb_tree_with(name: str, out: str, tree: Artifact, metadata: DebMetadata, layout: DebLayout) -> ArtifactRule {
-    artifact_rule(name, Rule::Deb {
-        name: name, out: out, files: layout.files, tree: Option<str>::Some(artifact_label(tree)), tree_prefix: layout.tree_prefix,
-        package: metadata.package, version: metadata.version, maintainer: metadata.maintainer,
-        description: metadata.description, depends: metadata.depends,
-    })
-}
-
-pub fn library_bundle(id: str, value: Artifact, patterns: Vec<str>) -> LibraryBundle {
-    LibraryBundle { id: id, sdk: artifact_label(value), directory: Option<str>::None, patterns: patterns, required: false }
-}
 impl LibraryBundle {
     pub fn require_all(self) -> LibraryBundle {
         LibraryBundle { required: true, ..self }
     }
 }
 
-pub struct LinuxAppOptions {
-    pub bundle: Vec<LibraryBundle> = [], pub system: Vec<str> = [], pub exclude: Vec<str> = [], pub strict: bool = true,
-    pub patchelf: Option<Artifact> = .None, pub max_glibc: Option<str> = .None
-}
-pub fn linux_app_options() -> LinuxAppOptions {
-    LinuxAppOptions {}
-}
-impl LinuxAppOptions {
-    pub fn with_libraries(self, bundle: Vec<LibraryBundle>, system: Vec<str>, exclude: Vec<str>) -> LinuxAppOptions {
-        LinuxAppOptions { bundle, system, exclude, ..self }
-    }
-    pub fn without_strict_libraries(self) -> LinuxAppOptions {
-        LinuxAppOptions { strict: false, ..self }
-    }
-    pub fn with_relocation(self, patch: Artifact, glibc: str) -> LinuxAppOptions {
-        LinuxAppOptions { patchelf: Option<Artifact>::Some(patch), max_glibc: Option<str>::Some(glibc), ..self }
-    }
-}
-pub fn linux_app(name: str, binary: Artifact, executable: str, options: LinuxAppOptions = .{}) -> ArtifactRule {
-    linux_app_with(name, binary, executable, options)
-}
-pub fn linux_app_with(name: str, binary: Artifact, executable: str, options: LinuxAppOptions) -> ArtifactRule {
-    let patch = options.patchelf.map(artifact_label);
-    artifact_rule(name, Rule::LinuxApp { name: name, binary: artifact_label(binary), executable: executable,
-        bundle: options.bundle, system: options.system, exclude: options.exclude, strict: options.strict,
-        patchelf: patch, max_glibc: options.max_glibc })
-}
-
-pub fn zig_autotools(toolchain: ZigLinuxToolchain) -> Vec<EnvVar> {
-    let arch = if toolchain.target == "x86_64-unknown-linux-gnu" { "x86_64" }
-        else if toolchain.target == "aarch64-unknown-linux-gnu" { "aarch64" }
-        else if toolchain.target == "i686-unknown-linux-gnu" { "x86" }
-        else if toolchain.target == "riscv64gc-unknown-linux-gnu" { "riscv64" }
-        else { return Vec<EnvVar>(); };
-    let target = arch + "-linux-gnu." + toolchain.glibc;
-    Vec<EnvVar>(EnvVar { key: "CC", value: "zig cc -target " + target },
-        EnvVar { key: "CXX", value: "zig c++ -target " + target },
-        EnvVar { key: "AR", value: "zig ar" }, EnvVar { key: "RANLIB", value: "zig ranlib" })
-}
-
-pub fn cc_binary(name: str, sources: Vec<str>, options: CcOptions = .{}) -> ArtifactRule {
-    artifact_rule(name, provider_rule(ProviderRule::Cc { name, kind: .Binary, sources, options }))
-}
-pub fn cc_library(name: str, sources: Vec<str>, options: CcOptions = .{}) -> ArtifactRule {
-    artifact_rule(name, provider_rule(ProviderRule::Cc { name, kind: .Library, sources, options }))
-}
-pub fn cc_shared(name: str, sources: Vec<str>, options: CcOptions = .{}) -> ArtifactRule {
-    artifact_rule(name, provider_rule(ProviderRule::Cc { name, kind: .Shared, sources, options }))
-}
-pub fn cc_test(name: str, sources: Vec<str>, options: CcOptions = .{}) -> Rule {
-    provider_rule(ProviderRule::Cc { name, kind: .Test, sources, options })
-}
-pub fn cargo_library(name: str, package: str, options: CargoOptions = .{ inputs: .{}, builder: .Cargo }) -> ArtifactRule {
-    artifact_rule(name, provider_rule(ProviderRule::Cargo { name, action: .Library, package: .Some(package), options }))
-}
-pub fn cargo_workspace(options: CargoOptions = .{ inputs: .{}, builder: .Cargo }) -> Rule {
-    provider_rule(ProviderRule::Cargo { name: "__cargo", action: .Workspace, package: .None, options })
-}
-pub fn js_task(name: str, options: Task = .{}) -> JsTask {
-    JsTask { name, options }
-}
-pub fn bun_project(tasks: Vec<JsTask>) -> Rule {
-    provider_rule(ProviderRule::Js(.Bun(tasks)))
-}
-pub fn js_workspace(tasks: Vec<JsTask>, manager: Option<Manager> = .None, packages: Option<Vec<str>> = .None, global_inputs: Vec<str> = []) -> Rule {
-    provider_rule(ProviderRule::Js(.Workspace { manager, packages, global_inputs, tasks }))
-}
-pub fn uv_workspace(options: UvOptions = .{}) -> Rule {
-    provider_rule(ProviderRule::Uv { name: "__uv", action: .Workspace, options })
-}
-pub fn uv_sync(name: str, options: UvOptions = .{}) -> Rule {
-    provider_rule(ProviderRule::Uv { name, action: .Sync, options })
-}
-pub fn uv_wheel(name: str, options: UvOptions = .{}) -> ArtifactRule {
-    artifact_rule(name, provider_rule(ProviderRule::Uv { name, action: .Wheel, options }))
-}
-pub fn uv_run(name: str, args: Vec<str>, options: UvOptions = .{}) -> Rule {
-    provider_rule(ProviderRule::Uv { name, action: .Run(args), options })
-}
-pub fn uv_test(name: str, args: Vec<str> = [], options: UvOptions = .{}) -> Rule {
-    provider_rule(ProviderRule::Uv { name, action: .Test(args), options })
-}
-pub fn tool_build(name: str, tool: str, args: Vec<Arg>, product: ToolOutput, config: Inputs = .{}) -> ArtifactRule {
-    artifact_rule(name, provider_rule(ProviderRule::ToolBuild { name, tool, args, inputs: config, output: .Some(product) }))
-}
 pub fn build_step(name: str, tool: str, args: Vec<Arg>, config: Inputs = .{}) -> Rule {
     provider_rule(ProviderRule::ToolBuild { name, tool, args, inputs: config, output: .None })
 }
@@ -296,87 +108,9 @@ pub fn http_file(name: str, out: str, download: Download) -> ArtifactRule {
 pub fn config_setting(name: str, values: ConfigValues, visibility: Option<Vec<str>> = .None) -> Rule {
     provider_rule(.Setting { name, values, visibility })
 }
-pub fn glob_group(name: str, include: Vec<str>, exclude: Vec<str> = []) -> ArtifactRule {
-    file_group(name, glob(include, exclude))
-}
-pub fn native_sdk(name: str, options: SdkOptions) -> ArtifactRule {
-    artifact_rule(name, provider_rule(.Distribution(.Sdk { name, options })))
-}
-pub fn sdk_file(name: str, sdk: Artifact, path: str) -> ArtifactRule {
-    artifact_rule(name, provider_rule(.Distribution(.SdkFile { name, sdk, path })))
-}
-pub struct PackageLayout {
-    pub files: Vec<ArchiveFile> = [], pub tree: Option<Artifact> = .None, pub tree_prefix: Option<str> = .None
-}
-pub fn nsis(name: str, out: str, script: str, layout: PackageLayout, defines: Vec<EnvVar> = []) -> ArtifactRule {
-    artifact_rule(name, provider_rule(.Distribution(.Nsis {
-        name, out, script, defines, files: layout.files, tree: layout.tree.map(artifact_label), tree_prefix: layout.tree_prefix,
-    })))
-}
-pub fn desktop_package(name: str, out: str, kind: DesktopPackage, layout: PackageLayout) -> ArtifactRule {
-    artifact_rule(name, provider_rule(.Distribution(.Desktop {
-        name, out, kind, files: layout.files, tree: layout.tree.map(artifact_label), tree_prefix: layout.tree_prefix,
-    })))
-}
-pub fn sign_file(name: str, out: str, source: Artifact, signer: Signer) -> ArtifactRule {
-    artifact_rule(name, provider_rule(.Distribution(.Sign {
-        name, out, source: artifact_label(source), signer, bundle: .None,
-    })))
-}
-pub struct MacBundleRule { pub product: str, pub artifact: Artifact, pub rule: Rule }
-pub fn mac_bundle(name: str, app: MacApp, layout: PackageLayout) -> MacBundleRule {
-    let item = desktop_package(name, "bundle/.ready", .MacBundle(app), layout);
-    MacBundleRule { product: app.product, artifact: item.artifact, rule: item.rule }
-}
-pub fn sign_bundle(name: str, bundle: MacBundleRule, signer: CodeSign) -> MacBundleRule {
-    let item = provider_rule(.Distribution(.Sign {
-        name, out: "bundle/.ready", source: artifact_label(bundle.artifact), signer: .Codesign(signer), bundle: .Some(bundle.product),
-    }));
-    MacBundleRule { product: bundle.product, artifact: .Local(name), rule: item }
-}
-pub fn bundle_dmg(name: str, out: str, bundle: MacBundleRule) -> ArtifactRule {
-    desktop_package(name, out, .BundleDmg(bundle.product), .{tree: .Some(bundle.artifact)})
-}
-
-pub fn tool_binary(name: str, tool: BuildTool, flags: Vec<str> = [], config: Inputs = .{}) -> ArtifactRule {
-    artifact_rule(name, provider_rule(.Tool { name, tool: .Binary(tool), flags, inputs: config }))
-}
-pub fn tool_test(name: str, tool: TestTool, flags: Vec<str> = [], config: Inputs = .{}) -> Rule {
-    provider_rule(.Tool { name, tool: .Test(tool), flags, inputs: config })
-}
-pub fn lisette_library(name: str, target: Option<str> = .None, flags: Vec<str> = [], config: Inputs = .{}) -> Rule {
-    provider_rule(.Tool { name, tool: .LisetteLibrary(target), flags, inputs: config })
-}
 pub fn unsafe_bash(name: str, source: BashSource, action: BashAction, args: Vec<str> = [], config: Inputs = .{}) -> Rule {
     provider_rule(.Tool { name, tool: .UnsafeBash { source, action }, flags: args, inputs: config })
 }
-pub fn cargo_suite(name: str, package: str, suite: Option<str> = .None, options: CargoOptions = .{ inputs: .{}, builder: .Cargo }) -> Rule {
-    provider_rule(.Cargo { name, action: .Test(suite), package: .Some(package), options })
-}
-
-pub fn systemd_service(name: str, executable: str, options: ServiceOptions) -> ArtifactRule {
-    artifact_rule(name, provider_rule(.Service { name, target: .Executable(executable), options }))
-}
-pub fn systemd_deployment(name: str, deployment: Deployment, options: ServiceOptions) -> ArtifactRule {
-    artifact_rule(name, provider_rule(.Service { name, target: .Deploy(deployment), options }))
-}
-pub fn app_tree(name: str, binary: Artifact, executable: str, platform: AppPlatform, libraries: AppLibraries = .{}) -> ArtifactRule {
-    artifact_rule(name, provider_rule(.App { name, binary, executable, platform, libraries }))
-}
-
-pub struct LocalImage { pub tag: str, pub step: str, pub rule: Rule }
-pub fn docker_build(name: str, options: DockerOptions, config: Inputs = .{}) -> LocalImage {
-    let item = provider_rule(.Docker { name, options, inputs: config, format: .None, out: .None });
-    LocalImage { tag: options.tag, step: ":" + name, rule: item }
-}
-pub fn docker_archive(name: str, out: str, format: DockerFormat, options: DockerOptions, config: Inputs = .{}) -> ArtifactRule {
-    artifact_rule(name, provider_rule(.Docker { name, options, inputs: config, format: .Some(format), out: .Some(out) }))
-}
-pub fn docker_save(name: str, out: str, image: LocalImage) -> ArtifactRule {
-    tool_build(name, "docker", [arg("image"), arg("save"), arg("--output"), output_arg(), arg(image.tag)],
-        .{out, package: true}, .{after: [image.step]})
-}
-
 pub fn file_group(name: str, sources: Vec<str>) -> ArtifactRule {
     artifact_rule(name, Rule::FileGroup {name, srcs: sources})
 }
@@ -385,29 +119,4 @@ pub fn target_alias(name: str, actual: Artifact) -> ArtifactRule {
 }
 pub fn external_path(repository: str, path: str) -> str {
     "@external/" + repository + "/" + path
-}
-
-pub enum StripProvider { Gnu, Llvm }
-pub enum StripMode { Debug, Unneeded, All }
-pub struct StripOptions {
-    pub provider: StripProvider,
-    pub mode: StripMode,
-    pub tool: Option<str> = .None,
-    pub visibility: Option<Vec<str>> = .None,
-    pub package: bool = false,
-}
-
-pub fn strip(name: str, binary: Artifact, out: str, options: StripOptions) -> ArtifactRule {
-    let program = match options.provider {
-        .Gnu => "strip",
-        .Llvm => "llvm-strip",
-    };
-    let flag = match options.mode {
-        .Debug => "--strip-debug",
-        .Unneeded => "--strip-unneeded",
-        .All => "--strip-all",
-    };
-    gen_rule(name, options.tool.unwrap_or(program), out,
-        [arg(flag), arg("-o"), output_arg(), arg("--"), input(binary)],
-        options: .{ inputs: .{ visibility: options.visibility }, package: options.package })
 }

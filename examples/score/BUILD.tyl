@@ -1,14 +1,18 @@
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
-    let native = cc_library("predict", ["native/score.cpp"], .{
+import "anvix/cc";
+import "anvix/core";
+import "anvix/rust";
+
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    let native = cc::library(name: "predict", sources: ["native/score.cpp"], options: .{
         flags: ["-O3", "-std=c++17"], hdrs: ["native/weights.h"],
     });
-    let client = gen_rule("client", "dotnet", "Client.dll", [
-        arg("build"), arg("client/Client.csproj"), arg("-c"), arg("Release"),
-        arg("--nologo"), arg("--no-incremental"), arg("-o"), output_dir_arg(),
-    ], .{ inputs: .{ sources: ["client/Client.csproj", "client/Program.cs"] } });
-    let score = cargo_binary("score", "score", "score", .{
+    let client = core::gen_rule(name: "client", tool: "dotnet", out: "Client.dll", args: [
+        core::arg("build"), core::arg("client/Client.csproj"), core::arg("-c"), core::arg("Release"),
+        core::arg("--nologo"), core::arg("--no-incremental"), core::arg("-o"), core::output_dir_arg(),
+    ], options: .{ inputs: .{ sources: ["client/Client.csproj", "client/Program.cs"] } });
+    let score = rust::binary(.{ name: "score",
         locked: true, builder: .Cargo,
-        inputs: .{ deps: [native.artifact, client.artifact], paths: [paths_env("CLIENT", [client.artifact], "/Client.dll")] },
+        inputs: .{ deps: [native.artifact, client.artifact], paths: [core::paths_env("CLIENT", [client.artifact], "/Client.dll")] },
     });
     [native.rule, client.rule, score.rule]
 }

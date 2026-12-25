@@ -52,8 +52,8 @@ pub(super) enum Tool {
     },
 }
 
-pub(super) fn sdk(public: bool) -> String {
-    declarations!(public; BuildTool, TestTool, BashSource, BashAction, Tool)
+pub(super) fn sdk() -> String {
+    declarations!(BuildTool, TestTool, BashSource, BashAction, Tool)
 }
 
 fn lisette_flags(args: &mut Vec<String>, flags: Vec<String>, binary: bool) -> Result<()> {

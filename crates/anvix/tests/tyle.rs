@@ -51,14 +51,41 @@ fn frontend(dir: &std::path::Path, args: &[&str], success: bool, language: Optio
 }
 
 #[test]
+fn sdk_imports_are_explicit_and_rust_binary_requires_a_named_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let script = dir.join("BUILD.tyl");
+    let source = r#"import "anvix/core";
+import "anvix/rust" as cargo;
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    [cargo::binary(.{ name: "app", locked: true }).rule]
+}"#;
+    fs::write(&script, source).unwrap();
+    cli(dir, &["tyle", "check", "BUILD.tyl"], true);
+    for invalid in [
+        source.replace("core::BuildContext", "BuildContext"),
+        source.replace(r#"import "anvix/rust" as cargo;"#, ""),
+        source.replace(r#"name: "app", "#, ""),
+        source.replace(
+            r#".{ name: "app", locked: true }"#,
+            r#""app", .{ locked: true }"#,
+        ),
+    ] {
+        fs::write(&script, invalid).unwrap();
+        assert!(cli(dir, &["tyle", "check", "BUILD.tyl"], false).contains("BUILD.tyl:"));
+    }
+}
+
+#[test]
 fn build_entry_is_checked_before_evaluation_and_errors_use_original_positions() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let script = dir.join("BUILD.tyl");
     let sdk = cli(dir, &["tyle", "sdk", "--lsp"], true);
     let opts: serde_json::Value = serde_json::from_str(&sdk).unwrap();
+    assert!(opts.get("preludes").is_none());
     assert!(
-        opts["preludes"]["BUILD.tyl"]
+        opts["projectPrelude"]["modules"]["anvix/core"]
             .as_str()
             .unwrap()
             .contains("enum Rule")
@@ -67,13 +94,13 @@ fn build_entry_is_checked_before_evaluation_and_errors_use_original_positions() 
     assert!(cli(dir, &["check"], false).contains("expected pub fn build"));
     fs::write(
         &script,
-        "pub fn build(ctx: BuildContext) -> Vec<Rule> {\n return true;\n}",
+        "import \"anvix/core\"; pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {\n return true;\n}",
     )
     .unwrap();
     assert!(cli(dir, &["check"], false).contains("BUILD.tyl:2:"));
     fs::write(
         &script,
-        "pub fn build(ctx: BuildContext) -> Vec<Rule> { let x=1/0; return Vec<Rule>(); }",
+        "import \"anvix/core\"; pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> { let x=1/0; return Vec<core::Rule>(); }",
     )
     .unwrap();
     cli(dir, &["tyle", "check", "BUILD.tyl"], true);
@@ -121,10 +148,10 @@ alias({name:"result",actual:"//pkg:copy"});"#,
     fs::write(dir.join("data"), "mixed").unwrap();
     fs::write(
         dir.join("pkg/BUILD.tyl"),
-        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
-        let alias = Rule::Alias { name:"in", actual:"//:input" };
-        let copy = gen_rule("copy", "cp", "out", Vec<Arg>(input(artifact(":in")), output_arg()));
-        return Vec<Rule>(alias, copy.rule);
+        r#"import "anvix/core"; pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+        let alias = core::Rule::Alias { name:"in", actual:"//:input" };
+        let copy = core::gen_rule("copy", "cp", "out", Vec<core::Arg>(core::input(core::artifact(":in")), core::output_arg()));
+        return Vec<core::Rule>(alias, copy.rule);
     }"#,
     )
     .unwrap();
@@ -142,13 +169,13 @@ fn tyle_select_remains_callable_as_a_build_helper() {
     let dir = tmp.path();
     fs::write(
         dir.join("BUILD.tyl"),
-        r#"fn select(flag: bool, yes: str, no: str) -> str {
+        r#"import "anvix/core"; fn select(flag: bool, yes: str, no: str) -> str {
             if flag { return yes; }
             no
         }
-        pub fn build(ctx: BuildContext) -> Vec<Rule> {
+        pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
             let target = select(ctx.cross, "cross", "native");
-            Vec<Rule>(Rule::WriteFile {name:target, out:"mode.txt", content:ctx.target})
+            Vec<core::Rule>(core::Rule::WriteFile {name:target, out:"mode.txt", content:ctx.target})
         }"#,
     )
     .unwrap();
@@ -163,8 +190,8 @@ fn explicit_tyle_build_takes_precedence_over_cargo_discovery() {
     fs::write(dir.join("Cargo.toml"), "invalid manifest").unwrap();
     fs::write(
         dir.join("BUILD.tyl"),
-        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
-        return Vec<Rule>(Rule::WriteFile {name:"platform",out:"target.txt",content:ctx.target});
+        r#"import "anvix/core"; pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+        return Vec<core::Rule>(core::Rule::WriteFile {name:"platform",out:"target.txt",content:ctx.target});
     }"#,
     )
     .unwrap();
@@ -176,13 +203,13 @@ fn tyle_archive_packages_generated_files_and_checks_the_layout() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let path = dir.join("BUILD.tyl");
-    let src = r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
-        let info = Rule::WriteFile {name:"info", out:"info.txt", content:ctx.target_arch};
-        let file = ArchiveFile {path:"docs/info.txt", source:":info"};
-        let pkg = Rule::Archive {name:"pkg", out:"sdk.zip", format:ArchiveFormat::Zip,
-            files:Vec<ArchiveFile>(file), tree:Option<str>::None,
+    let src = r#"import "anvix/core"; pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+        let info = core::Rule::WriteFile {name:"info", out:"info.txt", content:ctx.target_arch};
+        let file = core::ArchiveFile {path:"docs/info.txt", source:":info"};
+        let pkg = core::Rule::Archive {name:"pkg", out:"sdk.zip", format:core::ArchiveFormat::Zip,
+            files:Vec<core::ArchiveFile>(file), tree:Option<str>::None,
             tree_prefix:Option<str>::None, prefix:Option<str>::None};
-        return Vec<Rule>(info, pkg);
+        return Vec<core::Rule>(info, pkg);
     }"#;
     fs::write(&path, src).unwrap();
     cli(dir, &["package", "--out-dir", "out", ":pkg"], true);
@@ -197,7 +224,7 @@ fn tyle_archive_packages_generated_files_and_checks_the_layout() {
     assert!(cli(dir, &["check"], false).contains("duplicate archive path"));
     fs::write(&path, src.replace("sdk.zip", "sdk.tar.gz")).unwrap();
     assert!(cli(dir, &["check"], false).contains("expected a .zip"));
-    fs::write(&path, src.replace("ArchiveFormat::Zip", "true")).unwrap();
+    fs::write(&path, src.replace("core::ArchiveFormat::Zip", "true")).unwrap();
     assert!(cli(dir, &["tyle", "check", "BUILD.tyl"], false).contains("BUILD.tyl:"));
 }
 
@@ -252,8 +279,8 @@ genRule({name:"item", tool:"cp", args:["{src:0}","{out}"], srcs:["data"], out:"i
     fs::write(dir.join("data"), "ts").unwrap();
     fs::write(
         &tyl,
-        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
-        Vec<Rule>(Rule::WriteFile {name:"item",out:"item",content:"tyle"})
+        r#"import "anvix/core"; pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+        Vec<core::Rule>(core::Rule::WriteFile {name:"item",out:"item",content:"tyle"})
     }"#,
     )
     .unwrap();
@@ -278,9 +305,8 @@ fn embedded_rule_tests_report_false_and_traps_and_filter_cases() {
     let dir = tmp.path();
     fs::write(
         dir.join("BUILD.tyl"),
-        r#"
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
-    Vec<Rule>(Rule::RuleTest { name:"cases" })
+        r#"import "anvix/core"; pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    Vec<core::Rule>(core::Rule::RuleTest { name:"cases" })
 }
 #[test] fn success() -> bool { true }
 #[test] fn negative() -> bool { false }
@@ -301,7 +327,7 @@ fn plans_large_generated_tyle_build_graphs() {
     let build = dir.join("BUILD.tyl");
     for (body, count) in [
         (
-            r#"let mut rules = Vec<Rule>();
+            r#"let mut rules = Vec<core::Rule>();
             for i in 0..1000 { rules = rules.push(rule(i)); }
             return rules;"#,
             1000,
@@ -311,12 +337,11 @@ fn plans_large_generated_tyle_build_graphs() {
         fs::write(
             &build,
             format!(
-                r#"
-fn rule(i: i64) -> Rule {{
+                r#"import "anvix/core"; fn rule(i: i64) -> core::Rule {{
     let name = "r${{i}}";
-    Rule::WriteFile {{ name:name, out:name, content:"generated" }}
+    core::Rule::WriteFile {{ name:name, out:name, content:"generated" }}
 }}
-pub fn build(ctx: BuildContext) -> Vec<Rule> {{ {body} }}
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {{ {body} }}
 "#
             ),
         )
@@ -349,12 +374,12 @@ for (let i = 0; i < 40000; i++) {
     .unwrap();
     fs::write(
         dir.join("BUILD.tyl"),
-        r#"fn make_rule(i: i64) -> Rule {
+        r#"import "anvix/core"; fn make_rule(i: i64) -> core::Rule {
     let name = "r${i}";
-    gen_rule_with(name, "cp", name, Vec<Arg>(arg("{src:0}"), output_arg()),
-        gen_options().with_inputs(inputs().with_sources(Vec<str>("input")))).rule
+    core::gen_rule_with(name, "cp", name, Vec<core::Arg>(core::arg("{src:0}"), core::output_arg()),
+        core::gen_options().with_inputs(core::inputs().with_sources(Vec<str>("input")))).rule
 }
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
     return (0..40000).map(make_rule).collect();
 }
 "#,
@@ -370,12 +395,12 @@ pub fn build(ctx: BuildContext) -> Vec<Rule> {
     assert_eq!(plan["nodes"].as_object().unwrap().len(), 40_000);
     fs::write(
         dir.join("BUILD.tyl"),
-        r#"fn make_rule(i: i64) -> Rule {
+        r#"import "anvix/core"; fn make_rule(i: i64) -> core::Rule {
     let name = "r${i}";
-    gen_rule(name, "cp", name, [arg("{src:0}"), output_arg()],
+    core::gen_rule(name, "cp", name, [core::arg("{src:0}"), core::output_arg()],
         options: .{ inputs: .{ sources: ["input"] } }).rule
 }
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
     return (0..40000).map(make_rule).collect();
 }
 "#,
@@ -394,12 +419,11 @@ fn native_tyle_profile_is_opt_in_and_exported_in_trace() {
     let dir = tmp.path();
     fs::write(
         dir.join("BUILD.tyl"),
-        r#"
-fn rule(i: i64) -> Rule {
+        r#"import "anvix/core"; fn rule(i: i64) -> core::Rule {
     let name = "r${i}";
-    Rule::WriteFile { name:name, out:name, content:"generated" }
+    core::Rule::WriteFile { name:name, out:name, content:"generated" }
 }
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
     return (0..40000).map(rule).collect();
 }
 "#,
@@ -459,9 +483,9 @@ fn local_rule_modules_share_sdk_types_and_report_source_paths() {
     fs::create_dir_all(dir.join("rules/message")).unwrap();
     fs::write(
         dir.join("BUILD.tyl"),
-        r#"import "local/rules/message" as messages;
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
-    Vec<Rule>(messages::message(ctx))
+        r#"import "anvix/core"; import "local/rules/message" as messages;
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    Vec<core::Rule>(messages::message(ctx))
 }
 "#,
     )
@@ -469,9 +493,8 @@ pub fn build(ctx: BuildContext) -> Vec<Rule> {
     let rule = dir.join("rules/message/format.tyl");
     fs::write(
         &rule,
-        r#"import "anvix";
-pub fn message(ctx: anvix::BuildContext) -> anvix::Rule {
-    anvix::Rule::WriteFile { name:"message", out:"message.txt", content:ctx.target_os }
+        r#"import "anvix/core"; pub fn message(ctx: core::BuildContext) -> core::Rule {
+    core::Rule::WriteFile { name:"message", out:"message.txt", content:ctx.target_os }
 }
 "#,
     )
@@ -492,10 +515,10 @@ pub fn message(ctx: anvix::BuildContext) -> anvix::Rule {
     .unwrap();
     fs::write(
         dir.join("BUILD.tyl"),
-        r#"import "local/rules/message";
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
+        r#"import "anvix/core"; import "local/rules/message";
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
     let x = message::broken();
-    Vec<Rule>()
+    Vec<core::Rule>()
 }
 "#,
     )
@@ -511,24 +534,23 @@ fn daemon_reanalyzes_transitive_module_edits_and_directory_membership() {
     let dir = tmp.path();
     fs::write(
         dir.join("WORKSPACE.tyl"),
-        r#"pub fn workspace() -> Vec<WorkspaceRule> { [.Project(.{ name: "demo", members: [] })] }"#,
+        r#"import "anvix/core"; pub fn workspace() -> Vec<core::WorkspaceRule> { [.Project(.{ name: "demo", members: [] })] }"#,
     )
     .unwrap();
     fs::create_dir_all(dir.join("rules")).unwrap();
     fs::create_dir_all(dir.join("values")).unwrap();
     fs::write(
         dir.join("BUILD.tyl"),
-        r#"import "local/rules";
-pub fn build(ctx: BuildContext) -> Vec<Rule> { Vec<Rule>(rules::message()) }
+        r#"import "anvix/core"; import "local/rules";
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> { Vec<core::Rule>(rules::message()) }
 "#,
     )
     .unwrap();
     fs::write(
         dir.join("rules/message.tyl"),
-        r#"import "anvix";
-import "local/values";
-pub fn message() -> anvix::Rule {
-    anvix::Rule::WriteFile { name:"message", out:"message.txt", content:values::value() }
+        r#"import "anvix/core"; import "local/values";
+pub fn message() -> core::Rule {
+    core::Rule::WriteFile { name:"message", out:"message.txt", content:values::value() }
 }
 "#,
     )
@@ -645,29 +667,27 @@ fn tyle_sdk_cargo_and_linux_packaging_share_the_action_graph() {
     )
     .unwrap();
     fs::write(dir.join("build.rs"), r#"fn main(){assert_eq!(std::env::var("SDK_PROBE").unwrap(),"configured"); assert!(std::path::Path::new(&std::env::var("SDK_HEADER").unwrap()).is_file());}"#).unwrap();
-    fs::write(dir.join("BUILD.tyl"), r#"
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
-    let env = Vec<EnvVar>(EnvVar {key:"SDK_PROBE", value:"configured"});
-    let sdk = gen_rule_with("native", "sh", "sdk/.ready", Vec<Arg>(
-        arg("-c"), arg("tree=$(dirname \"$1\"); mkdir -p \"$tree/include\"; printf '%s' \"$SDK_PROBE\" > \"$tree/include/demo.h\"; touch \"$1\""),
-        arg("sdk"), output_arg()
-    ), gen_options().with_inputs(inputs().with_env(env)).with_publish(Vec<str>("include")));
-    let marker = write_file("manifest", "manifest.txt", "manifest");
-    let configs = inputs().with_deps(Vec<Artifact>(marker.artifact, sdk.artifact)).with_env(env)
-        .with_paths(Vec<PathEnv>(paths_env("SDK_HEADER", Vec<Artifact>(sdk.artifact), "/include/demo.h")));
-    let player = cargo_binary("player", "probe", "probe",
-        options: .{ inputs: configs, builder: .Cargo, freshness: .Some(.DepInfo) });
-    let test = cargo_test("check", "probe", config: configs);
-    let runtime = linux_app("runtime", player.artifact, "probe", options: .{ strict: false });
-    let portable = archive_tree("archive", "probe.tar.gz", ArchiveFormat::TarGz,
+    fs::write(dir.join("BUILD.tyl"), r#"import "anvix/core"; import "anvix/package"; import "anvix/rust"; pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    let env = Vec<core::EnvVar>(core::EnvVar {key:"SDK_PROBE", value:"configured"});
+    let sdk = core::gen_rule_with("native", "sh", "sdk/.ready", Vec<core::Arg>(
+        core::arg("-c"), core::arg("tree=$(dirname \"$1\"); mkdir -p \"$tree/include\"; printf '%s' \"$SDK_PROBE\" > \"$tree/include/demo.h\"; touch \"$1\""),
+        core::arg("sdk"), core::output_arg()
+    ), core::gen_options().with_inputs(core::inputs().with_env(env)).with_publish(Vec<str>("include")));
+    let marker = core::write_file("manifest", "manifest.txt", "manifest");
+    let configs = core::inputs().with_deps(Vec<core::Artifact>(marker.artifact, sdk.artifact)).with_env(env)
+        .with_paths(Vec<core::PathEnv>(core::paths_env("SDK_HEADER", Vec<core::Artifact>(sdk.artifact), "/include/demo.h")));
+    let player = rust::binary(.{ name: "player", package: "probe", bin: "probe", inputs: configs, builder: .Cargo, freshness: .Some(.DepInfo) });
+    let test = rust::test("check", "probe", config: configs);
+    let runtime = package::linux_app("runtime", player.artifact, "probe", options: .{ strict: false });
+    let portable = package::archive_tree("archive", "probe.tar.gz", core::ArchiveFormat::TarGz,
         runtime.artifact, layout: .{ prefix: .Some("probe") });
-    let meta = DebMetadata { package: "probe", version: "0.1.0", maintainer: "Probe",
+    let meta = package::DebMetadata { package: "probe", version: "0.1.0", maintainer: "Probe",
         description: "SDK integration probe", depends: ["libc6"] };
-    let installer = deb_tree("deb", "probe.deb", runtime.artifact, meta,
+    let installer = package::deb_tree("deb", "probe.deb", runtime.artifact, meta,
         layout: .{ tree_prefix: .Some("opt/probe") });
-    let run = command_run_with("run-probe", "sh",
-        Vec<Arg>(arg("-c"), arg("test \"$SDK_PROBE\" = configured && test -f \"$SDK_HEADER\"")), configs);
-    Vec<Rule>(sdk.rule,marker.rule,player.rule,test,runtime.rule,portable.rule,installer.rule,run)
+    let run = core::command_run_with("run-probe", "sh",
+        Vec<core::Arg>(core::arg("-c"), core::arg("test \"$SDK_PROBE\" = configured && test -f \"$SDK_HEADER\"")), configs);
+    Vec<core::Rule>(sdk.rule,marker.rule,player.rule,test,runtime.rule,portable.rule,installer.rule,run)
 }
 "#).unwrap();
     cli(dir, &["test", ":check"], true);
@@ -701,16 +721,16 @@ fn typed_artifact_arguments_reject_raw_labels_and_missing_environment_dependenci
     let file = dir.join("BUILD.tyl");
     fs::write(
         &file,
-        r#"pub fn build(ctx: BuildContext)->Vec<Rule> {
-        Vec<Rule>(command_run("run", "cat", Vec<Arg>(input(":data"))))
+        r#"import "anvix/core"; pub fn build(ctx: core::BuildContext)->Vec<core::Rule> {
+        Vec<core::Rule>(core::command_run("run", "cat", Vec<core::Arg>(core::input(":data"))))
     }"#,
     )
     .unwrap();
     assert!(cli(dir, &["tyle", "check", "BUILD.tyl"], false).contains("BUILD.tyl:"));
-    fs::write(&file, r#"pub fn build(ctx: BuildContext)->Vec<Rule> {
-        let data = write_file("data", "data.txt", "sample");
-        let config = inputs().with_paths(Vec<PathEnv>(paths_env("PATH_TO_DATA", Vec<Artifact>(data.artifact), "")));
-        Vec<Rule>(data.rule, command_run_with("run", "cat", Vec<Arg>(), config))
+    fs::write(&file, r#"import "anvix/core"; pub fn build(ctx: core::BuildContext)->Vec<core::Rule> {
+        let data = core::write_file("data", "data.txt", "sample");
+        let config = core::inputs().with_paths(Vec<core::PathEnv>(core::paths_env("PATH_TO_DATA", Vec<core::Artifact>(data.artifact), "")));
+        Vec<core::Rule>(data.rule, core::command_run_with("run", "cat", Vec<core::Arg>(), config))
     }"#).unwrap();
     assert!(cli(dir, &["plan", ":run"], false).contains("references undeclared artifact :data"));
 }
@@ -729,14 +749,14 @@ fn workspace_frontends_select_and_track_local_declarations() {
     fs::create_dir(dir.join("settings")).unwrap();
     fs::write(
         dir.join("BUILD.tyl"),
-        "pub fn build(ctx: BuildContext) -> Vec<Rule> { [write_file(\"a\",\"a\",\"a\").rule] }",
+        "import \"anvix/core\"; pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> { [core::write_file(\"a\",\"a\",\"a\").rule] }",
     )
     .unwrap();
     let helper = dir.join("settings/project.tyl");
     fs::write(&helper, r#"pub fn project_name() -> str { "demo" }"#).unwrap();
     let entry = dir.join("WORKSPACE.tyl");
-    fs::write(&entry,r#"import "local/settings";
-pub fn workspace() -> Vec<WorkspaceRule> {
+    fs::write(&entry,r#"import "anvix/core"; import "local/settings";
+pub fn workspace() -> Vec<core::WorkspaceRule> {
     [
         .Project(.{name:settings::project_name()}),
         .Toolchain {name:"bun", version:"1.4.5", provider:.Mise},
@@ -766,7 +786,9 @@ git.repository({name:"demo",url:"https://example.org/demo.git",branch:"main"});"
     );
     cli(dir, &["plan", "//..."], true);
     fs::write(&entry, "pub fn workspace() -> bool { true }").unwrap();
-    assert!(cli(dir, &["tyle", "check", "WORKSPACE.tyl"], false).contains("Vec<WorkspaceRule>"));
+    assert!(
+        cli(dir, &["tyle", "check", "WORKSPACE.tyl"], false).contains("Vec<core::WorkspaceRule>")
+    );
 }
 
 #[test]
@@ -789,14 +811,14 @@ test({name:"suite",srcs:["main.c"],deps:[lib]});
 shared({name:"dyn",srcs:["lib.c"]});
 const prep=toolBuild({name:"prep",tool:"echo",args:["ready"]});
 commandTest({name:"check",tool:"echo",args:[],after:[prep],env:{KEY:"value"},visibility:["//visibility:private"]});"#,
-        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
-        let lib=cc_library("lib",["lib.c"],.{flags:["-O1"]});
+        r#"import "anvix/cc"; import "anvix/core"; pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+        let lib=cc::library("lib",["lib.c"],.{flags:["-O1"]});
         [lib.rule,
-        cc_binary("demo",["main.c"],.{deps:[lib.artifact],standard:.Some("c11")}).rule,
-        cc_test("suite",["main.c"],.{deps:[lib.artifact]}),
-        cc_shared("dyn",["lib.c"]).rule,
-        build_step("prep","echo",[arg("ready")]),
-        command_test("check","echo",[],.{after:[":prep"],env:[.{key:"KEY",value:"value"}],visibility:.Some(["//visibility:private"])})]
+        cc::binary("demo",["main.c"],.{deps:[lib.artifact],standard:.Some("c11")}).rule,
+        cc::test("suite",["main.c"],.{deps:[lib.artifact]}),
+        cc::shared("dyn",["lib.c"]).rule,
+        core::build_step("prep","echo",[core::arg("ready")]),
+        core::command_test("check","echo",[],.{after:[":prep"],env:[.{key:"KEY",value:"value"}],visibility:.Some(["//visibility:private"])})]
     }"#,
     );
     frontend(dir, &["test", ":suite"], true, Some("tyle"));
@@ -820,10 +842,10 @@ const js=jsWorkspace({manager:"npm"});
 const check=js.task("check");
 const build=js.task("build",{script:"build:web",deps:[check],outputs:["dist/**"],env:["PUBLIC"]});
 js.service("dev",{deps:[build]});"#,
-        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
-        let check=js_task("check");
-        let web=js_task("build",.{script:.Some("build:web"),depends_on:[check.name],outputs:["dist/**"],env:["PUBLIC"]});
-        [js_workspace([check,web,js_task("dev",.{persistent:true,depends_on:[web.name]})],manager:.Some(.Npm))]
+        r#"import "anvix/core"; import "anvix/js"; pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+        let check=js::script("check");
+        let web=js::script("build",.{script:.Some("build:web"),depends_on:[check.name],outputs:["dist/**"],env:["PUBLIC"]});
+        [js::workspace([check,web,js::script("dev",.{persistent:true,depends_on:[web.name]})],manager:.Some(.Npm))]
     }"#,
     );
 }
@@ -851,9 +873,9 @@ sync({name:"sync",locked:true,groups:["dev"]});
 wheel({name:"wheel"});
 run({name:"run",args:["python","-V"]});
 test({name:"suite",args:["python","-V"]});"#,
-        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
-        [uv_sync("sync",.{locked:true,groups:["dev"]}),uv_wheel("wheel").rule,
-         uv_run("run",["python","-V"]),uv_test("suite",["python","-V"])]
+        r#"import "anvix/core"; import "anvix/uv"; pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+        [uv::sync("sync",.{locked:true,groups:["dev"]}),uv::wheel("wheel").rule,
+         uv::run("run",["python","-V"]),uv::test("suite",["python","-V"])]
     }"#,
     );
 }
@@ -883,11 +905,11 @@ fn tyle_prebuilt_sdk_feeds_cc_and_reuses_the_cached_download() {
     .unwrap();
     fs::write(
         dir.join("BUILD.tyl"),
-        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
-        let source=http_file("source","sdk.tar",.{urls:["URL"],checksum:.Blake3("DIGEST")});
-        let sdk=native_sdk("sdk",.{version:"1",layers:[.{archive:source.artifact,format:.Tar}]});
-        let header=sdk_file("header",sdk.artifact,"include/value.h");
-        let suite=cc_test("suite",["main.c"],.{native:.Some(.{
+        r#"import "anvix/cc"; import "anvix/core"; import "anvix/native"; pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+        let source=core::http_file("source","sdk.tar",.{urls:["URL"],checksum:.Blake3("DIGEST")});
+        let sdk=native::sdk("sdk",.{version:"1",layers:[.{archive:source.artifact,format:.Tar}]});
+        let header=native::sdk_file("header",sdk.artifact,"include/value.h");
+        let suite=cc::test("suite",["main.c"],.{native:.Some(.{
             libraries:[.{sdk:sdk.artifact,linkage:.Headers,includes:["include"]}],
         })});
         [source.rule,sdk.rule,header.rule,suite]
@@ -911,16 +933,16 @@ fn tyle_prebuilt_sdk_feeds_cc_and_reuses_the_cached_download() {
 fn tyle_distribution_plans_signatures_and_reuses_one_bundle() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    fs::write(dir.join("BUILD.tyl"),r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
-        let exe=write_file("exe","demo","data");
-        let app=mac_bundle("app",.{product:"Demo",version:"1.0.0",identifier:"org.example.demo",executable:"demo"},
-            .{files:[archive_file("MacOS/demo",exe.artifact)]});
-        let signed=sign_bundle("signed",app,.{identity:"-"});
-        let disk=bundle_dmg("disk","demo.dmg",signed);
-        let zip=archive_tree("zip","demo.zip",.Zip,signed.artifact);
-        let sig=sign_file("sig","demo.sig",zip.artifact,.Gpg {fingerprint:"0123456789012345678901234567890123456789",armor:false});
-        let win=desktop_package("win","demo.msi",.Msi(.{product:"Demo",version:"1.0.0",manufacturer:"Demo",upgrade_code:"01234567-89AB-CDEF-0123-456789ABCDEF"}),
-            .{files:[archive_file("demo.exe",exe.artifact)]});
+    fs::write(dir.join("BUILD.tyl"),r#"import "anvix/core"; import "anvix/package"; pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+        let exe=core::write_file("exe","demo","data");
+        let app=package::mac_bundle("app",.{product:"Demo",version:"1.0.0",identifier:"org.example.demo",executable:"demo"},
+            .{files:[package::archive_file("MacOS/demo",exe.artifact)]});
+        let signed=package::sign_bundle("signed",app,.{identity:"-"});
+        let disk=package::bundle_dmg("disk","demo.dmg",signed);
+        let zip=package::archive_tree("zip","demo.zip",.Zip,signed.artifact);
+        let sig=package::sign_file("sig","demo.sig",zip.artifact,.Gpg {fingerprint:"0123456789012345678901234567890123456789",armor:false});
+        let win=package::desktop_package("win","demo.msi",.Msi(.{product:"Demo",version:"1.0.0",manufacturer:"Demo",upgrade_code:"01234567-89AB-CDEF-0123-456789ABCDEF"}),
+            .{files:[package::archive_file("demo.exe",exe.artifact)]});
         [exe.rule,app.rule,signed.rule,disk.rule,zip.rule,sig.rule,win.rule]
     }"#).unwrap();
     let plan: serde_json::Value =
@@ -945,9 +967,9 @@ fn tyle_glob_and_target_settings_match_ts() {
 import {configSetting} from "anvix/config";
 configSetting({name:"native",values:{cross:false,profile:"release"}});
 fileGroup({name:"files",srcs:glob(["*.txt"],["two.txt"])});"#,
-        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
-        [config_setting("native",.{cross:.Some(false),profile:.Some("release")}),
-         glob_group("files",["*.txt"],["two.txt"]).rule]
+        r#"import "anvix/core"; import "anvix/fs"; pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+        [core::config_setting("native",.{cross:.Some(false),profile:.Some("release")}),
+         fs::glob_group("files",["*.txt"],["two.txt"]).rule]
     }"#,
     );
 }
@@ -966,11 +988,11 @@ binary({name:"server",pkg:"./cmd/server",flags:["-trimpath"]});
 lisette.binary({name:"app",target:"linux/amd64",goFlags:["-trimpath"]});
 lisette.check({name:"check",denyWarnings:true});
 unsafe(({bash})=>bash.generate({name:"report",script:"touch ran",out:"log"}));"#,
-        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
-        [tool_binary("server",.Go("./cmd/server"),["-trimpath"]).rule,
-         tool_binary("app",.Lisette{target:.Some("linux/amd64")},["-trimpath"]).rule,
-         tool_test("check",.LisetteCheck{target:.None,deny_warnings:true}),
-         unsafe_bash("report",.Script("touch ran"),.Generate{out:"log",package:false})]
+        r#"import "anvix/core"; import "anvix/tools"; pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+        [tools::tool_binary("server",.Go("./cmd/server"),["-trimpath"]).rule,
+         tools::tool_binary("app",.Lisette{target:.Some("linux/amd64")},["-trimpath"]).rule,
+         tools::tool_test("check",.LisetteCheck{target:.None,deny_warnings:true}),
+         core::unsafe_bash("report",.Script("touch ran"),.Generate{out:"log",package:false})]
     }"#,
     );
     let audit = frontend(dir, &["audit", "--json"], true, Some("tyle"));
@@ -982,16 +1004,16 @@ unsafe(({bash})=>bash.generate({name:"report",script:"touch ran",out:"log"}));"#
 fn tyle_systemd_matches_ts_and_rejects_invalid_fields() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    let tyl = r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
-        let exe=tool_binary("server",.Go("."));
-        let service=systemd_deployment("demo",.{binary:exe.artifact,directory:"/opt/demo",enable:true,
+    let tyl = r#"import "anvix/core"; import "anvix/systemd"; import "anvix/tools"; pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+        let exe=tools::tool_binary("server",.Go("."));
+        let service=systemd::deployment("demo",.{binary:exe.artifact,directory:"/opt/demo",enable:true,
             health_check:.Some(.{port:8080}),retain:.Some(3)},.{
             scope:.System{user:"demo",group:.None},description:.Some("Demo 100%"),
             environment:[.{key:"A",value:"b"}],args:[.Text("one two"),.Credential("secret")],
             credentials:[.{key:"secret",value:"/etc/secret"}],
             restart:.Some(.OnFailure),wanted_by:["multi-user.target"],private_tmp:.Some(true)
         });
-        [exe.rule,service.rule,systemd_service("local","/usr/bin/demo",.{scope:.User}).rule]
+        [exe.rule,service.rule,systemd::service("local","/usr/bin/demo",.{scope:.User}).rule]
     }"#;
     assert_same_plan(
         dir,
@@ -1023,12 +1045,12 @@ const file=docker.file({name:"file",content:"FROM scratch"});
 const image=docker.build({name:"image",tag:"demo:test",dockerfile:file,contexts:{asset:{directoryOf:file}}});
 docker.save({name:"save",image,out:"demo.tar"});
 docker.archive({name:"oci",tag:"demo:test",format:"oci",out:"oci.tar",platform:"linux/amd64"});"#,
-        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
-        let file=write_file("file","Dockerfile","FROM scratch");
-        let image=docker_build("image",.{tag:"demo:test",dockerfile:.Some(.Generated(file.artifact)),
+        r#"import "anvix/core"; import "anvix/docker"; pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+        let file=core::write_file("file","Dockerfile","FROM scratch");
+        let image=docker::build("image",.{tag:"demo:test",dockerfile:.Some(.Generated(file.artifact)),
             contexts:[.{name:"asset",source:.Generated(file.artifact)}]});
-        [file.rule,image.rule,docker_save("save","demo.tar",image).rule,
-         docker_archive("oci","oci.tar",.Oci,.{tag:"demo:test",platform:.Some("linux/amd64")}).rule]
+        [file.rule,image.rule,docker::save("save","demo.tar",image).rule,
+         docker::archive("oci","oci.tar",.Oci,.{tag:"demo:test",platform:.Some("linux/amd64")}).rule]
     }"#,
     );
 }
@@ -1039,15 +1061,14 @@ fn tyle_host_tracks_package_configuration_and_bounds_reads() {
     let dir = tmp.path();
     fs::write(dir.join("config.toml"), "version='1.2.3'").unwrap();
     fs::write(dir.join("config.json"), r#"{"name":"test"}"#).unwrap();
-    let source = r#"import "anvix" as host;
-struct Config {version:str}
-pub fn build(ctx:BuildContext) -> Vec<Rule> {
+    let source = r#"import "anvix/core"; import "anvix/host"; struct Config {version:str}
+pub fn build(ctx:core::BuildContext) -> Vec<core::Rule> {
     let version=match json::decode(Config,host::read_toml("config.toml")) {
         .Ok(cfg) => cfg.version, .Err(_) => "bad",
     };
     [
-        write_file("version","version",version).rule,
-        write_file("json","config",host::read_json("config.json")).rule,
+        core::write_file("version","version",version).rule,
+        core::write_file("json","config",host::read_json("config.json")).rule,
         .FileGroup {name:"files",srcs:host::glob(["*.toml"])},
         .RuleTest{name:"tests"},
     ]
@@ -1076,8 +1097,8 @@ fn hashes() -> bool {
     assert!(cli(dir, &["plan", "//..."], false).contains("project-relative path"));
     fs::write(
         dir.join("BUILD.tyl"),
-        r#"import fn shell(cmd:str) -> str;
-pub fn build(ctx: BuildContext) -> Vec<Rule> { [write_file("x","x",shell("true")).rule] }"#,
+        r#"import "anvix/core"; import fn shell(cmd:str) -> str;
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> { [core::write_file("x","x",shell("true")).rule] }"#,
     )
     .unwrap();
     assert!(cli(dir, &["plan", "//..."], false).contains("PermissionDenied"));
@@ -1093,10 +1114,10 @@ fn strip_preserves_the_debug_binary_and_shares_outputs_between_frontends() {
 import { strip } from "anvix/package";
 const exe = genRule({name:"exe",tool:"cc",args:["-g","{src:0}","-o","{out}"],srcs:["main.c"],out:"demo"});
 strip({name:"small",input:exe,out:"demo",provider:"gnu",mode:"debug",package:true});"#;
-    let tyl = r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
-    let exe = gen_rule("exe", "cc", "demo", [arg("-g"),arg("{src:0}"),arg("-o"),output_arg()],
+    let tyl = r#"import "anvix/core"; import "anvix/package"; pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    let exe = core::gen_rule("exe", "cc", "demo", [core::arg("-g"),core::arg("{src:0}"),core::arg("-o"),core::output_arg()],
         options: .{inputs: .{sources: ["main.c"]}});
-    let small = strip("small", exe.artifact, "demo", .{provider:.Gnu,mode:.Debug,package:true});
+    let small = package::strip("small", exe.artifact, "demo", .{provider:.Gnu,mode:.Debug,package:true});
     [exe.rule, small.rule]
 }"#;
     assert_same_plan(dir, ts, tyl);
@@ -1166,7 +1187,7 @@ fn explicit_ts_selects_the_legacy_example_without_hiding_tyle_errors() {
     .unwrap();
     fs::write(
         dir.join("BUILD.tyl"),
-        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
+        r#"import "anvix/core"; pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
         [.Fail("unsupported example platform")]
     }"#,
     )
@@ -1185,17 +1206,17 @@ fn output_prefix_requires_a_declared_output_and_rejects_raw_references() {
     let dir = tmp.path();
     for (expr, expected) in [
         (
-            r#"command_run("bad", "echo", [.OutputWithPrefix("-o")])"#,
+            r#"core::command_run("bad", "echo", [.OutputWithPrefix("-o")])"#,
             "does not declare an output",
         ),
         (
-            r#"gen_rule("bad", "echo", "file", [.OutputWithPrefix("{dep:0}")]).rule"#,
+            r#"core::gen_rule("bad", "echo", "file", [.OutputWithPrefix("{dep:0}")]).rule"#,
             "use typed arguments",
         ),
     ] {
         fs::write(
             dir.join("BUILD.tyl"),
-            format!("pub fn build(ctx: BuildContext) -> Vec<Rule> {{ [{expr}] }}"),
+            format!("import \"anvix/core\"; pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {{ [{expr}] }}"),
         )
         .unwrap();
         let error = cli(dir, &["check"], false);
@@ -1207,7 +1228,8 @@ fn output_prefix_requires_a_declared_output_and_rejects_raw_references() {
 fn embedded_formatter_checks_without_writing_and_is_idempotent() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("BUILD.tyl");
-    let original = "pub fn build(ctx:BuildContext)->Vec<Rule>{[]}";
+    let original =
+        "import \"anvix/core\"; pub fn build(ctx:core::BuildContext)->Vec<core::Rule>{[]}";
     fs::write(&file, original).unwrap();
     cli(dir.path(), &["tyle", "fmt", "--check", "BUILD.tyl"], false);
     assert_eq!(fs::read_to_string(&file).unwrap(), original);
@@ -1233,7 +1255,7 @@ fn embedded_lsp_loads_sdk_and_tracks_sibling_entries_and_imports() {
     let module = uri("rules/data.tyl");
     fs::create_dir(root.join("rules")).unwrap();
     fs::write(root.join("rules/data.tyl"), "pub fn name() -> str { 42 }").unwrap();
-    let src = "import \"local/rules\";\npub fn build(ctx: BuildContext) -> Vec<Rule> {\n    [write_file(rules::name(), \"a\", \"b\").rule]\n}";
+    let src = "import \"anvix/core\"; import \"local/rules\";\npub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {\n    [core::write_file(rules::name(), \"a\", \"b\").rule]\n}";
     let mut child = Command::new(env!("CARGO_BIN_EXE_anvix"))
         .current_dir(&root)
         .args(["tyle", "lsp"])
@@ -1248,13 +1270,13 @@ fn embedded_lsp_loads_sdk_and_tracks_sibling_entries_and_imports() {
         json!({"id":1,"method":"initialize","params":{}}),
         open(&build, src),
         open(&module, "pub fn name() -> str { \"data\" }"),
-        json!({"id":2,"method":"textDocument/completion","params":{"textDocument":{"uri":build},"position":{"line":2,"character":11}}}),
-        json!({"id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":build},"position":{"line":2,"character":24}}}),
+        json!({"id":2,"method":"textDocument/completion","params":{"textDocument":{"uri":build},"position":{"line":2,"character":13}}}),
+        json!({"id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":build},"position":{"line":2,"character":31}}}),
         open(
             &workspace,
-            "pub fn workspace() -> Vec<WorkspaceRule> { [false] }",
+            "import \"anvix/core\"; pub fn workspace() -> Vec<core::WorkspaceRule> { [false] }",
         ),
-        json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":workspace,"version":2},"contentChanges":[{"text":"pub fn workspace() -> Vec<WorkspaceRule> { [] }"}]}}),
+        json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":workspace,"version":2},"contentChanges":[{"text":"import \"anvix/core\"; pub fn workspace() -> Vec<core::WorkspaceRule> { [] }"}]}}),
         json!({"id":4,"method":"shutdown"}),
         json!({"method":"exit"}),
     ] {
@@ -1300,11 +1322,11 @@ fn embedded_lsp_loads_sdk_and_tracks_sibling_entries_and_imports() {
 #[test]
 fn paths_env_uses_host_separator() {
     let root = tempfile::tempdir().unwrap();
-    fs::write(root.path().join("BUILD.tyl"), r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
-        let a = write_file("a", "a", "a");
-        let b = write_file("b", "b", "b");
-        let config = inputs().with_paths([paths_env("SEARCH", [a.artifact, b.artifact], "")]);
-        [a.rule, b.rule, command_run_with("run", "cat", [input(a.artifact), input(b.artifact)], config)]
+    fs::write(root.path().join("BUILD.tyl"), r#"import "anvix/core"; pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+        let a = core::write_file("a", "a", "a");
+        let b = core::write_file("b", "b", "b");
+        let config = core::inputs().with_paths([core::paths_env("SEARCH", [a.artifact, b.artifact], "")]);
+        [a.rule, b.rule, core::command_run_with("run", "cat", [core::input(a.artifact), core::input(b.artifact)], config)]
     }"#).unwrap();
     let plan = cli(root.path(), &["plan", ":run"], true);
     let sep = if cfg!(windows) { ";" } else { ":" };
@@ -1324,9 +1346,9 @@ fn windows_nsis_frontends_track_the_same_script_and_payload() {
 nsis({name:"setup",out:"Demo Setup.exe",script:"installer.nsi",files:{"Demo App.exe":"ci.exe"},defines:{TITLE:"My App"}});"#).unwrap();
     fs::write(
         dir.join("BUILD.tyl"),
-        r#"pub fn build(ctx: BuildContext) -> Vec<Rule> {
-    let setup = nsis("setup","Demo Setup.exe","installer.nsi",
-        .{ files:[.{path:"Demo App.exe",source:"ci.exe"}] },[.{key:"TITLE",value:"My App"}]);
+        r#"import "anvix/core"; import "anvix/package"; pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    let setup = package::nsis(name: "setup", out: "Demo Setup.exe", script: "installer.nsi",
+        layout: .{ files:[.{path:"Demo App.exe",source:"ci.exe"}] }, defines: [.{key:"TITLE",value:"My App"}]);
     [setup.rule]
 }"#,
     )

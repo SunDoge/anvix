@@ -25,13 +25,14 @@ title: 目标、标签与规则
 每个包可以单独使用一份 `BUILD.tyl`。Anvix 提供类型声明，检查公开入口的签名，然后在有执行预算的 VM 中调用入口，仅开放限定的只读宿主函数。返回的规则进入与 TypeScript 相同的构建图，两种语言可以通过标签互相引用。同一个包可同时保留两种构建文件，默认选择 `BUILD.ts`。设置 `ANVIX_FRONTEND=tyle` 可选择 `BUILD.tyl`，也可以用 `ANVIX_FRONTEND=ts` 显式选择 TypeScript。只有一种构建文件的包始终使用该文件。每次只检查并执行选中的入口，出错时直接停止。
 
 ```rust
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
-    let info = Rule::WriteFile {
+import "anvix/core";
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    let info = core::Rule::WriteFile {
         name: "info",
         out: "target.txt",
         content: ctx.target,
     };
-    return Vec<Rule>(info, Rule::Alias { name: "default", actual: ":info" });
+    return Vec<core::Rule>(info, core::Rule::Alias { name: "default", actual: ":info" });
 }
 ```
 
@@ -57,45 +58,49 @@ anvix build :default
 在 `BUILD.tyl` 写 `import "local/rules/messages";`，即可加载同级 `rules/messages/` 目录内的直接子文件 `.tyl`。默认绑定路径末段，可用 `messages::greeting()` 调用。末段无法用作标识符或出现重名时，写成 `import "local/rules/messages" as greetings;`。在被导入的模块里，`local` 仍指 `BUILD.tyl` 所在目录。双轨项目可以把 Tyle 模块放在独立的 `build_rules/` 目录。
 
 ```text
+import "anvix/core";
 // rules/messages/value.tyl
-import "anvix";
-pub fn greeting() -> anvix::Rule {
-    anvix::Rule::WriteFile { name: "greeting", out: "hello.txt", content: "hello" }
+
+pub fn greeting() -> core::Rule {
+    core::Rule::WriteFile { name: "greeting", out: "hello.txt", content: "hello" }
 }
 ```
 
 ```text
+import "anvix/core";
 // BUILD.tyl
 import "local/rules/messages";
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
-    Vec<Rule>(messages::greeting())
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    Vec<core::Rule>(messages::greeting())
 }
 ```
 
-Anvix 会跟踪本地导入读取的文件和目录。修改、添加或删除模块文件会使缓存的构建图失效。模块目录和源文件必须是构建包内的实际路径。模块用 `import "anvix";` 引用类型化构建 SDK。用 `anvix tyle check BUILD.tyl` 检查完整模块图。语言服务器读取模块图和未保存的编辑内容，可诊断被导入模块，并为 `messages::greeting` 这类限定成员提供补全和定义跳转。
+Anvix 会跟踪本地导入读取的文件和目录。修改、添加或删除模块文件会使缓存的构建图失效。模块目录和源文件必须是构建包内的实际路径。模块用 `import "anvix/core";` 引用类型化构建 SDK。用 `anvix tyle check BUILD.tyl` 检查完整模块图。语言服务器读取模块图和未保存的编辑内容，可诊断被导入模块，并为 `messages::greeting` 这类限定成员提供补全和定义跳转。
 
 ### 用类型化产物连接规则
 
-构造函数提供默认选项。声明一个产物后，返回它的 `rule` 以注册目标，用 `artifact` 引用它的输出。 需要字符串标签时，用 `artifact_label(value)`。命令参数中的 `input()` 会把产物加入依赖，`output_arg()` 指向当前规则的输出。
+构造函数提供默认选项。声明一个产物后，返回它的 `rule` 以注册目标，用 `artifact` 引用它的输出。 需要字符串标签时，用 `core::artifact_label(value)`。命令参数中的 `core::input()` 会把产物加入依赖，`core::output_arg()` 指向当前规则的输出。
 
 ```text
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
-    let data = write_file("data", "data.txt", "hello");
-    let copy = gen_rule("copy", "cp", "copy.txt", Vec<Arg>(input(data.artifact), output_arg()));
-    Vec<Rule>(data.rule, copy.rule)
+import "anvix/core";
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    let data = core::write_file(name: "data", out: "data.txt", content: "hello");
+    let copy = core::gen_rule(name: "copy", tool: "cp", out: "copy.txt", args: Vec<core::Arg>(core::input(data.artifact), core::output_arg()));
+    Vec<core::Rule>(data.rule, copy.rule)
 }
 ```
 
 Tyle 0.2 支持类型化的可选参数默认值，动态集合使用 `Vec<T>`。可以通过具名参数和推断结构体字面量直接覆盖指定字段：
 
 ```text
-let copy = gen_rule("copy", "cp", "copy.txt", [arg("{src:0}"), output_arg()],
+import "anvix/core";
+import "anvix/rust";
+let copy = core::gen_rule(name: "copy", tool: "cp", out: "copy.txt", args: [core::arg("{src:0}"), core::output_arg()],
     options: .{ inputs: .{ sources: ["input.txt"] } });
-let app = cargo_binary("app", "app", "app",
-    options: .{ inputs: .{}, builder: .Cargo, locked: true });
+let app = rust::binary(.{ name: "app", locked: true });
 ```
 
-已有的 `gen_rule_with`、`cargo_binary_with`、`archive_tree_with` 构造器仍可按需覆盖默认值。`paths_env` 用类型化产物生成库搜索路径，增删或调整依赖时无需手工维护参数序号。在编辑器中可补全 SDK 构造函数、`Arg::…` 枚举成员和构造器链上的选项方法。
+已有的 `core::gen_rule_with`、`rust::binary`、`package::archive_tree_with` 构造器仍可按需覆盖默认值。`core::paths_env` 用类型化产物生成库搜索路径，增删或调整依赖时无需手工维护参数序号。在编辑器中可补全 SDK 构造函数、`Arg::…` 枚举成员和构造器链上的选项方法。
 
 ### 构建和打包 Linux 应用
 
@@ -119,7 +124,7 @@ ANVIX_FRONTEND=ts ./anvix test :rules
 
 设置 `ANVIX_FRONTEND=tyle ANVIX_TYLE_PROFILE=1` 可将原生 profiler 的统计写入构建 trace。`anvix trace show` 会显示 VM 和绑定耗时，以及堆扩容的次数、字节数与耗时。用 `anvix trace json` 读取原始计数。Profiler 默认关闭，开启时需要启用 trace 记录。
 
-批量生成规则时，使用 `(0..count).map(make_rule).collect()` 按顺序构造 `Vec<Rule>`。循环反复调用 `push` 会为每次追加复制数组前缀。
+批量生成规则时，使用 `(0..count).map(make_rule).collect()` 按顺序构造 `Vec<core::Rule>`。循环反复调用 `push` 会为每次追加复制数组前缀。
 
 归档格式可选 `ArchiveFormat::TarGz`、`TarXz` 或 `Zip`。每个 `ArchiveFile` 把源文件或目标标签映射到包内相对路径。只打包指定文件时，设置 `tree: Option<str>::None`。设置 `Option<str>::Some(label)` 会额外收集生成的标记文件所在目录中的其他文件。若可执行文件本身就是标记文件，需要单独将它列入 `files`。
 

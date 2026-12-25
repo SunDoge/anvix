@@ -44,8 +44,8 @@ pub(super) enum DockerFormat {
     Oci,
 }
 
-pub(super) fn sdk(public: bool) -> String {
-    declarations!(public; DockerInput,DockerContext,DockerOptions,DockerFormat)
+pub(super) fn sdk() -> String {
+    declarations!(DockerInput, DockerContext, DockerOptions, DockerFormat)
 }
 
 fn local(path: String) -> Result<String> {

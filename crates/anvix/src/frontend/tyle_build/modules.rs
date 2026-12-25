@@ -3,7 +3,6 @@ use super::*;
 use std::io::Read as _;
 
 pub(super) const ENTRY: &str = "build";
-pub(super) const SDK: &str = "anvix-sdk";
 
 pub(super) struct Modules<'a> {
     entry: &'a Path,
@@ -46,14 +45,14 @@ impl<'a> Modules<'a> {
                         .with_context(|| format!("reading {}", self.entry.display()))?,
                 ]);
             }
-            SDK => {
-                let source = super::SDK.as_bytes().to_vec();
+            id if SDK.contains_key(id) => {
+                let source = SDK[id].as_bytes().to_vec();
                 ensure!(
                     source.len() <= self.remaining,
                     "Tyle source size limit exceeded"
                 );
                 self.remaining -= source.len();
-                return Ok(vec![("<anvix-sdk>".into(), source)]);
+                return Ok(vec![(format!("<{id}>"), source)]);
             }
             _ => {}
         }
@@ -106,11 +105,14 @@ impl<'a> Modules<'a> {
 }
 
 impl tyle::Loader for Modules<'_> {
+    fn host_types(&self, id: &str) -> bool {
+        id == "anvix/core"
+    }
     fn resolve(&mut self, _: &str, specifier: &str) -> std::result::Result<String, String> {
         match specifier {
-            "anvix" => Ok(SDK.into()),
+            spec if SDK.contains_key(spec) => Ok(spec.into()),
             specifier if specifier.starts_with("local/") => Ok(specifier.into()),
-            _ => Err(r#"expected a "local/<module>" or "anvix" specifier"#.into()),
+            _ => Err(r#"expected a "local/<module>" or "anvix/<module>" specifier"#.into()),
         }
     }
 

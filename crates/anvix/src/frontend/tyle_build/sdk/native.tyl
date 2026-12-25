@@ -1,0 +1,20 @@
+import "anvix/core";
+
+pub fn zig_autotools(toolchain: core::ZigLinuxToolchain) -> Vec<core::EnvVar> {
+    let arch = if toolchain.target == "x86_64-unknown-linux-gnu" { "x86_64" }
+        else if toolchain.target == "aarch64-unknown-linux-gnu" { "aarch64" }
+        else if toolchain.target == "i686-unknown-linux-gnu" { "x86" }
+        else if toolchain.target == "riscv64gc-unknown-linux-gnu" { "riscv64" }
+        else { return Vec<core::EnvVar>(); };
+    let target = arch + "-linux-gnu." + toolchain.glibc;
+    Vec<core::EnvVar>(core::EnvVar { key: "CC", value: "zig cc -target " + target },
+        core::EnvVar { key: "CXX", value: "zig c++ -target " + target },
+        core::EnvVar { key: "AR", value: "zig ar" }, core::EnvVar { key: "RANLIB", value: "zig ranlib" })
+}
+
+pub fn sdk(name: str, options: core::SdkOptions) -> core::ArtifactRule {
+    core::artifact_rule(name, core::provider_rule(.Distribution(.Sdk { name, options })))
+}
+pub fn sdk_file(name: str, source: core::Artifact, path: str) -> core::ArtifactRule {
+    core::artifact_rule(name, core::provider_rule(.Distribution(.SdkFile { name, sdk: source, path })))
+}

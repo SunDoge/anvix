@@ -1,15 +1,20 @@
-fn deb(name: str, url: str, digest: str) -> ArtifactRule {
-    http_file(name, name + ".deb", .{ urls: [url], checksum: .Sha256(digest) })
+import "anvix/core";
+import "anvix/native";
+import "anvix/package";
+import "anvix/rust";
+
+fn deb(name: str, url: str, digest: str) -> core::ArtifactRule {
+    core::http_file(name, name + ".deb", .{ urls: [url], checksum: .Sha256(digest) })
 }
 
-fn linux(ctx: BuildContext) -> Vec<Rule> {
+fn linux(ctx: core::BuildContext) -> Vec<core::Rule> {
     let patch_source = deb("elf-tools.source-0",
         "https://deb.debian.org/debian/pool/main/p/patchelf/patchelf_0.18.0-1.4_amd64.deb",
         "1d39a7973504a4a5eb4101293cca142b83055a5a0f94e1d4286ded2563289b92");
-    let tools = native_sdk("elf-tools", .{
+    let tools = native::sdk(name: "elf-tools", options: .{
         version: "0.18.0-1.4", layers: [.{ archive: patch_source.artifact, format: .Deb }],
     });
-    let patch = sdk_file("patch", tools.artifact, "usr/bin/patchelf");
+    let patch = native::sdk_file(name: "patch", source: tools.artifact, path: "usr/bin/patchelf");
 
     let version = "1.26.2-2";
     let pool = "https://deb.debian.org/debian/pool/main/g/gstreamer1.0/";
@@ -18,7 +23,7 @@ fn linux(ctx: BuildContext) -> Vec<Rule> {
     let headers = deb("gst.source-1", pool + "libgstreamer1.0-dev_" + version + "_amd64.deb",
         "40fbcf46c24fa453c96134bb868b1ad664c7815c0cb512cc0ba3c949371f1296");
     let lib = "lib/x86_64-linux-gnu";
-    let gst = native_sdk("gst", .{
+    let gst = native::sdk(name: "gst", options: .{
         version, layers: [
             .{ archive: runtime.artifact, format: .Deb },
             .{ archive: headers.artifact, format: .Deb },
@@ -26,66 +31,66 @@ fn linux(ctx: BuildContext) -> Vec<Rule> {
         strip_prefix: .Some("usr"), relocate_prefix: .Some("/usr"),
         pkg_config_dirs: [lib + "/pkgconfig"],
     });
-    let media = cargo_workspace(.{
+    let media = rust::workspace(.{
         locked: true, inputs: .{}, builder: .Cargo,
         native: .Some(.{ libraries: [.{
             sdk: gst.artifact, linkage: .Sdk, files: [lib + "/libgstreamer-1.0.so"],
             includes: ["include/gstreamer-1.0"], library_dirs: [lib], pkg_config_dirs: [lib + "/pkgconfig"],
         }] }),
     });
-    let staged = app_tree("staged", artifact(":media"), "media",
-        .Linux { patchelf: .Some(patch.artifact), max_glibc: .None }, .{
+    let staged = package::app_tree(name: "staged", binary: core::artifact(":media"), executable: "media",
+        platform: .Linux { patchelf: .Some(patch.artifact), max_glibc: .None }, libraries: .{
             bundle: [.{
-                id: "gst", sdk: artifact_label(gst.artifact), directory: .Some(lib),
+                id: "gst", sdk: core::artifact_label(gst.artifact), directory: .Some(lib),
                 patterns: ["libgst*.so.*"],
                 plugins: [.{ directory: lib + "/gstreamer-1.0", patterns: ["libgstcoreelements.so"] }],
                 licenses: ["share/doc/libgstreamer1.0-0/copyright"],
             }],
             system: ["libgcc_s.so.*", "libc.so.*", "ld-linux*", "libgobject-*", "libglib-*", "libgmodule-*", "libm.so.*"],
         });
-    let archive = archive_tree("portable", "portable-" + ctx.target + ".tar.gz", .TarGz, staged.artifact);
+    let archive = package::archive_tree(name: "portable", out: "portable-" + ctx.target + ".tar.gz", format: .TarGz, tree: staged.artifact);
     [patch_source.rule, tools.rule, patch.rule, runtime.rule, headers.rule, gst.rule, media, staged.rule, archive.rule]
 }
 
-fn windows(ctx: BuildContext) -> Vec<Rule> {
-    let source = http_file("gst.source-0", "gst.source-0.msi", .{
+fn windows(ctx: core::BuildContext) -> Vec<core::Rule> {
+    let source = core::http_file(name: "gst.source-0", out: "gst.source-0.msi", download: .{
         urls: ["https://gstreamer.freedesktop.org/data/pkg/windows/1.26.11/msvc/gstreamer-1.0-msvc-x86_64-1.26.11.msi"],
         checksum: .Sha256("31cbc21fa0950b5c1e79c80959b2799805cb05a7a35953a13a9f790776137605"),
     });
-    let gst = native_sdk("gst", .{
+    let gst = native::sdk(name: "gst", options: .{
         version: "1.26.11", strip_prefix: .Some("PFiles64/gstreamer/1.0/msvc_x86_64"),
         layers: [.{ archive: source.artifact, format: .Msi(.{
             tool: "msiextract", args: ["-C", "{dir}", "{archive}"],
         }) }],
     });
-    let bin = sdk_file("inspect", gst.artifact, "bin/gst-inspect-1.0.exe");
-    let app = app_tree("app", bin.artifact, "gst-inspect", .Windows, .{
+    let bin = native::sdk_file(name: "inspect", source: gst.artifact, path: "bin/gst-inspect-1.0.exe");
+    let app = package::app_tree(name: "app", binary: bin.artifact, executable: "gst-inspect", platform: .Windows, libraries: .{
         bundle: [.{
-            id: "gst", sdk: artifact_label(gst.artifact), directory: .Some("bin"),
+            id: "gst", sdk: core::artifact_label(gst.artifact), directory: .Some("bin"),
             patterns: ["gst*.dll", "glib-*.dll", "gobject-*.dll", "gmodule-*.dll", "intl-*.dll", "ffi-*.dll", "pcre2-*.dll"],
             plugins: [.{ directory: "lib/gstreamer-1.0", patterns: ["gstcoreelements.dll"] }],
         }],
         system: ["advapi32.dll", "api-ms-win-*.dll", "kernel32.dll", "ole32.dll", "shell32.dll", "user32.dll", "vcruntime140.dll", "ws2_32.dll"],
     });
-    let archive = archive_tree("portable", "portable-" + ctx.target + ".zip", .Zip, app.artifact);
+    let archive = package::archive_tree(name: "portable", out: "portable-" + ctx.target + ".zip", format: .Zip, tree: app.artifact);
     [source.rule, gst.rule, bin.rule, app.rule, archive.rule]
 }
 
-fn macos(ctx: BuildContext) -> Vec<Rule> {
-    let source = http_file("gst.source-0", "gst.source-0.pkg", .{
+fn macos(ctx: core::BuildContext) -> Vec<core::Rule> {
+    let source = core::http_file(name: "gst.source-0", out: "gst.source-0.pkg", download: .{
         urls: ["https://gstreamer.freedesktop.org/data/pkg/osx/1.28.9/gstreamer-1.0-1.28.9-universal.pkg"],
         checksum: .Sha256("05d27c8e9b4374bbcf1788cf1604bb4b1a4bdcbdc13bc37b67d3a225c8aa86a6"),
     });
-    let gst = native_sdk("gst", .{
+    let gst = native::sdk(name: "gst", options: .{
         version: "1.28.9", layers: [.{ archive: source.artifact, format: .Pkg(.{
             tool: "pkgutil", args: ["--expand-full", "{archive}", "{dir}"],
             roots: ["base-system-1.0-1.28.9-universal.pkg/Payload", "gstreamer-1.0-core-1.28.9-universal.pkg/Payload"],
         }) }],
     });
-    let bin = sdk_file("inspect", gst.artifact, "bin/gst-inspect-1.0");
-    let app = app_tree("app", bin.artifact, "gst-inspect", .Macos { install_name_tool: .None }, .{
+    let bin = native::sdk_file(name: "inspect", source: gst.artifact, path: "bin/gst-inspect-1.0");
+    let app = package::app_tree(name: "app", binary: bin.artifact, executable: "gst-inspect", platform: .Macos { install_name_tool: .None }, libraries: .{
         bundle: [.{
-            id: "gst", sdk: artifact_label(gst.artifact), directory: .Some("lib"),
+            id: "gst", sdk: core::artifact_label(gst.artifact), directory: .Some("lib"),
             patterns: ["libgst*.dylib", "libglib*.dylib", "libgio*.dylib", "libgobject*.dylib",
                 "libgmodule*.dylib", "libintl*.dylib", "libpcre*.dylib", "libffi*.dylib"],
             plugins: [.{ directory: "lib/gstreamer-1.0", patterns: ["libgstcoreelements.dylib"] }],
@@ -93,11 +98,11 @@ fn macos(ctx: BuildContext) -> Vec<Rule> {
         system: ["AppKit", "Foundation", "libSystem.B.dylib", "libobjc.A.dylib", "CoreFoundation", "libiconv.2.dylib",
             "CoreServices", "Carbon", "libresolv.9.dylib", "libc++.1.dylib", "Security", "libz.1.dylib"],
     });
-    let archive = archive_tree("portable", "portable-" + ctx.target + ".zip", .Zip, app.artifact);
+    let archive = package::archive_tree(name: "portable", out: "portable-" + ctx.target + ".zip", format: .Zip, tree: app.artifact);
     [source.rule, gst.rule, bin.rule, app.rule, archive.rule]
 }
 
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
     if ctx.target == "x86_64-pc-windows-msvc" { return windows(ctx); }
     if ctx.target == "aarch64-apple-darwin" || ctx.target == "x86_64-apple-darwin" { return macos(ctx); }
     if ctx.target == "x86_64-unknown-linux-gnu" && ctx.host == ctx.target { return linux(ctx); }

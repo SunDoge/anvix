@@ -24,9 +24,13 @@ strip({
 ```
 
 ```text title="BUILD.tyl"
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
-    let exe = cc_binary("demo", ["main.c"], .{ flags: ["-g"] });
-    let portable = strip("portable", exe.artifact, "demo", .{
+import "anvix/cc";
+import "anvix/core";
+import "anvix/package";
+
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    let exe = cc::binary(name: "demo", sources: ["main.c"], options: .{ flags: ["-g"] });
+    let portable = package::strip(name: "portable", binary: exe.artifact, out: "demo", options: .{
         provider: .Gnu, mode: .Debug, package: true,
     });
     [exe.rule, portable.rule]
@@ -149,11 +153,14 @@ To include this subpackage in a bare `anvix package` from the repository root, a
 Install NSIS on the host and put `makensis` on PATH. Supply the Windows executable from CI at `ci/demo.exe`, an icon and an installer script. Choose either build file below. Packaging never runs the target executable.
 
 ```rust title="BUILD.tyl"
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
-    let setup = nsis("setup", "Demo Setup.exe", "installer.nsi", .{ files: [
+import "anvix/core";
+import "anvix/package";
+
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    let setup = package::nsis(name: "setup", out: "Demo Setup.exe", script: "installer.nsi", layout: .{ files: [
         .{path: "Demo App.exe", source: "ci/demo.exe"},
         .{path: "assets/icon.ico", source: "assets/icon.ico"},
-    ] }, [.{key: "TITLE", value: "Demo App"}]);
+    ] }, defines: [.{key: "TITLE", value: "Demo App"}]);
     [setup.rule]
 }
 ```

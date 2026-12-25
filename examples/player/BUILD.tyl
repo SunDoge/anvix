@@ -1,29 +1,33 @@
-pub fn build(ctx: BuildContext) -> Vec<Rule> {
-    let frame = cc_library("frame", ["native/frame.cpp"], .{ flags: ["-O2"] });
-    let script = gen_rule("overlay", "tsrs", "overlay.js", [
-        arg("--ignoreConfig"), arg("--strict"), arg("--target"), arg("ES2022"),
-        arg("--lib"), arg("ES2022"), arg("--outDir"), output_dir_arg(), arg("overlay.ts"),
-    ], .{ inputs: .{ sources: ["overlay.ts"] } });
+import "anvix/cc";
+import "anvix/core";
+import "anvix/rust";
+
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    let frame = cc::library(name: "frame", sources: ["native/frame.cpp"], options: .{ flags: ["-O2"] });
+    let script = core::gen_rule(name: "overlay", tool: "tsrs", out: "overlay.js", args: [
+        core::arg("--ignoreConfig"), core::arg("--strict"), core::arg("--target"), core::arg("ES2022"),
+        core::arg("--lib"), core::arg("ES2022"), core::arg("--outDir"), core::output_dir_arg(), core::arg("overlay.ts"),
+    ], options: .{ inputs: .{ sources: ["overlay.ts"] } });
 
     // Enable only on a host with a Vulkan device.
     let placebo = false;
-    let mut args = Vec<Arg>(arg("-v"), arg("error"));
+    let mut args = Vec<core::Arg>(core::arg("-v"), core::arg("error"));
     if placebo {
-        args = args.push(arg("-init_hw_device")).push(arg("vulkan=vk:0"))
-            .push(arg("-filter_hw_device")).push(arg("vk"));
+        args = args.push(core::arg("-init_hw_device")).push(core::arg("vulkan=vk:0"))
+            .push(core::arg("-filter_hw_device")).push(core::arg("vk"));
     }
     let filter = if placebo {
         "format=yuv420p,hwupload,libplacebo=w=32:h=32,hwdownload,format=yuv420p,format=gray"
     } else { "scale=32:32,format=gray" };
-    let frames = gen_rule("frames", "ffmpeg", "preview.gray",
-        args.push(arg("-i")).push(arg("clip.mkv")).push(arg("-vf")).push(arg(filter))
-            .push(arg("-frames:v")).push(arg("3")).push(arg("-f")).push(arg("rawvideo")).push(output_arg()),
-        .{ inputs: .{ sources: ["clip.mkv"] } });
-    let player = cargo_binary("player", "player", "player", .{
+    let frames = core::gen_rule(name: "frames", tool: "ffmpeg", out: "preview.gray",
+        args: args.push(core::arg("-i")).push(core::arg("clip.mkv")).push(core::arg("-vf")).push(core::arg(filter))
+            .push(core::arg("-frames:v")).push(core::arg("3")).push(core::arg("-f")).push(core::arg("rawvideo")).push(core::output_arg()),
+        options: .{ inputs: .{ sources: ["clip.mkv"] } });
+    let player = rust::binary(.{ name: "player",
         locked: true, builder: .Cargo,
         inputs: .{ deps: [frame.artifact, script.artifact, frames.artifact], paths: [
-            paths_env("SCRIPT", [script.artifact], "/overlay.js"),
-            paths_env("FRAMES", [frames.artifact], "/preview.gray"),
+            core::paths_env("SCRIPT", [script.artifact], "/overlay.js"),
+            core::paths_env("FRAMES", [frames.artifact], "/preview.gray"),
         ] },
     });
     [frame.rule, script.rule, frames.rule, player.rule]

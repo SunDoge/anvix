@@ -4935,7 +4935,7 @@ checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 [[package]]
 name = "tyle"
 version = "0.4.0"
-source = "git+https://github.com/SunDoge/tyle.git?branch=main#73497d7b7a5a4d3aded170cb151f5b82b5f03d88"
+source = "git+https://github.com/SunDoge/tyle.git?branch=feat%2Fexplicit-sdk-modules#aa75a8c52012cdc13c7862f02c2fba199c9c7e19"
 dependencies = [
  "snafu",
  "tyle-compiler",
@@ -4946,7 +4946,7 @@ dependencies = [
 [[package]]
 name = "tyle-analysis"
 version = "0.4.0"
-source = "git+https://github.com/SunDoge/tyle.git?branch=main#73497d7b7a5a4d3aded170cb151f5b82b5f03d88"
+source = "git+https://github.com/SunDoge/tyle.git?branch=feat%2Fexplicit-sdk-modules#aa75a8c52012cdc13c7862f02c2fba199c9c7e19"
 dependencies = [
  "petgraph",
  "tyle-compiler",
@@ -4956,7 +4956,7 @@ dependencies = [
 [[package]]
 name = "tyle-build"
 version = "0.4.0"
-source = "git+https://github.com/SunDoge/tyle.git?branch=main#73497d7b7a5a4d3aded170cb151f5b82b5f03d88"
+source = "git+https://github.com/SunDoge/tyle.git?branch=feat%2Fexplicit-sdk-modules#aa75a8c52012cdc13c7862f02c2fba199c9c7e19"
 dependencies = [
  "serde",
  "serde_json",
@@ -4968,7 +4968,7 @@ dependencies = [
 [[package]]
 name = "tyle-cli"
 version = "0.4.0"
-source = "git+https://github.com/SunDoge/tyle.git?branch=main#73497d7b7a5a4d3aded170cb151f5b82b5f03d88"
+source = "git+https://github.com/SunDoge/tyle.git?branch=feat%2Fexplicit-sdk-modules#aa75a8c52012cdc13c7862f02c2fba199c9c7e19"
 dependencies = [
  "codespan-reporting",
  "serde",
@@ -4984,7 +4984,7 @@ dependencies = [
 [[package]]
 name = "tyle-compiler"
 version = "0.4.0"
-source = "git+https://github.com/SunDoge/tyle.git?branch=main#73497d7b7a5a4d3aded170cb151f5b82b5f03d88"
+source = "git+https://github.com/SunDoge/tyle.git?branch=feat%2Fexplicit-sdk-modules#aa75a8c52012cdc13c7862f02c2fba199c9c7e19"
 dependencies = [
  "bumpalo",
  "fixedbitset",
@@ -5000,7 +5000,7 @@ dependencies = [
 [[package]]
 name = "tyle-ir"
 version = "0.4.0"
-source = "git+https://github.com/SunDoge/tyle.git?branch=main#73497d7b7a5a4d3aded170cb151f5b82b5f03d88"
+source = "git+https://github.com/SunDoge/tyle.git?branch=feat%2Fexplicit-sdk-modules#aa75a8c52012cdc13c7862f02c2fba199c9c7e19"
 dependencies = [
  "arrayvec",
  "postcard",
@@ -5011,7 +5011,7 @@ dependencies = [
 [[package]]
 name = "tyle-macros"
 version = "0.4.0"
-source = "git+https://github.com/SunDoge/tyle.git?branch=main#73497d7b7a5a4d3aded170cb151f5b82b5f03d88"
+source = "git+https://github.com/SunDoge/tyle.git?branch=feat%2Fexplicit-sdk-modules#aa75a8c52012cdc13c7862f02c2fba199c9c7e19"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5022,7 +5022,7 @@ dependencies = [
 [[package]]
 name = "tyle-vm"
 version = "0.4.0"
-source = "git+https://github.com/SunDoge/tyle.git?branch=main#73497d7b7a5a4d3aded170cb151f5b82b5f03d88"
+source = "git+https://github.com/SunDoge/tyle.git?branch=feat%2Fexplicit-sdk-modules#aa75a8c52012cdc13c7862f02c2fba199c9c7e19"
 dependencies = [
  "arrayvec",
  "snafu",

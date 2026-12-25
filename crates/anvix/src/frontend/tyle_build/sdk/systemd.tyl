@@ -1,0 +1,8 @@
+import "anvix/core";
+
+pub fn service(name: str, executable: str, options: core::ServiceOptions) -> core::ArtifactRule {
+    core::artifact_rule(name, core::provider_rule(.Service { name, target: .Executable(executable), options }))
+}
+pub fn deployment(name: str, spec: core::Deployment, options: core::ServiceOptions) -> core::ArtifactRule {
+    core::artifact_rule(name, core::provider_rule(.Service { name, target: .Deploy(spec), options }))
+}

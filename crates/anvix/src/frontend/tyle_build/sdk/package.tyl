@@ -1,0 +1,159 @@
+import "anvix/core";
+
+pub fn archive_file(path: str, source: core::Artifact) -> core::ArchiveFile {
+    core::ArchiveFile { path: path, source: core::artifact_label(source) }
+}
+pub fn archive_tree(name: str, out: str, format: core::ArchiveFormat, tree: core::Artifact, layout: ArchiveLayout = .{}) -> core::ArtifactRule {
+    archive_tree_with(name, out, format, tree, layout)
+}
+pub fn archive_tree_with(name: str, out: str, format: core::ArchiveFormat, tree: core::Artifact, layout: ArchiveLayout) -> core::ArtifactRule {
+    core::artifact_rule(name, core::Rule::Archive {
+        name: name, out: out, format: format, files: layout.files, tree: Option<str>::Some(core::artifact_label(tree)),
+        tree_prefix: layout.tree_prefix, prefix: layout.prefix,
+    })
+}
+
+pub struct ArchiveLayout {
+    pub files: Vec<core::ArchiveFile> = [], pub tree_prefix: Option<str> = .None, pub prefix: Option<str> = .None
+}
+pub fn archive_layout() -> ArchiveLayout {
+    ArchiveLayout {}
+}
+impl ArchiveLayout {
+    pub fn with_files(self, files: Vec<core::ArchiveFile>) -> ArchiveLayout {
+        ArchiveLayout { files, ..self }
+    }
+    pub fn with_tree_prefix(self, prefix: str) -> ArchiveLayout {
+        ArchiveLayout { tree_prefix: Option<str>::Some(prefix), ..self }
+    }
+    pub fn with_prefix(self, prefix: str) -> ArchiveLayout {
+        ArchiveLayout { prefix: Option<str>::Some(prefix), ..self }
+    }
+}
+
+pub struct DebMetadata {
+    pub package: str, pub version: str, pub maintainer: str, pub description: str, pub depends: Vec<str> = []
+}
+pub fn deb_metadata(package: str, version: str, maintainer: str, description: str) -> DebMetadata {
+    DebMetadata { package, version, maintainer, description }
+}
+impl DebMetadata {
+    pub fn with_depends(self, deps: Vec<str>) -> DebMetadata {
+        DebMetadata { depends: deps, ..self }
+    }
+}
+pub struct DebLayout { pub files: Vec<core::ArchiveFile> = [], pub tree_prefix: Option<str> = .None }
+pub fn deb_layout() -> DebLayout {
+    DebLayout {}
+}
+impl DebLayout {
+    pub fn with_files(self, files: Vec<core::ArchiveFile>) -> DebLayout {
+        DebLayout { files, ..self }
+    }
+    pub fn with_tree_prefix(self, prefix: str) -> DebLayout {
+        DebLayout { tree_prefix: Option<str>::Some(prefix), ..self }
+    }
+}
+pub fn deb_tree(name: str, out: str, tree: core::Artifact, metadata: DebMetadata, layout: DebLayout = .{}) -> core::ArtifactRule {
+    deb_tree_with(name, out, tree, metadata, layout)
+}
+pub fn deb_tree_with(name: str, out: str, tree: core::Artifact, metadata: DebMetadata, layout: DebLayout) -> core::ArtifactRule {
+    core::artifact_rule(name, core::Rule::Deb {
+        name: name, out: out, files: layout.files, tree: Option<str>::Some(core::artifact_label(tree)), tree_prefix: layout.tree_prefix,
+        package: metadata.package, version: metadata.version, maintainer: metadata.maintainer,
+        description: metadata.description, depends: metadata.depends,
+    })
+}
+
+pub fn library_bundle(id: str, value: core::Artifact, patterns: Vec<str>) -> core::LibraryBundle {
+    core::LibraryBundle { id: id, sdk: core::artifact_label(value), directory: Option<str>::None, patterns: patterns, required: false }
+}
+pub struct LinuxAppOptions {
+    pub bundle: Vec<core::LibraryBundle> = [], pub system: Vec<str> = [], pub exclude: Vec<str> = [], pub strict: bool = true,
+    pub patchelf: Option<core::Artifact> = .None, pub max_glibc: Option<str> = .None
+}
+pub fn linux_app_options() -> LinuxAppOptions {
+    LinuxAppOptions {}
+}
+impl LinuxAppOptions {
+    pub fn with_libraries(self, bundle: Vec<core::LibraryBundle>, system: Vec<str>, exclude: Vec<str>) -> LinuxAppOptions {
+        LinuxAppOptions { bundle, system, exclude, ..self }
+    }
+    pub fn without_strict_libraries(self) -> LinuxAppOptions {
+        LinuxAppOptions { strict: false, ..self }
+    }
+    pub fn with_relocation(self, patch: core::Artifact, glibc: str) -> LinuxAppOptions {
+        LinuxAppOptions { patchelf: Option<core::Artifact>::Some(patch), max_glibc: Option<str>::Some(glibc), ..self }
+    }
+}
+pub fn linux_app(name: str, binary: core::Artifact, executable: str, options: LinuxAppOptions = .{}) -> core::ArtifactRule {
+    linux_app_with(name, binary, executable, options)
+}
+pub fn linux_app_with(name: str, binary: core::Artifact, executable: str, options: LinuxAppOptions) -> core::ArtifactRule {
+    let patch = options.patchelf.map(core::artifact_label);
+    core::artifact_rule(name, core::Rule::LinuxApp { name: name, binary: core::artifact_label(binary), executable: executable,
+        bundle: options.bundle, system: options.system, exclude: options.exclude, strict: options.strict,
+        patchelf: patch, max_glibc: options.max_glibc })
+}
+
+pub struct PackageLayout {
+    pub files: Vec<core::ArchiveFile> = [], pub tree: Option<core::Artifact> = .None, pub tree_prefix: Option<str> = .None
+}
+pub fn nsis(name: str, out: str, script: str, layout: PackageLayout, defines: Vec<core::EnvVar> = []) -> core::ArtifactRule {
+    core::artifact_rule(name, core::provider_rule(.Distribution(.Nsis {
+        name, out, script, defines, files: layout.files, tree: layout.tree.map(core::artifact_label), tree_prefix: layout.tree_prefix,
+    })))
+}
+pub fn desktop_package(name: str, out: str, kind: core::DesktopPackage, layout: PackageLayout) -> core::ArtifactRule {
+    core::artifact_rule(name, core::provider_rule(.Distribution(.Desktop {
+        name, out, kind, files: layout.files, tree: layout.tree.map(core::artifact_label), tree_prefix: layout.tree_prefix,
+    })))
+}
+pub fn sign_file(name: str, out: str, source: core::Artifact, signer: core::Signer) -> core::ArtifactRule {
+    core::artifact_rule(name, core::provider_rule(.Distribution(.Sign {
+        name, out, source: core::artifact_label(source), signer, bundle: .None,
+    })))
+}
+pub struct MacBundleRule { pub product: str, pub artifact: core::Artifact, pub rule: core::Rule }
+pub fn mac_bundle(name: str, app: core::MacApp, layout: PackageLayout) -> MacBundleRule {
+    let item = desktop_package(name, "bundle/.ready", .MacBundle(app), layout);
+    MacBundleRule { product: app.product, artifact: item.artifact, rule: item.rule }
+}
+pub fn sign_bundle(name: str, bundle: MacBundleRule, signer: core::CodeSign) -> MacBundleRule {
+    let item = core::provider_rule(.Distribution(.Sign {
+        name, out: "bundle/.ready", source: core::artifact_label(bundle.artifact), signer: .Codesign(signer), bundle: .Some(bundle.product),
+    }));
+    MacBundleRule { product: bundle.product, artifact: .Local(name), rule: item }
+}
+pub fn bundle_dmg(name: str, out: str, bundle: MacBundleRule) -> core::ArtifactRule {
+    desktop_package(name, out, .BundleDmg(bundle.product), .{tree: .Some(bundle.artifact)})
+}
+
+pub fn app_tree(name: str, binary: core::Artifact, executable: str, platform: core::AppPlatform, libraries: core::AppLibraries = .{}) -> core::ArtifactRule {
+    core::artifact_rule(name, core::provider_rule(.App { name, binary, executable, platform, libraries }))
+}
+
+pub enum StripProvider { Gnu, Llvm }
+pub enum StripMode { Debug, Unneeded, All }
+pub struct StripOptions {
+    pub provider: StripProvider,
+    pub mode: StripMode,
+    pub tool: Option<str> = .None,
+    pub visibility: Option<Vec<str>> = .None,
+    pub package: bool = false,
+}
+
+pub fn strip(name: str, binary: core::Artifact, out: str, options: StripOptions) -> core::ArtifactRule {
+    let program = match options.provider {
+        .Gnu => "strip",
+        .Llvm => "llvm-strip",
+    };
+    let flag = match options.mode {
+        .Debug => "--strip-debug",
+        .Unneeded => "--strip-unneeded",
+        .All => "--strip-all",
+    };
+    core::gen_rule(name, options.tool.unwrap_or(program), out,
+        [core::arg(flag), core::arg("-o"), core::output_arg(), core::arg("--"), core::input(binary)],
+        options: .{ inputs: .{ visibility: options.visibility }, package: options.package })
+}
