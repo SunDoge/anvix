@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2](https://github.com/SunDoge/anvix/compare/v0.5.1...v0.5.2) - 2026-12-25
+
+### Fixed
+
+- *(platform)* propagate child directory errors with jwalk 0.9
+
+### Other
+
+- update Cargo.lock dependencies
+- Merge pull request #29 from SunDoge/dependabot/cargo/windows-sys-0.101.0
+- Merge pull request #28 from SunDoge/dependabot/cargo/jwalk-0.9.0
+- *(deps)* bump windows-sys from 0.61.2 to 0.101.0
+- *(deps)* bump jwalk from 0.8.1 to 0.9.0
+- *(deps)* bump the rust-dependencies group across 1 directory with 13 updates
+
 ## [0.5.1](https://github.com/SunDoge/anvix/compare/v0.5.0...v0.5.1) - 2026-12-25
 
 ### Added
