@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1](https://github.com/SunDoge/anvix/compare/v0.5.0...v0.5.1) - 2026-12-25
+
+### Added
+
+- *(package)* cross-package NSIS installers, validate Windows paths and index DLLs
+- *(inspect)* report ELF sizes, compare baselines and trace LLD retention chains
+- *(tyle)* enable incremental checks, trace compiler reuse and add bundle rules
+- *(tyle)* expose the Tyle formatter and language server through the CLI
+- *(tyle)* default repository builds and CI to Tyle and migrate examples
+- *(package)* add explicit GNU and LLVM strip rules for TypeScript and Tyle
+
+### Fixed
+
+- *(platform)* expand command path placeholders with host separators
+- *(platform)* resolve Windows tools and normalize host paths across builds
+
+### Other
+
+- Merge pull request #26 from SunDoge/dependabot/cargo/ruzstd-0.9.1
+- *(deps)* bump ruzstd from 0.8.3 to 0.9.1
+
 ## [0.5.0](https://github.com/SunDoge/anvix/compare/v0.4.0...v0.5.0) - 2026-12-20
 
 ### Added
