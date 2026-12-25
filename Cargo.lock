@@ -1380,7 +1380,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3163,7 +3163,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3593,7 +3593,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3651,7 +3651,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4232,7 +4232,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4946,7 +4946,7 @@ checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 [[package]]
 name = "tyle"
 version = "0.4.0"
-source = "git+https://github.com/SunDoge/tyle.git?branch=main#582dc2ddde44111e981428a77e89f8283454e2ab"
+source = "git+https://github.com/SunDoge/tyle.git?branch=main#73497d7b7a5a4d3aded170cb151f5b82b5f03d88"
 dependencies = [
  "snafu",
  "tyle-compiler",
@@ -4957,7 +4957,7 @@ dependencies = [
 [[package]]
 name = "tyle-analysis"
 version = "0.4.0"
-source = "git+https://github.com/SunDoge/tyle.git?branch=main#582dc2ddde44111e981428a77e89f8283454e2ab"
+source = "git+https://github.com/SunDoge/tyle.git?branch=main#73497d7b7a5a4d3aded170cb151f5b82b5f03d88"
 dependencies = [
  "petgraph",
  "tyle-compiler",
@@ -4967,7 +4967,7 @@ dependencies = [
 [[package]]
 name = "tyle-build"
 version = "0.4.0"
-source = "git+https://github.com/SunDoge/tyle.git?branch=main#582dc2ddde44111e981428a77e89f8283454e2ab"
+source = "git+https://github.com/SunDoge/tyle.git?branch=main#73497d7b7a5a4d3aded170cb151f5b82b5f03d88"
 dependencies = [
  "serde",
  "serde_json",
@@ -4979,7 +4979,7 @@ dependencies = [
 [[package]]
 name = "tyle-cli"
 version = "0.4.0"
-source = "git+https://github.com/SunDoge/tyle.git?branch=main#582dc2ddde44111e981428a77e89f8283454e2ab"
+source = "git+https://github.com/SunDoge/tyle.git?branch=main#73497d7b7a5a4d3aded170cb151f5b82b5f03d88"
 dependencies = [
  "codespan-reporting",
  "serde",
@@ -4995,9 +4995,11 @@ dependencies = [
 [[package]]
 name = "tyle-compiler"
 version = "0.4.0"
-source = "git+https://github.com/SunDoge/tyle.git?branch=main#582dc2ddde44111e981428a77e89f8283454e2ab"
+source = "git+https://github.com/SunDoge/tyle.git?branch=main#73497d7b7a5a4d3aded170cb151f5b82b5f03d88"
 dependencies = [
  "bumpalo",
+ "fixedbitset",
+ "petgraph",
  "postcard",
  "serde",
  "serde_json",
@@ -5009,7 +5011,7 @@ dependencies = [
 [[package]]
 name = "tyle-ir"
 version = "0.4.0"
-source = "git+https://github.com/SunDoge/tyle.git?branch=main#582dc2ddde44111e981428a77e89f8283454e2ab"
+source = "git+https://github.com/SunDoge/tyle.git?branch=main#73497d7b7a5a4d3aded170cb151f5b82b5f03d88"
 dependencies = [
  "arrayvec",
  "postcard",
@@ -5020,7 +5022,7 @@ dependencies = [
 [[package]]
 name = "tyle-macros"
 version = "0.4.0"
-source = "git+https://github.com/SunDoge/tyle.git?branch=main#582dc2ddde44111e981428a77e89f8283454e2ab"
+source = "git+https://github.com/SunDoge/tyle.git?branch=main#73497d7b7a5a4d3aded170cb151f5b82b5f03d88"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5031,7 +5033,7 @@ dependencies = [
 [[package]]
 name = "tyle-vm"
 version = "0.4.0"
-source = "git+https://github.com/SunDoge/tyle.git?branch=main#582dc2ddde44111e981428a77e89f8283454e2ab"
+source = "git+https://github.com/SunDoge/tyle.git?branch=main#73497d7b7a5a4d3aded170cb151f5b82b5f03d88"
 dependencies = [
  "arrayvec",
  "snafu",
@@ -5367,7 +5369,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
