@@ -5,7 +5,7 @@ default-members = ["crates/anvix"]
 exclude = ["examples/player", "examples/score", "repos/tyle"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.5.1"
 license = "Apache-2.0"
 edition = "2024"
 
