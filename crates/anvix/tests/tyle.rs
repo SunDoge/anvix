@@ -1371,3 +1371,54 @@ nsis({name:"setup",out:"Demo Setup.exe",script:"installer.nsi",files:{"Demo App.
     assert_eq!(spec["format"], "nsis");
     assert_eq!(spec["defines"]["TITLE"], "My App");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn editing_one_package_does_not_evict_an_unrelated_daemon_graph() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for pkg in ["cold", "hot"] {
+        fs::create_dir(dir.join(pkg)).unwrap();
+    }
+    let write = |pkg: &str, text: &str| {
+        fs::write(
+            dir.join(pkg).join("BUILD.tyl"),
+            format!(
+                r#"import "anvix/core";
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {{
+    [core::write_file("data", "data.txt", "{text}").rule]
+}}"#
+            ),
+        )
+        .unwrap();
+        // Keep the source ctime outside the daemon's current filesystem tick.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    };
+    let build = |pkg: &str| {
+        let result = Command::new(env!("CARGO_BIN_EXE_anvix"))
+            .current_dir(dir)
+            .env("ANVIX_TRACE", "1")
+            .env_remove("ANVIX_CACHE_URL")
+            .args(["build", "--daemon", &format!("//{pkg}:data")])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let output = String::from_utf8(result.stdout).unwrap();
+        fs::read_to_string(output.trim().split_once(' ').unwrap().1).unwrap()
+    };
+    write("cold", "stable");
+    write("hot", "a");
+    assert_eq!(build("cold"), "stable");
+    for value in ["a", "b", "c", "d", "e"] {
+        write("hot", value);
+        assert_eq!(build("hot"), value);
+    }
+    assert_eq!(build("cold"), "stable");
+    let trace = cli(dir, &["trace", "json"], true);
+    cli(dir, &["daemon", "stop"], true);
+    assert!(trace.contains("graph reuse"), "{trace}");
+}

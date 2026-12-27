@@ -1044,28 +1044,30 @@ impl Engine {
 
         // Dynamic actions must validate their own depfiles or invoke the
         // underlying tool, even if every declared input is unchanged.
-        cache::begin_verification();
-        // Even a small graph can have several independent SDK trees with
-        // thousands of files. Let the shared pool split their verification.
-        let dynamic = nodes
+        // Keep verification parallel even when only a few large SDK trees need checking.
+        let (dynamic, verified): (Vec<_>, Vec<_>) = nodes
             .into_par_iter()
-            .filter(|(name, r)| {
-                !r.after.is_empty()
-                    || r.kind.is_signing()
-                    || matches!(&r.kind, Kind::Genrule {out,..} if cache::dirty(name,out))
-                    || matches!(r.kind, Kind::Filegroup)
-                    || r.kind.cc().is_some()
-                    || r.kind.cargo().is_some()
-                    || matches!(
-                        r.kind,
-                        Kind::UvWheel(_)
-                            | Kind::UvSync(_)
-                            | Kind::JsTask(_)
-                            | Kind::ToolBuild { .. }
-                    )
+            .filter_map(|(name, r)| {
+                use rayon::iter::Either;
+                match &r.kind {
+                    _ if !r.after.is_empty() || r.kind.is_signing() => {}
+                    Kind::Genrule { out, .. } => {
+                        if let Some(hit) = cache::verify_generated(name, out) {
+                            return Some(Either::Right((name.clone(), hit)));
+                        }
+                    }
+                    Kind::Filegroup
+                    | Kind::UvWheel(_)
+                    | Kind::UvSync(_)
+                    | Kind::JsTask(_)
+                    | Kind::ToolBuild { .. } => {}
+                    kind if kind.cc().is_some() || kind.cargo().is_some() => {}
+                    _ => return None,
+                }
+                Some(Either::Left(Build(labels.id(name))))
             })
-            .map(|(n, _)| Build(labels.id(n)))
-            .collect::<Vec<_>>();
+            .partition_map(std::convert::identity);
+        cache::begin_execution(verified);
         let mut pending = Vec::new();
         if prior_products.is_some() && (!dirty.is_empty() || !dynamic.is_empty()) {
             dirty.extend(dynamic.iter().map(|b| graph.id(labels.name(b.0))));

@@ -1,6 +1,6 @@
 //! Select changed roots before execution, retaining their full dependency closure.
 use super::*;
-use graph::{Graph, Kind, Rule, package};
+use graph::{Declarations, Graph, Kind, package};
 use std::collections::{BTreeSet, VecDeque};
 
 #[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -56,7 +56,7 @@ impl Scope {
     pub fn active(&self) -> bool {
         self.filter.is_some() || self.since.is_some()
     }
-    pub fn filter(&self, roots: &mut Vec<String>, rules: &BTreeMap<String, Rule>) -> Result<()> {
+    pub fn filter(&self, roots: &mut Vec<String>, rules: &Declarations) -> Result<()> {
         if let Some(pattern) = &self.filter {
             let p = platform::patterns::Patterns::names(std::slice::from_ref(pattern), true)?;
             roots.retain(|n| match rules.get(n).map(|r| &r.kind) {
@@ -86,7 +86,7 @@ fn closure<T: Ord + Clone>(
     selected
 }
 
-pub fn select(base: &str, graph: &mut Graph, rules: &BTreeMap<String, Rule>) -> Result<()> {
+pub fn select(base: &str, graph: &mut Graph, rules: &Declarations) -> Result<()> {
     let changes = changed(base)?;
     let root = env::current_dir()?;
     let mut js = BTreeMap::new();

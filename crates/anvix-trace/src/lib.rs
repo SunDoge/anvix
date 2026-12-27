@@ -160,8 +160,11 @@ pub fn init() {
                     filter_fn(|m| !matches!(m.target(), TARGET | progress::TARGET)).and(filter),
                 )
         });
-    let builds = enabled()
-        .then(|| BuildTrace.with_filter(filter_fn(|m| m.target() == TARGET && m.is_span())));
+    let builds = enabled().then(|| {
+        BuildTrace.with_filter(filter_fn(|m| {
+            m.target() == TARGET && (m.is_span() || m.name() == "cache_reuse")
+        }))
+    });
     let progress = progress::Progress.with_filter(filter_fn(|m| m.target() == progress::TARGET));
     tracing_subscriber::registry()
         .with(builds)
@@ -218,15 +221,60 @@ impl Visit for Slice {
     fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
 }
 
+// The verification span already measures the work. A later DICE reuse is a
+// decision with no additional duration, so it needs no registry span or updates.
+pub fn cache_reuse(name: &str, key: &str, restored: bool) {
+    let outcome = if restored { "restore" } else { "hit" };
+    tracing::trace!(name: "cache_reuse", target: TARGET, parent: None, cat = "cache", name, key, outcome);
+}
+
+fn record_slice(slice: Slice, dur: u64) {
+    let pid = std::process::id();
+    let tid = THREAD.with(|tid| *tid);
+    let mut guard = RECORD.lock().unwrap();
+    let Some((start, report)) = guard.as_mut() else {
+        return;
+    };
+    let Some(offset) = slice.begin.checked_duration_since(*start) else {
+        return;
+    };
+    if report.events.len() >= MAX_EVENTS {
+        report.anvix.dropped += 1;
+        return;
+    }
+    report.events.push(Event {
+        ph: 'X',
+        pid,
+        tid,
+        ts: offset.as_micros() as u64,
+        dur,
+        cat: slice.cat,
+        name: slice.name,
+        args: slice.args,
+    });
+}
+
+impl Slice {
+    fn new() -> Self {
+        Self {
+            begin: Instant::now(),
+            cat: String::new(),
+            name: String::new(),
+            args: Args::default(),
+        }
+    }
+}
+
 impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for BuildTrace {
+    fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+        let mut slice = Slice::new();
+        event.record(&mut slice);
+        record_slice(slice, 0);
+    }
+
     fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, S>) {
         if let Some(span) = ctx.span(id) {
-            let mut slice = Slice {
-                begin: Instant::now(),
-                cat: String::new(),
-                name: String::new(),
-                args: Args::default(),
-            };
+            let mut slice = Slice::new();
             attrs.record(&mut slice);
             span.extensions_mut().insert(slice);
         }
@@ -246,27 +294,7 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for BuildTrace {
             return;
         };
         let dur = slice.begin.elapsed().as_micros() as u64;
-        let mut guard = RECORD.lock().unwrap();
-        let Some((start, report)) = guard.as_mut() else {
-            return;
-        };
-        let Some(offset) = slice.begin.checked_duration_since(*start) else {
-            return;
-        };
-        if report.events.len() >= MAX_EVENTS {
-            report.anvix.dropped += 1;
-            return;
-        }
-        report.events.push(Event {
-            ph: 'X',
-            pid: std::process::id(),
-            tid: THREAD.with(|tid| *tid),
-            ts: offset.as_micros() as u64,
-            dur,
-            cat: slice.cat,
-            name: slice.name,
-            args: slice.args,
-        });
+        record_slice(slice, dur);
     }
 }
 
@@ -408,7 +436,11 @@ fn save(mut report: Report) -> Result<()> {
         .events
         .sort_by_key(|e| (e.ts, std::cmp::Reverse(e.dur)));
     let mut f = tempfile::NamedTempFile::new_in(DIR)?;
-    f.write_all(&serde_json::to_vec(&report)?)?;
+    {
+        let mut writer = io::BufWriter::with_capacity(64 * 1024, &mut f);
+        serde_json::to_writer(&mut writer, &report)?;
+        writer.flush()?;
+    }
     f.persist_noclobber(path(&report.anvix.id))?;
     for id in history()?.iter().skip(KEEP) {
         let _ = fs::remove_file(path(id));

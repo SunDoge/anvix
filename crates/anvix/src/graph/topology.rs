@@ -66,7 +66,17 @@ impl Graph {
         for node in order.into_iter().rev() {
             let name = self.label(node);
             let rule = &self.nodes[node.index()];
-            for dependency in self.edges.neighbors(node) {
+            // Outgoing neighbors are deps followed by after in declaration order.
+            // Check overlaps once, even for targets with thousands of prerequisites.
+            if !rule.after.is_empty() && !rule.deps.is_empty() {
+                let after: HashSet<_> = rule.after.iter().collect();
+                if let Some(dep) = rule.deps.iter().find(|dep| after.contains(dep)) {
+                    bail!(
+                        "{name}: {dep} cannot be both an artifact and an order-only prerequisite"
+                    );
+                }
+            }
+            for (position, dependency) in self.edges.neighbors(node).enumerate() {
                 let dep = self.label(dependency);
                 self.nodes[dependency.index()].check_visible(dep, name)?;
                 let actual = &self.nodes[self.actuals[dependency.index()].index()].kind;
@@ -74,11 +84,7 @@ impl Graph {
                     !matches!(actual, Kind::ConfigSetting { .. }),
                     "{dep} is a configuration condition, not an artifact"
                 );
-                if rule.after.iter().any(|label| label == dep) {
-                    ensure!(
-                        !rule.deps.iter().any(|label| label == dep),
-                        "{name}: {dep} cannot be both an artifact and an order-only prerequisite"
-                    );
+                if position >= rule.deps.len() {
                     ensure!(
                         matches!(actual, Kind::ToolBuild { out: None, .. }),
                         "{name}: after requires a toolBuild without out, got {dep}"

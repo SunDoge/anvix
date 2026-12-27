@@ -337,6 +337,17 @@ impl StringPool {
     }
 }
 
+// Sorted canonical labels allow package scans without visiting siblings.
+pub(crate) type Declarations = BTreeMap<String, Arc<Rule>>;
+
+fn package_rules<'a>(
+    rules: &'a Declarations,
+    pkg: &str,
+) -> std::collections::btree_map::Range<'a, String, Arc<Rule>> {
+    // ':' and ';' are consecutive bytes. Only //pkg:<name> falls in this range.
+    rules.range(format!("//{pkg}:")..format!("//{pkg};"))
+}
+
 struct Loader<'a> {
     pool: StringPool,
     scripts: std::rc::Rc<frontend::Scripts>,
@@ -345,7 +356,7 @@ struct Loader<'a> {
     release: bool,
     cross: Option<&'a Cross>,
     packages: BTreeSet<String>,
-    declarations: BTreeMap<String, Rule>,
+    declarations: Declarations,
     graph: Graph,
 }
 
@@ -388,30 +399,35 @@ impl Loader<'_> {
             &mut self.graph.uv_packages,
             &self.graph.workspace,
         )?;
-        let mut expanded = vec![];
-        for rule in rules {
-            if let Kind::JsWorkspace(config) = rule.kind {
-                if config.project {
-                    ensure!(
-                        self.graph.workspace.toolchains.contains_key("bun"),
-                        "bun.project() requires a bun toolchain in WORKSPACE.ts or WORKSPACE.tyl"
-                    );
-                } else {
-                    ensure!(
-                        pkg.is_empty(),
-                        "declare jsWorkspace in the root BUILD.ts or BUILD.tyl"
-                    );
-                }
-                for mut task in js::expand(config, pkg)? {
-                    if task.visibility.is_none() {
-                        task.visibility.clone_from(&rule.visibility);
+        let expanded = if rules.iter().any(|r| matches!(r.kind, Kind::JsWorkspace(_))) {
+            let mut expanded = vec![];
+            for rule in rules {
+                if let Kind::JsWorkspace(config) = rule.kind {
+                    if config.project {
+                        ensure!(
+                            self.graph.workspace.toolchains.contains_key("bun"),
+                            "bun.project() requires a bun toolchain in WORKSPACE.ts or WORKSPACE.tyl"
+                        );
+                    } else {
+                        ensure!(
+                            pkg.is_empty(),
+                            "declare jsWorkspace in the root BUILD.ts or BUILD.tyl"
+                        );
                     }
-                    expanded.push(task);
+                    for mut task in js::expand(config, pkg)? {
+                        if task.visibility.is_none() {
+                            task.visibility.clone_from(&rule.visibility);
+                        }
+                        expanded.push(task);
+                    }
+                } else {
+                    expanded.push(rule);
                 }
-            } else {
-                expanded.push(rule);
             }
-        }
+            expanded
+        } else {
+            rules
+        };
         for mut rule in expanded {
             let pkg = match &rule.kind {
                 Kind::JsTask(s) => s.dir.as_str(),
@@ -513,7 +529,9 @@ impl Loader<'_> {
                 );
             }
             ensure!(
-                self.declarations.insert(name.clone(), rule).is_none(),
+                self.declarations
+                    .insert(name.clone(), Arc::new(rule))
+                    .is_none(),
                 "duplicate target {name}"
             );
         }
@@ -562,11 +580,9 @@ impl Loader<'_> {
 
     // Resolve a package together so several binaries share one metadata call.
     fn resolve_cargo(&mut self, pkg: &str) -> Result<()> {
-        let rules = self
-            .declarations
-            .iter()
-            .filter(|(name, rule)| package(name) == pkg && rule.kind.cargo().is_some())
-            .map(|(_, rule)| rule.clone())
+        let rules = package_rules(&self.declarations, pkg)
+            .filter(|(_, rule)| rule.kind.cargo().is_some())
+            .map(|(_, rule)| Rule::clone(rule))
             .collect();
         for rule in cargo::expand(
             Path::new(pkg),
@@ -575,33 +591,33 @@ impl Loader<'_> {
             &self.graph.workspace,
         )? {
             self.declarations
-                .insert(label(pkg, &format!(":{}", rule.name))?, rule);
+                .insert(label(pkg, &format!(":{}", rule.name))?, Arc::new(rule));
         }
         Ok(())
     }
 
     fn load_reachable(&mut self) -> Result<()> {
+        self.graph.nodes.reserve(self.graph.roots.len());
         let mut pending: Vec<_> = self.graph.roots.iter().rev().cloned().collect();
         while let Some(label) = pending.pop() {
             let name = label.as_str();
             if self.graph.nodes.contains_key(name) {
                 continue;
             }
-            if !self.declarations.contains_key(name) {
+            let mut declaration = self.declarations.get(name);
+            if declaration.is_none() {
                 self.load(package(name))?;
+                declaration = self.declarations.get(name);
             }
             if self.defer_cargo
-                && self
-                    .declarations
-                    .get(name)
+                && declaration
                     .and_then(|r| r.kind.cargo())
                     .is_some_and(|o| o.package_id.is_empty())
             {
                 self.resolve_cargo(package(name))?;
+                declaration = self.declarations.get(name);
             }
-            let mut rule = self
-                .declarations
-                .get(name)
+            let mut rule = declaration
                 .with_context(|| format!("unknown target {name}"))?
                 .clone();
             let zig = if let Some(cc) = rule.kind.cc() {
@@ -636,25 +652,28 @@ impl Loader<'_> {
                 }
                 let cross = Cross::new(target, true, glibc.or(requested))?;
                 cross.validate("build")?;
-                cross.configure(name, &mut rule)?;
+                cross.configure(name, Arc::make_mut(&mut rule))?;
             } else if let Some(cross) = self.cross {
                 ensure!(
                     !matches!(rule.kind, Kind::JsTask(_)),
                     "{name}: JS tasks do not support --target"
                 );
-                cross.configure(name, &mut rule)?;
+                cross.configure(name, Arc::make_mut(&mut rule))?;
                 if let Kind::Genrule { tool, .. }
                 | Kind::ToolBuild { tool, .. }
                 | Kind::CommandRun { tool, .. }
                 | Kind::CommandTest { tool, .. } = &rule.kind
                     && let Some(i) = engine::tool_index(tool)
                 {
-                    let dep = rule.deps.get_mut(i).context("missing tool dependency")?;
+                    let dep = Arc::make_mut(&mut rule)
+                        .deps
+                        .get_mut(i)
+                        .context("missing tool dependency")?;
                     *dep = self.host_tool(dep)?;
                 }
             }
             pending.extend(rule.deps.iter().chain(&rule.after).rev().cloned());
-            self.graph.nodes.insert(label, Arc::new(rule));
+            self.graph.nodes.insert(label, rule);
         }
         self.graph.nodes.sort_keys();
         self.graph.index_dependencies()
@@ -826,14 +845,18 @@ impl Graph {
                     .or_else(|| pkg.is_empty().then_some(""))
                     .context("expected //package:all")?;
                 label(pkg, ":all")?;
-                if !loader
-                    .declarations
-                    .iter()
-                    .any(|(n, r)| package(n) == pkg && matches!(r.kind, Kind::JsTask(_)))
+                if !package_rules(&loader.declarations, pkg)
+                    .any(|(_, r)| matches!(r.kind, Kind::JsTask(_)))
                 {
                     loader.load(pkg)?;
                 }
-                for (name, rule) in &loader.declarations {
+                // Root :all also selects tasks from a JS workspace's member packages.
+                let candidates = if pkg.is_empty() {
+                    loader.declarations.range::<String, _>(..)
+                } else {
+                    package_rules(&loader.declarations, pkg)
+                };
+                for (name, rule) in candidates {
                     if defaults && rule.kind.cargo().is_some_and(|o| o.non_default) {
                         continue;
                     }
@@ -916,18 +939,19 @@ impl Graph {
                 }
             } else {
                 let target = label("", request)?;
-                let group = loader
-                    .declarations
-                    .iter()
-                    .filter(|(_, r)| {
-                        matches!(r.kind, Kind::JsTask(_)) && target == format!("//:{}", r.name)
-                    })
-                    .map(|(n, _)| n.clone())
-                    .collect::<Vec<_>>();
-                if group.is_empty() || loader.declarations.contains_key(&target) {
+                if let Some(task) = target.strip_prefix("//:")
+                    && !loader.declarations.contains_key(&target)
+                {
+                    loader.graph.roots.extend(
+                        loader
+                            .declarations
+                            .iter()
+                            .filter(|(_, r)| matches!(r.kind, Kind::JsTask(_)) && r.name == task)
+                            .map(|(name, _)| name.clone()),
+                    );
+                }
+                if start == loader.graph.roots.len() {
                     loader.graph.roots.push(target);
-                } else {
-                    loader.graph.roots.extend(group);
                 }
             }
             if let Some(operand) = operands.get(i) {
@@ -939,8 +963,15 @@ impl Graph {
                     .extend_from_slice(&loader.graph.roots[start..]);
             }
         }
-        let mut seen = BTreeSet::new();
-        loader.graph.roots.retain(|name| seen.insert(name.clone()));
+        // Recursive requests normally produce sorted labels already. Preserve
+        // user order for overlapping explicit requests and JS task groups.
+        let roots = &mut loader.graph.roots;
+        if roots.is_sorted() {
+            roots.dedup();
+        } else {
+            let mut seen = HashSet::with_capacity(roots.len());
+            roots.retain(|name| seen.insert(name.clone()));
+        }
         ensure!(!loader.graph.roots.is_empty(), "no matching targets");
         scope.filter(&mut loader.graph.roots, &loader.declarations)?;
         if op == "inspect" {
@@ -949,14 +980,8 @@ impl Graph {
             if !loader.declarations.contains_key(&root) {
                 loader.load(package(&root))?;
             }
-            let apps: Vec<_> = loader
-                .declarations
-                .iter()
-                .filter(|(label, r)| {
-                    package(label) == package(&root)
-                        && r.kind.is_app()
-                        && r.deps.first() == Some(&root)
-                })
+            let apps: Vec<_> = package_rules(&loader.declarations, package(&root))
+                .filter(|(_, r)| r.kind.is_app() && r.deps.first() == Some(&root))
                 .map(|(label, _)| label.clone())
                 .collect();
             ensure!(
@@ -1019,18 +1044,22 @@ impl Graph {
             &loader.packages,
             requests.iter().any(|r| r == "//..."),
         );
+        // Release unselected rules and restore unique ownership before source resolution.
+        drop(loader.declarations);
+        drop(loader.pool);
         loader
             .graph
             .workspace
             .resolve_sources(&mut loader.graph.nodes, loader.fetch_sources)?;
         if matches!(op, "run" | "test") {
-            let mut seen = BTreeSet::new();
+            let mut seen = HashSet::new();
             loader.graph.roots = loader
                 .graph
                 .roots
                 .iter()
-                .map(|name| loader.graph.actual(name).to_owned())
-                .filter(|name| seen.insert(name.clone()))
+                .map(|name| loader.graph.actual(name))
+                .filter(|name| seen.insert(*name))
+                .map(str::to_owned)
                 .collect();
         }
         if let Some(checked) = &loader.scripts.checked {

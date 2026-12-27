@@ -8,5 +8,5 @@
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true
   },
-  "include": ["measure.ts", "tyle.ts"]
+  "include": ["measure.ts", "tyle.ts", "graph.ts"]
 }

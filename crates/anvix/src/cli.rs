@@ -630,17 +630,20 @@ impl From<Actions> for ActionFields {
 }
 
 type Index = BTreeMap<String, Actions>;
-fn labels(dir: &Path) -> Index {
+fn index_bytes(dir: &Path) -> Option<Vec<u8>> {
     let path = dir.join(INDEX);
     if !path
         .symlink_metadata()
         .is_ok_and(|m| m.is_file() && m.len() <= 16 * 1024 * 1024)
     {
-        return Index::new();
+        return None;
     }
-    let mut index: Index = fs::read(path)
-        .ok()
-        .and_then(|data| anvix_cache::decode(&data).ok())
+    fs::read(path).ok()
+}
+
+fn decode_labels(bytes: Option<&[u8]>) -> Index {
+    let mut index: Index = bytes
+        .and_then(|data| anvix_cache::decode(data).ok())
         .unwrap_or_default();
     index.retain(|label, _| label.starts_with("//") && crate::graph::label("", label).is_ok());
     index
@@ -648,31 +651,51 @@ fn labels(dir: &Path) -> Index {
 
 pub fn index(
     graph: &crate::graph::Graph,
-    rules: &BTreeMap<String, crate::graph::Rule>,
+    rules: &crate::graph::Declarations,
     packages: &BTreeSet<String>,
     full: bool,
 ) -> std::io::Result<()> {
-    let old = labels(Path::new("."));
-    let mut names = Index::new();
-    if !full {
-        for (label, actions) in &old {
-            if !packages.contains(crate::graph::package(label)) {
-                names.insert(label.clone(), *actions);
+    let old = index_bytes(Path::new("."));
+    // Postcard encodes a map as a length and a sequence of key/value pairs.
+    // Borrow the sorted declarations and compare bytes before decoding an old index.
+    let mut names: Vec<_> = rules
+        .iter()
+        .map(|(label, rule)| {
+            let rule = if matches!(rule.kind, crate::graph::Kind::Alias)
+                && graph.nodes.contains_key(label)
+            {
+                &graph.nodes[graph.actual(label)]
+            } else {
+                rule
+            };
+            (label.as_str(), actions(rule))
+        })
+        .collect();
+    let mut bytes = postcard::to_stdvec(&names).map_err(std::io::Error::other)?;
+    if old.as_deref() == Some(bytes.as_slice()) {
+        return Ok(());
+    }
+    if !full && old.is_some() {
+        let previous = decode_labels(old.as_deref());
+        let count = names.len();
+        names.extend(
+            previous
+                .iter()
+                .filter(|(label, _)| {
+                    !packages.contains(crate::graph::package(label)) && !rules.contains_key(*label)
+                })
+                .map(|(label, flags)| (label.as_str(), *flags)),
+        );
+        if names.len() != count {
+            names.sort_unstable_by_key(|&(label, _)| label);
+            bytes = postcard::to_stdvec(&names).map_err(std::io::Error::other)?;
+            if old.as_deref() == Some(bytes.as_slice()) {
+                return Ok(());
             }
         }
     }
-    for (label, rule) in rules {
-        if matches!(rule.kind, crate::graph::Kind::Alias) && graph.nodes.contains_key(label) {
-            names.insert(label.clone(), actions(&graph.nodes[graph.actual(label)]));
-        } else {
-            names.insert(label.clone(), actions(rule));
-        }
-    }
-    if names == old {
-        return Ok(());
-    }
     let mut file = tempfile::NamedTempFile::new_in(".anvix")?;
-    file.write_all(&postcard::to_stdvec(&names).map_err(std::io::Error::other)?)?;
+    file.write_all(&bytes)?;
     file.persist(INDEX)?;
     Ok(())
 }
@@ -733,7 +756,7 @@ fn targets<T>(_: &T, ctx: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {
         "compdb" => Actions::CC,
         _ => Actions::empty(),
     };
-    for (label, actions) in labels(dir) {
+    for (label, actions) in decode_labels(index_bytes(dir).as_deref()) {
         if !actions.contains(required) {
             continue;
         }

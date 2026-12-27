@@ -199,6 +199,22 @@ struct Resident {
     graphs: std::collections::VecDeque<(Request, graph::Graph, incremental::Snapshot)>,
 }
 
+impl Resident {
+    // A request owns at most one slot. Discard invalid graphs before reanalysis,
+    // including when the replacement fails or its inputs are too recent to cache.
+    fn promote(&mut self, req: &Request) -> bool {
+        let Some(index) = self.graphs.iter().position(|(key, _, _)| key == req) else {
+            return false;
+        };
+        let entry = self.graphs.remove(index).unwrap();
+        if !entry.2.valid() {
+            return false;
+        }
+        self.graphs.push_front(entry);
+        true
+    }
+}
+
 async fn build(
     engine: &mut engine::Engine,
     resident: &mut Resident,
@@ -222,14 +238,8 @@ async fn build(
         resident.graphs.clear();
     }
     let mut next;
-    let graph = if let Some(index) = resident
-        .graphs
-        .iter()
-        .position(|(key, _, state)| req.scope.since.is_none() && key == &req && state.valid())
-    {
+    let graph = if req.scope.since.is_none() && resident.promote(&req) {
         let _reuse = trace::span("phase", "graph reuse");
-        let item = resident.graphs.remove(index).unwrap();
-        resident.graphs.push_front(item);
         let graph = &resident.graphs[0].1;
         trace::roots(&graph.roots);
         if let Some(c) = &req.cross {

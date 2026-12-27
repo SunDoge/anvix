@@ -2542,12 +2542,32 @@ genRule({name:"other",srcs:["other"],tool:"cp",args:["{src:0}","{out}"],out:"res
             .unwrap()["args"]["reason"]
             .clone()
     };
+    let check_decision = |name: &str, expected: &str| {
+        let trace: serde_json::Value =
+            serde_json::from_str(&cli(d, &["trace", "json"], true)).unwrap();
+        let decisions: Vec<_> = trace["traceEvents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["cat"] == "cache" && e["name"] == name)
+            .collect();
+        assert_eq!(decisions.len(), 1, "{decisions:?}");
+        assert_eq!(decisions[0]["args"]["outcome"], expected);
+        assert!(
+            decisions[0]["args"]["key"]
+                .as_str()
+                .is_some_and(|key| !key.is_empty())
+        );
+    };
     let old = build();
     build();
     assert_eq!(reuse(), "reused 2 of 2 roots");
+    check_decision("//:leaf", "hit");
     fs::write(d.join("data"), "after").unwrap();
     let new = build();
     assert_eq!(reuse(), "reused 1 of 2 roots");
+    check_decision("//:leaf", "run");
+    check_decision("//:other", "hit");
     assert_eq!(
         fs::read_to_string(output_path(&new, "//:leaf")).unwrap(),
         "after"
@@ -2555,6 +2575,7 @@ genRule({name:"other",srcs:["other"],tool:"cp",args:["{src:0}","{out}"],out:"res
     assert_eq!(output_path(&old, "//:other"), output_path(&new, "//:other"));
     fs::remove_file(output_path(&new, "//:other")).unwrap();
     let repaired = build();
+    check_decision("//:other", "restore");
     assert_eq!(
         fs::read_to_string(output_path(&repaired, "//:other")).unwrap(),
         "stable"
@@ -2970,4 +2991,25 @@ bundle({ name: "native", compiler, source: "main.tyl", out: "ui.bin" });"#,
     assert_eq!(native["out"], "ui.bin");
     assert_eq!(native["tool"], "{dep:0}");
     assert_eq!(native["deps"], serde_json::json!(["//:compiler"]));
+}
+
+#[test]
+fn artifact_and_order_only_edges_are_distinct_even_with_multiple_neighbors() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    let script = r#"import "anvix/core";
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    let a = core::write_file("a", "a.txt", "A");
+    let b = core::write_file("b", "b.txt", "B");
+    [a.rule, b.rule, core::build_step("x", "echo", []), core::build_step("y", "echo", []),
+     core::command_test("check", "echo", [], .{ deps: [a.artifact, b.artifact], after: [":x", ":y"] })]
+}"#;
+    let path = dir.join("BUILD.tyl");
+    fs::write(&path, script).unwrap();
+    cli(dir, &["plan", ":check"], true);
+    fs::write(&path, script.replace("\":y\"", "\":b\"")).unwrap();
+    assert!(
+        cli(dir, &["plan", ":check"], false)
+            .contains("cannot be both an artifact and an order-only prerequisite")
+    );
 }

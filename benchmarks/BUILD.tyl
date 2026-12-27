@@ -3,7 +3,8 @@ import "anvix/js";
 
 pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
     [
-        js::bun_project([js::script(name: "check", options: .{ inputs: ["measure.ts", "tyle.ts", "tsconfig.json"] })]),
+        js::bun_project([js::script(name: "check", options: .{ inputs: ["measure.ts", "tyle.ts", "graph.ts", "tsconfig.json"] })]),
         core::command_run(name: "bench", tool: "bun", args: [core::arg("measure.ts")], config: .{ deps: [core::artifact(":check")] }),
+        core::command_run(name: "graph", tool: "bun", args: [core::arg("graph.ts")], config: .{ deps: [core::artifact(":check")] }),
     ]
 }

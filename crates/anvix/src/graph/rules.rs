@@ -130,6 +130,7 @@ impl Graph {
         let positional =
             rule.kind.is_builtin_package() || rule.kind.is_deployment() || rule.kind.is_bundle();
         let cc = rule.kind.cc().is_some();
+        let mut generated: HashSet<_> = rule.deps.iter().map(|dep| self.id(dep)).collect();
         let mut expand = |inputs: &mut Vec<String>| {
             let mut files = vec![];
             self.collect_inputs(name, inputs, name, &mut BTreeSet::new(), &mut files);
@@ -139,7 +140,7 @@ impl Graph {
                     return false;
                 }
                 if file.starts_with("//") {
-                    if !rule.deps.contains(file) {
+                    if generated.insert(self.id(file)) {
                         rule.deps.push(file.clone());
                     }
                     // The C/C++ driver consumes generated translation units and headers via deps.

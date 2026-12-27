@@ -36,6 +36,16 @@ Anvix type-checks the benchmark script and runs it from `benchmarks/`, so use ab
 
 PR checks build both revisions on one runner and report in the Actions summary. Wall includes CLI startup and communication. Engine measures server time from the trace. Peak is the daemon's peak resident memory so far. Queue sums scheduling waits across tasks and may exceed wall time. Unexpected execution or restore counts, incorrect sampled outputs and incomplete traces fail checks. Timing changes are informational because shared runners vary.
 
+## Compare graph analysis
+
+Use two release builds that support the same Tyle SDK. Run on Linux with Bun and GNU time (`/usr/bin/time`).
+
+```sh
+./anvix run //benchmarks:graph -- /path/to/baseline/anvix /path/to/candidate/anvix
+```
+
+The benchmark generates 40,000 targets in one package and then across 250 packages. After warmup it alternates the binaries for six runs each and reports median wall time and median peak resident memory. Each `plan //...` includes process startup and plan output. No build actions run. The benchmark verifies the target count and stops if any plan differs byte for byte.
+
 ## Tyle incremental type checking
 
 `anvix trace show` reports compile time, function bodies checked and reused, and syntax cache hits in files for each entry point. Inspect `args.tyle_compile` in `anvix trace json` without enabling the VM profiler. Whole-graph reuse skips compilation and produces no compile event.

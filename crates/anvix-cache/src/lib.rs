@@ -12,7 +12,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
 };
 use tempfile::NamedTempFile;
 
@@ -375,39 +375,39 @@ pub fn action(
 
 // DICE remembers products across requests, but files can be deleted or
 // edited behind its back. Check both the recipe and the published view.
-static GENERATED: Mutex<BTreeMap<String, Vec<String>>> = Mutex::new(BTreeMap::new());
+static GENERATED: RwLock<BTreeMap<String, Vec<String>>> = RwLock::new(BTreeMap::new());
 
 // A verified product is a DICE hit only if the recipe was not evaluated
 // again (a changed dependency may still invalidate a verified output).
-type Verified = Vec<(String, bool)>;
+pub struct Verified(Vec<(String, bool)>);
 static VERIFIED: Mutex<BTreeMap<String, Verified>> = Mutex::new(BTreeMap::new());
 
-pub fn begin_verification() {
-    VERIFIED.lock().unwrap().clear();
+// Parallel checks do not compete for the reporting lock. Replace the entire
+// report before DICE runs, discarding any entries from an interrupted build.
+pub fn begin_execution(verified: Vec<(String, Verified)>) {
+    *VERIFIED.lock().unwrap() = verified.into_iter().collect();
 }
 
-#[cfg(target_os = "linux")]
 pub fn report_reuse() {
-    for (name, restored) in std::mem::take(&mut *VERIFIED.lock().unwrap()) {
+    let verified = std::mem::take(&mut *VERIFIED.lock().unwrap());
+    for (name, Verified(restored)) in verified {
         for (i, (id, restored)) in restored.into_iter().enumerate() {
+            let published;
             let label = if i == 0 {
-                name.clone()
+                &name
             } else {
-                format!("{name} publish")
+                published = format!("{name} publish");
+                &published
             };
-            trace::span("cache", &label)
-                .record("key", id.as_str())
-                .record("outcome", if restored { "restore" } else { "hit" });
-            log_reuse(&label, restored);
+            trace::cache_reuse(label, &id, restored);
+            log_reuse(label, restored);
         }
     }
 }
 
-pub fn dirty(label: &str, out: &str) -> bool {
-    let Some(ids) = GENERATED.lock().unwrap().get(label).cloned() else {
-        return true;
-    };
-    let mut restored = Vec::new();
+pub fn verify_generated(label: &str, out: &str) -> Option<Verified> {
+    let ids = GENERATED.read().unwrap().get(label).cloned()?;
+    let mut restored = Vec::with_capacity(ids.len());
     for id in ids {
         let dir = Path::new(".anvix/cache/blake3-v1").join(&id);
         let check = trace::span("verify", label);
@@ -421,12 +421,11 @@ pub fn dirty(label: &str, out: &str) -> bool {
             },
         );
         let Ok((changed, _)) = result else {
-            return true;
+            return None;
         };
         restored.push((id, changed));
     }
-    VERIFIED.lock().unwrap().insert(label.to_owned(), restored);
-    false
+    Some(Verified(restored))
 }
 
 // The recipe key tracks inputs. Consumers can opt into a separate key for
@@ -446,7 +445,7 @@ pub fn generated(
     })?;
     if publish.is_empty() {
         GENERATED
-            .lock()
+            .write()
             .unwrap()
             .insert(label.to_owned(), vec![id.to_owned()]);
         return Ok(path);
@@ -472,7 +471,7 @@ pub fn generated(
         Ok(entries)
     })?;
     GENERATED
-        .lock()
+        .write()
         .unwrap()
         .insert(label.to_owned(), vec![id.to_owned(), view]);
     Ok(result)

@@ -36,6 +36,16 @@ Anvix 先检查基准脚本的类型，再进入 `benchmarks/` 执行脚本，�
 
 CI 在 PR 中用同一台 runner 编译基准分支和待合并版本，结果写入 Actions 运行摘要。Wall 包含 CLI 启动与通信，Engine 是 trace 记录的服务端耗时。Peak 是 daemon 截至当前场景的峰值常驻内存，Queue 是全体任务累计的调度等待时间，可能超过实际耗时。运行次数、恢复次数、抽查的产物内容或 trace 完整性不符合预期会导致检查失败。耗时变化只报告，避免共享 runner 上的偶发波动阻止合并。
 
+## 比较建图性能
+
+在装有 Bun 和 GNU time（`/usr/bin/time`）的 Linux 主机上，用两个支持相同 Tyle SDK 的 release 版本做对比。
+
+```sh
+./anvix run //benchmarks:graph -- /path/to/baseline/anvix /path/to/candidate/anvix
+```
+
+两个场景各有 40,000 个目标，分别放在单个包和 250 个包中。基准预热后交替运行两个 CLI，每个版本测量六次 `plan //...`，报告总耗时和峰值常驻内存的中位数。计时包含进程启动和计划输出，不执行构建动作。脚本检查目标数量，并逐字节对比每次输出。计划有差异时会停止测量。
+
 ## Tyle 增量类型检查
 
 `anvix trace show` 按文件显示编译耗时、检查和复用的函数体数量，以及语法缓存命中的文件数。用 `anvix trace json` 查看编译事件的 `args.tyle_compile`。这些计数无需开启 VM profiler。直接复用整张构建图时，Anvix 会跳过编译，因此不会产生编译事件。

@@ -402,3 +402,46 @@ commandTest({name:"unit",tool:"true",args:[]});
         invoke(d, &["query", pattern], false);
     }
 }
+
+#[test]
+fn partial_analysis_replaces_only_selected_package_completions() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    let write = |pkg: &str, name: &str| {
+        let path = dir.join(pkg);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(
+            path.join("BUILD.tyl"),
+            format!(
+                r#"import "anvix/core";
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {{
+    [core::write_file("{name}", "out", "ok").rule]
+}}"#
+            ),
+        )
+        .unwrap();
+    };
+    let complete = |line: &str| {
+        invoke(
+            dir,
+            &["__complete_word__", "--shell", "fish", "--line", line],
+            true,
+        )
+    };
+    for pkg in ["lib", "lib/util", "lib-extra", "lib2"] {
+        write(pkg, "initial");
+    }
+    invoke(dir, &["plan", "//..."], true);
+    write("lib", "replacement");
+    let plan = invoke(dir, &["plan", "//lib:all"], true);
+    let json: serde_json::Value = serde_json::from_str(&plan).unwrap();
+    assert_eq!(json["roots"], serde_json::json!(["//lib:replacement"]));
+    assert!(complete("anvix build //lib:").contains("//lib:replacement"));
+    assert!(!complete("anvix build //lib:").contains("//lib:initial"));
+    for pkg in ["lib/util", "lib-extra", "lib2"] {
+        assert!(complete(&format!("anvix build //{pkg}:")).contains(&format!("//{pkg}:initial")));
+    }
+    fs::remove_dir_all(dir.join("lib2")).unwrap();
+    invoke(dir, &["plan", "//..."], true);
+    assert!(!complete("anvix build //lib2:").contains("//lib2:initial"));
+}
