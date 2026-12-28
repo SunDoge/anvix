@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0](https://github.com/SunDoge/anvix/compare/v0.5.2...v0.6.0) - 2026-12-27
+
+### Added
+
+- *(tyle)* [**breaking**] require explicit SDK imports and named Rust binary configuration
+
+### Other
+
+- *(engine)* reduce graph analysis, cache verification and tracing overhead
+
 ## [0.5.2](https://github.com/SunDoge/anvix/compare/v0.5.1...v0.5.2) - 2026-12-25
 
 ### Fixed
