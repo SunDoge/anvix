@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.2](https://github.com/SunDoge/anvix/compare/v0.6.1...v0.6.2) - 2026-12-29
+
+### Added
+
+- *(cli)* select Tyle or TypeScript with --frontend and --fe
+- *(cli)* pass structured JSON input to Tyle and TypeScript build scripts
+- *(package)* sign update manifests and verify release assets with Ed25519
+
+### Other
+
+- *(deps)* update Tyle to 0.4.1 on main
+
 ## [0.6.1](https://github.com/SunDoge/anvix/compare/v0.6.0...v0.6.1) - 2026-12-29
 
 ### Added
