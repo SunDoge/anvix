@@ -20,6 +20,7 @@ changelog_include = [
     "anvix-sources",
     "anvix-trace",
     "anvix-typescript",
+    "anvix-update",
 ]
 changelog_update = true
 git_release_enable = true

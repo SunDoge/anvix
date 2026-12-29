@@ -498,3 +498,17 @@ anvix_delta::apply("previous/app", "update.avdelta", "staged/app")?;
 ```
 
 The parent must exist and the destination must be new. The client checks the base, patch and restored contents. The application handles downloads, signature verification, activation and full-download fallback. Limits are 256 MiB per file, 100,000 files and 8 GiB per tree. Directory mode accepts regular files with portable UTF-8 paths, skips empty directories and rejects symlinks. For apps requiring symlinks, compare the packaged files.
+
+## Signed update manifests
+
+Package one platform at a time. Set `ANVIX_UPDATE_KEY_FILE` in trusted release jobs to the path of an unencrypted Ed25519 PKCS#8 PEM private key. Mount it outside the checkout and output directory. Embed the corresponding SPKI PEM public key in the application. Keep private key contents out of build scripts and command arguments.
+
+```sh
+anvix package :portable --update-app plicowarden --update-platform windows-x86_64 \
+  --update-version 0.1.6 --delta-from previous/plicowarden.zip \
+  --delta-from-version 0.1.5 --delta-algorithm bsdiff
+```
+
+The three `--update-*` options enable signing together and require one full package. Omit all three `--delta-*` options for a full-only release. The publisher explicitly supplies the platform ID independently of cross-compilation flags. Publish `update-windows-x86_64.json` and `update-windows-x86_64.json.sig` alongside the assets. The latter is a 64-byte Ed25519 signature over the exact JSON bytes. Preserve those bytes during upload. Checksum sidecars still follow `--checksums`. Every manifest includes SHA-256.
+
+Use the default features of `crates/anvix-update` on the client. Call `anvix_update::verify` with the embedded public key, original JSON, signature, expected app ID, platform and trusted version floor. The returned manifest's `select` chooses a smaller delta only for a matching base version and SHA-256. Check downloads from every mirror with `Artifact::verify` and reconstructed packages with `release.full.verify`. Reject unauthenticated manifests. On delta failure, download and verify the full package from the same authenticated manifest. This single-key scheme does not implement expiry checks, threshold signatures or key rotation.

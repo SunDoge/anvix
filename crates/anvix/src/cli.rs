@@ -163,6 +163,8 @@ pub enum Commands {
         /// Explicit codec for --delta-from (bsdiff or zstd)
         #[usage(long, complete=delta_choices)]
         delta_algorithm: Option<String>,
+        #[usage(flatten)]
+        update: UpdateOptions,
     },
     /// Deploy selected systemd services to one Linux machine
     Deploy {
@@ -510,6 +512,23 @@ pub struct Local {
 
 #[derive(Args)]
 #[usage(unknown_flags = "error", args_override_self = false)]
+pub struct UpdateOptions {
+    /// Sign an update for this application using ANVIX_UPDATE_KEY_FILE
+    #[usage(long)]
+    pub update_app: Option<String>,
+    /// Platform identifier for update-<platform>.json
+    #[usage(long)]
+    pub update_platform: Option<String>,
+    /// New semantic version recorded in the signed manifest
+    #[usage(long)]
+    pub update_version: Option<String>,
+    /// Required previous semantic version for a signed delta
+    #[usage(long)]
+    pub delta_from_version: Option<String>,
+}
+
+#[derive(Args)]
+#[usage(unknown_flags = "error", args_override_self = false)]
 pub struct Analysis {
     #[usage(flatten)]
     pub selection: Selection,
@@ -736,6 +755,10 @@ fn targets<T>(_: &T, ctx: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {
                         | "--checksums"
                         | "--delta-from"
                         | "--delta-algorithm"
+                        | "--update-app"
+                        | "--update-platform"
+                        | "--update-version"
+                        | "--delta-from-version"
                         | "--out-dir"
                         | "--color"
                         | "--output"

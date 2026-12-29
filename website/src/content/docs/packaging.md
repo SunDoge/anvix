@@ -498,3 +498,17 @@ anvix_delta::apply("previous/app", "update.avdelta", "staged/app")?;
 ```
 
 目标父目录必须存在，目标路径必须是新路径。客户端校验基线、补丁和还原内容。下载、验签、切换版本及失败时回退到完整包由应用负责。每个文件最多 256 MiB，每棵目录树最多 10 万个文件、8 GiB。目录模式仅支持具有可移植 UTF-8 路径的普通文件，忽略空目录，拒绝符号链接。含符号链接的应用可以比较打包后的文件。
+
+## 签名更新清单
+
+为每个平台单独运行一次打包。将 Ed25519 私钥作为文件保存在可信发布环境中，设置 `ANVIX_UPDATE_KEY_FILE` 指向未加密的 PKCS#8 PEM 文件。私钥放在仓库和输出目录外，仅在可信发布任务中挂载。应用内置对应的 SPKI PEM 公钥。不要在构建脚本或命令行参数里写入私钥内容。
+
+```sh
+anvix package :portable --update-app plicowarden --update-platform windows-x86_64 \
+  --update-version 0.1.6 --delta-from previous/plicowarden.zip \
+  --delta-from-version 0.1.5 --delta-algorithm bsdiff
+```
+
+三个 `--update-*` 选项一起启用签名，要求恰好一个完整包。首次发布时省略三个 `--delta-*` 选项。平台 ID 由发布者显式指定，独立于交叉编译参数。打包会额外生成 `update-windows-x86_64.json` 和 `update-windows-x86_64.json.sig`。后者是对原始 JSON 字节的 64 字节 Ed25519 签名。上传时保持字节不变。默认的校验文件照常导出，不论 `--checksums` 如何设置，清单总会包含 SHA-256。
+
+客户端可使用 `crates/anvix-update` 的默认功能。将 JSON 和签名交给 `anvix_update::verify`，使用内置公钥、本地应用 ID、平台和版本下限验签。仅当旧包版本和 SHA-256 都匹配且补丁更小时，`select` 才选择差分包。在任何镜像下载后调用 `Artifact::verify` 校验大小及摘要。应用补丁后，使用 `release.full.verify` 再校验还原文件。验签失败时拒绝清单。差分失败时，可根据同一份可信清单下载并验证完整包。单密钥清单不提供过期检查、阈值签名或密钥轮换。

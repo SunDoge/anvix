@@ -506,6 +506,7 @@ fn main() -> Result<()> {
             checksums,
             delta_from,
             delta_algorithm,
+            update,
         } => {
             analysis.selection.configure_progress(false)?;
             let start = Instant::now();
@@ -515,6 +516,7 @@ fn main() -> Result<()> {
                 checksums.as_deref().unwrap_or("sha256"),
                 delta_from.as_deref(),
                 delta_algorithm.as_deref(),
+                update,
             );
             progress::finish(start, &result);
             return result;

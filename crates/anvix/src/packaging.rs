@@ -1,5 +1,6 @@
 //! Resolve package tools and run graph-backed CLI commands.
 use super::*;
+mod updates;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
@@ -63,13 +64,13 @@ fn write_digest(mut out: impl Write, digest: &str, file: &str) -> Result<()> {
 }
 
 // The selection is an export option, independent of the build and its cache key.
-fn publish(
+fn prepare(
     path: &Path,
     out: &Path,
     file: &str,
     builtin: bool,
     checksums: &[Checksum],
-) -> Result<()> {
+) -> Result<Vec<(tempfile::NamedTempFile, String)>> {
     let mut src = File::open(path)?;
     let mut package = tempfile::NamedTempFile::new_in(out)?;
     let mut sha = (!builtin && checksums.contains(&Checksum::Sha256)).then(Sha256::new);
@@ -115,11 +116,8 @@ fn publish(
         platform::set_mode(tmp.as_file(), 0o644)?;
         sidecars.push((tmp, name));
     }
-    package.persist(out.join(file))?;
-    for (tmp, name) in sidecars {
-        tmp.persist(out.join(name))?;
-    }
-    Ok(())
+    sidecars.insert(0, (package, file.to_owned()));
+    Ok(sidecars)
 }
 
 pub fn codec(name: &str) -> Result<anvix_delta::Algorithm> {
@@ -138,6 +136,7 @@ pub fn export(
     algorithms: &str,
     delta_from: Option<&Path>,
     delta_algorithm: Option<&str>,
+    update: cli::UpdateOptions,
 ) -> Result<()> {
     let checksums = Checksum::parse(algorithms)?;
     let delta = match (delta_from, delta_algorithm) {
@@ -149,6 +148,7 @@ pub fn export(
         mut selection,
         cross,
     } = analysis;
+    let signing = updates::Signing::load(update, delta.is_some())?;
     if let Some(dir) = selection.targets.first()
         && !dir.starts_with(':')
         && !dir.starts_with("//")
@@ -225,9 +225,16 @@ pub fn export(
         }
         session.finish();
     }
+    if signing.is_some() {
+        ensure!(
+            outputs.len() == 1,
+            "signed updates require exactly one package output"
+        );
+    }
     fs::create_dir_all(out)?;
     // Finish delta generation before publishing either artifact. Keep the
     // previous release available even when the caller reuses an output dir.
+    let mut patch_file = None;
     let _stage = if let Some((base, algorithm, codec)) = delta {
         ensure!(
             outputs.len() == 1,
@@ -249,14 +256,43 @@ pub fn export(
         let stage = tempfile::tempdir_in(out)?;
         let dest = stage.path().join(&patch);
         anvix_delta::create(base, path, &dest, codec)?;
+        patch_file = Some(patch.clone());
         outputs.insert(patch, (label.clone(), dest, false));
         Some(stage)
     } else {
         None
     };
-    for (file, (name, path, builtin)) in outputs {
-        publish(&path, out, &file, builtin, &checksums)?;
-        progress::artifact(&name, &out.join(file));
+    let mut prepared = Vec::new();
+    let publish = |tmp: tempfile::NamedTempFile, file: String| -> Result<()> {
+        tmp.persist(out.join(&file))?;
+        if let Some((name, _, _)) = outputs.get(&file) {
+            progress::artifact(name, &out.join(file));
+        }
+        Ok(())
+    };
+    for (file, (_, path, builtin)) in &outputs {
+        let files = prepare(path, out, file, *builtin, &checksums)?;
+        if signing.is_some() {
+            prepared.extend(files);
+        } else {
+            for (tmp, file) in files {
+                publish(tmp, file)?;
+            }
+        }
+    }
+    if let Some(signing) = signing {
+        let full = outputs
+            .keys()
+            .find(|name| Some(*name) != patch_file.as_ref())
+            .context("missing full package")?;
+        let extra = signing.sign(out, &prepared, full, patch_file.as_deref(), delta)?;
+        for (tmp, file) in prepared {
+            publish(tmp, file)?;
+        }
+        for (tmp, file) in extra {
+            tmp.persist(out.join(&file))?;
+            progress::artifact("update", &out.join(file));
+        }
     }
     Ok(())
 }

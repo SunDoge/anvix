@@ -2526,3 +2526,174 @@ genRule({name:"custom",package:true,tool:"sh",srcs:["data"],args:["-c","cp data 
         "current content"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn package_signed_updates() -> anyhow::Result<()> {
+    use anvix_update::{Version, verify};
+    let tmp = tempdir()?;
+    let d = tmp.path();
+    let openssl = |args: &[&str]| {
+        let result = Command::new("openssl")
+            .current_dir(d)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    openssl(&["genpkey", "-algorithm", "ED25519", "-out", "test.pem"]);
+    openssl(&["pkey", "-in", "test.pem", "-pubout", "-out", "test.pub"]);
+    let public = fs::read_to_string(d.join("test.pub"))?;
+    write(
+        d,
+        "BUILD.ts",
+        r#"import {genRule} from "anvix/core";
+genRule({name:"release",package:true,tool:"sh",srcs:["data"],args:["-c","cp data '{out}'"],out:"demo.bin"});"#,
+    );
+    let mut bytes: Vec<u8> = (0..512u32)
+        .flat_map(|i| *blake3::hash(&i.to_le_bytes()).as_bytes())
+        .collect();
+    fs::write(d.join("old"), &bytes)?;
+    bytes[400] ^= 42;
+    fs::write(d.join("data"), &bytes)?;
+    let args = [
+        "package",
+        ":release",
+        "--update-app",
+        "demo",
+        "--update-version",
+        "1.1.0",
+        "--update-platform",
+        "windows-x86_64",
+        "--checksums",
+        "blake3",
+    ];
+    let delta = [
+        "--delta-from",
+        "old",
+        "--delta-algorithm",
+        "zstd",
+        "--delta-from-version",
+        "1.0.0",
+    ];
+    let run_signed = |key: &str, extra: &[&str], ok: bool| {
+        let result = Command::new(env!("CARGO_BIN_EXE_anvix"))
+            .current_dir(d)
+            .env("ANVIX_UPDATE_KEY_FILE", d.join(key))
+            .env_remove("ANVIX_CACHE_URL")
+            .args(args)
+            .args(extra)
+            .output()
+            .unwrap();
+        assert_eq!(
+            result.status.success(),
+            ok,
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    run_signed("data", &[], false);
+    run_signed("test.pem", &delta[..4], false);
+    run_signed("test.pem", &delta[4..], false);
+    assert!(!d.join("dist/demo.bin").exists());
+    let read = |file: &str| fs::read(d.join("dist").join(file)).unwrap();
+    let installed = Version::parse("1.0.0")?;
+    let json = "update-windows-x86_64.json";
+    let sig = "update-windows-x86_64.json.sig";
+    run_signed("test.pem", &[], true);
+    let full = verify(
+        &public,
+        &read(json),
+        &read(sig),
+        "demo",
+        "windows-x86_64",
+        &installed,
+    )?;
+    assert!(full.delta.is_none());
+    full.full.verify(&bytes[..])?;
+    assert!(!d.join("dist/demo.bin.sha256").exists());
+    run_signed("test.pem", &delta, true);
+    openssl(&[
+        "pkeyutl",
+        "-verify",
+        "-rawin",
+        "-pubin",
+        "-inkey",
+        "test.pub",
+        "-in",
+        "dist/update-windows-x86_64.json",
+        "-sigfile",
+        "dist/update-windows-x86_64.json.sig",
+    ]);
+    let (body, signature) = (read(json), read(sig));
+    let check = |body: &[u8], signature: &[u8]| {
+        verify(
+            &public,
+            body,
+            signature,
+            "demo",
+            "windows-x86_64",
+            &installed,
+        )
+    };
+    let release = check(&body, &signature)?;
+    let patch = release.delta.as_ref().unwrap();
+    assert_eq!(release.select(&installed, None).filename, "demo.bin");
+    let base = anvix_update::sha256(fs::File::open(d.join("old"))?)?;
+    let selected = release.select(&installed, Some(&base));
+    assert_eq!(selected.filename, patch.artifact.filename);
+    selected.verify(&read(&selected.filename)[..])?;
+    assert!(selected.verify(&bytes[..]).is_err());
+    anvix_delta::apply(
+        d.join("old"),
+        d.join("dist").join(&selected.filename),
+        d.join("restored"),
+    )?;
+    release.full.verify(fs::File::open(d.join("restored"))?)?;
+    assert!(
+        verify(
+            &public,
+            &body,
+            &signature,
+            "other",
+            "windows-x86_64",
+            &installed
+        )
+        .is_err()
+    );
+    assert!(
+        verify(
+            &public,
+            &body,
+            &signature,
+            "demo",
+            "linux-x86_64",
+            &installed
+        )
+        .is_err()
+    );
+    assert!(
+        verify(
+            &public,
+            &body,
+            &signature,
+            "demo",
+            "windows-x86_64",
+            &release.version
+        )
+        .is_err()
+    );
+    assert!(check(&body[1..], &signature).is_err());
+    assert!(check(&body, &signature[..63]).is_err());
+    let mut corrupt = signature.clone();
+    corrupt[5] ^= 1;
+    assert!(check(&body, &corrupt).is_err());
+    run_signed("test.pem", &delta, true);
+    assert_eq!(body, read(json));
+    assert_eq!(signature, read(sig));
+    Ok(())
+}
