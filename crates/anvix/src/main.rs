@@ -339,6 +339,14 @@ fn main() -> Result<()> {
             return scheduler::runtime()?.block_on(daemon::serve());
         }
         Toolchains { json } => return toolchain::list(json),
+        Delta {
+            base,
+            target,
+            algorithm,
+            output,
+        } => {
+            return anvix_delta::create(base, target, output, packaging::codec(&algorithm)?);
+        }
         Bundle { directory, binary } => return toolchain::bundle(&directory, binary),
         Tyle { command } => return frontend::tyle_build::command(command),
         Tsrs { args } => return typescript::driver(args),
@@ -496,6 +504,8 @@ fn main() -> Result<()> {
             analysis,
             out_dir,
             checksums,
+            delta_from,
+            delta_algorithm,
         } => {
             analysis.selection.configure_progress(false)?;
             let start = Instant::now();
@@ -503,6 +513,8 @@ fn main() -> Result<()> {
                 analysis,
                 &out_dir.unwrap_or_else(|| "dist".into()),
                 checksums.as_deref().unwrap_or("sha256"),
+                delta_from.as_deref(),
+                delta_algorithm.as_deref(),
             );
             progress::finish(start, &result);
             return result;

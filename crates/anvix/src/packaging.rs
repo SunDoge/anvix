@@ -122,10 +122,29 @@ fn publish(
     Ok(())
 }
 
+pub fn codec(name: &str) -> Result<anvix_delta::Algorithm> {
+    match name {
+        "bsdiff" => Ok(anvix_delta::Algorithm::Bsdiff),
+        "zstd" => Ok(anvix_delta::Algorithm::Zstd),
+        _ => bail!("invalid delta algorithm {name:?}, expected bsdiff or zstd"),
+    }
+}
+
 // Reuse one scheduler and workspace lock for the matrix. Collect every result
 // before publishing so a failed cross-build cannot leave a partial release.
-pub fn export(analysis: cli::Analysis, out: &Path, algorithms: &str) -> Result<()> {
+pub fn export(
+    analysis: cli::Analysis,
+    out: &Path,
+    algorithms: &str,
+    delta_from: Option<&Path>,
+    delta_algorithm: Option<&str>,
+) -> Result<()> {
     let checksums = Checksum::parse(algorithms)?;
+    let delta = match (delta_from, delta_algorithm) {
+        (None, None) => None,
+        (Some(base), Some(name)) => Some((base, name, codec(name)?)),
+        _ => bail!("--delta-from and --delta-algorithm must be supplied together"),
+    };
     let cli::Analysis {
         mut selection,
         cross,
@@ -136,6 +155,13 @@ pub fn export(analysis: cli::Analysis, out: &Path, algorithms: &str) -> Result<(
         && Path::new(dir).is_dir()
     {
         env::set_current_dir(selection.targets.remove(0))?;
+    }
+    if let Some((base, _, _)) = delta {
+        ensure!(
+            base.is_file(),
+            "expected previous package file: {}",
+            base.display()
+        );
     }
     scheduler::select(selection.jobs)?;
     let release = selection.release || !selection.debug;
@@ -200,6 +226,34 @@ pub fn export(analysis: cli::Analysis, out: &Path, algorithms: &str) -> Result<(
         session.finish();
     }
     fs::create_dir_all(out)?;
+    // Finish delta generation before publishing either artifact. Keep the
+    // previous release available even when the caller reuses an output dir.
+    let _stage = if let Some((base, algorithm, codec)) = delta {
+        ensure!(
+            outputs.len() == 1,
+            "--delta-from requires exactly one package output"
+        );
+        let (file, (label, path, _)) = outputs.first_key_value().unwrap();
+        let patch = format!("{file}.{algorithm}.avdelta");
+        let base = base.canonicalize()?;
+        for name in [file, &patch] {
+            for candidate in
+                std::iter::once(name.clone()).chain(checksums.iter().map(|c| c.filename(name)))
+            {
+                ensure!(
+                    out.join(candidate).canonicalize().ok().as_ref() != Some(&base),
+                    "refusing to overwrite delta base"
+                );
+            }
+        }
+        let stage = tempfile::tempdir_in(out)?;
+        let dest = stage.path().join(&patch);
+        anvix_delta::create(base, path, &dest, codec)?;
+        outputs.insert(patch, (label.clone(), dest, false));
+        Some(stage)
+    } else {
+        None
+    };
     for (file, (name, path, builtin)) in outputs {
         publish(&path, out, &file, builtin, &checksums)?;
         progress::artifact(&name, &out.join(file));

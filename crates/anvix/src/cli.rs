@@ -138,6 +138,15 @@ pub enum Commands {
         #[usage(long)]
         json: bool,
     },
+    /// Compare two files or two unpacked release directories
+    Delta {
+        base: PathBuf,
+        target: PathBuf,
+        #[usage(long, complete=delta_choices)]
+        algorithm: String,
+        #[usage(long)]
+        output: PathBuf,
+    },
     /// Export packages and checksums. --target accepts comma-separated triples.
     Package {
         #[usage(flatten)]
@@ -148,6 +157,12 @@ pub enum Commands {
         /// Comma-separated checksum algorithms: sha256 (default), blake3, or both
         #[usage(long, value_name="ALGORITHMS", complete=checksum_choices)]
         checksums: Option<String>,
+        /// Previous package file for a single output
+        #[usage(long)]
+        delta_from: Option<PathBuf>,
+        /// Explicit codec for --delta-from (bsdiff or zstd)
+        #[usage(long, complete=delta_choices)]
+        delta_algorithm: Option<String>,
     },
     /// Deploy selected systemd services to one Linux machine
     Deploy {
@@ -543,6 +558,10 @@ pub struct Platform {
     pub glibc: Option<String>,
 }
 
+fn delta_choices<T>(_: &T, _: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {
+    ["bsdiff", "zstd"].into_iter().map(Candidate::new).collect()
+}
+
 fn checksum_choices<T>(_: &T, _: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {
     ["sha256", "sha256,blake3", "blake3"]
         .into_iter()
@@ -715,6 +734,8 @@ fn targets<T>(_: &T, ctx: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {
                         | "-n"
                         | "--host"
                         | "--checksums"
+                        | "--delta-from"
+                        | "--delta-algorithm"
                         | "--out-dir"
                         | "--color"
                         | "--output"

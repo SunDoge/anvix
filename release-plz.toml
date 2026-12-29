@@ -12,6 +12,7 @@ name = "anvix"
 changelog_path = "CHANGELOG.md"
 changelog_include = [
     "anvix-cache",
+    "anvix-delta",
     "anvix-package",
     "anvix-platform",
     "anvix-remote",

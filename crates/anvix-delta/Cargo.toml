@@ -1,0 +1,19 @@
+[package]
+name = "anvix-delta"
+description = "Apply verified Anvix binary and directory deltas"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+generate = ["dep:zstd"]
+
+[dependencies]
+anyhow.workspace = true
+blake3.workspace = true
+bsdiff = "0.2.1"
+mzstd = { version = "0.2.19", default-features = false, features = ["std", "decompression"] }
+zstd = { version = "0.14", default-features = false, optional = true }
+postcard.workspace = true
+serde.workspace = true
+tempfile.workspace = true

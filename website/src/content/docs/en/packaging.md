@@ -479,3 +479,22 @@ archive({
 ```
 
 `anvix package :DemoRunner` exports only the XML and checksum. Use `anvix package :windows-service` for the ZIP. After extraction, run `DemoRunner.exe install` and `DemoRunner.exe start` on the destination. The build never runs these commands.
+
+## Delta releases
+
+```sh
+anvix package :portable --delta-from previous/demo --delta-algorithm bsdiff --checksums sha256,blake3
+anvix delta previous/app current/app --algorithm zstd --output update.avdelta
+```
+
+The first command requires exactly one package output. For an output named `demo` it exports the full file, `demo.bsdiff.avdelta` and checksums for both. Supply both delta flags together. Generation happens at export time so you can change the base on a cache hit. Keep the exact previous package bytes on the client. Compressed installers may yield little bandwidth savings.
+
+The second command compares two files or two directories and requires a fresh output path. Directory mode reuses unchanged and renamed files by BLAKE3 and computes deltas for same-path changes. Both commands require an explicit `bsdiff` or `zstd` choice. Bsdiff usually yields smaller patches, while Zstd builds faster. Each changed file uses a complete compressed frame if that is smaller.
+
+Depend on `crates/anvix-delta` with default features. Authenticate the patch against trusted signed metadata before staging it in a private directory.
+
+```rust
+anvix_delta::apply("previous/app", "update.avdelta", "staged/app")?;
+```
+
+The parent must exist and the destination must be new. The client checks the base, patch and restored contents. The application handles downloads, signature verification, activation and full-download fallback. Limits are 256 MiB per file, 100,000 files and 8 GiB per tree. Directory mode accepts regular files with portable UTF-8 paths, skips empty directories and rejects symlinks. For apps requiring symlinks, compare the packaged files.

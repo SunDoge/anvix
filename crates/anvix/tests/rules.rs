@@ -2456,3 +2456,73 @@ SectionEnd"#;
     );
     assert_ne!(first, package());
 }
+
+#[test]
+fn package_delta_export() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "BUILD.ts",
+        r#"import {archive} from "anvix/package";
+import {genRule} from "anvix/core";
+archive({name:"builtin",format:"zip",out:"demo.zip",files:{"payload":"data"}});
+genRule({name:"custom",package:true,tool:"sh",srcs:["data"],args:["-c","cp data '{out}'"],out:"demo.bin"});"#,
+    );
+    write(d, "old", "old content");
+    write(d, "data", "current content");
+    for (target, file, codec) in [
+        (":builtin", "demo.zip", "zstd"),
+        (":custom", "demo.bin", "bsdiff"),
+    ] {
+        let args = [
+            "package",
+            target,
+            "--delta-from",
+            "old",
+            "--delta-algorithm",
+            codec,
+            "--checksums",
+            "sha256,blake3",
+            "--out-dir",
+            "release",
+        ];
+        run(d, &args, true);
+        run(d, &args, true);
+        let patch = format!("release/{file}.{codec}.avdelta");
+        let restored = d.join(format!("restored-{file}"));
+        anvix_delta::apply(d.join("old"), d.join(&patch), &restored).unwrap();
+        assert_eq!(
+            fs::read(restored).unwrap(),
+            fs::read(d.join("release").join(file)).unwrap()
+        );
+        assert!(d.join(format!("{patch}.sha256")).exists());
+        assert!(d.join(format!("{patch}.blake3")).exists());
+    }
+    for args in [
+        vec!["--delta-from", "old"],
+        vec!["--delta-algorithm", "zstd"],
+        vec!["--delta-from", "old", "--delta-algorithm", "guess"],
+        vec!["--delta-from", "old", "--delta-algorithm", "bsdiff"],
+    ] {
+        run(d, &[&["package"][..], &args].concat(), false);
+    }
+    run(
+        d,
+        &[
+            "delta",
+            "old",
+            "data",
+            "--algorithm",
+            "zstd",
+            "--output",
+            "test.avdelta",
+        ],
+        true,
+    );
+    anvix_delta::apply(d.join("old"), d.join("test.avdelta"), d.join("result")).unwrap();
+    assert_eq!(
+        fs::read_to_string(d.join("result")).unwrap(),
+        "current content"
+    );
+}

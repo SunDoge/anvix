@@ -64,6 +64,8 @@ jobs:
       - *prepare-cargo-sources
       - name: Test native Windows tool discovery and paths
         run: cargo test --locked -p anvix-platform
+      - name: Test the standalone delta client
+        run: cargo test --locked -p anvix-delta --test client
 
   check:
     runs-on: ubuntu-24.04

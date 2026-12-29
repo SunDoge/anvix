@@ -479,3 +479,22 @@ archive({
 ```
 
 `anvix package :DemoRunner` 只导出 XML 和校验文件。`anvix package :windows-service` 导出 ZIP。部署时解压后可运行 `DemoRunner.exe install` 和 `DemoRunner.exe start`。构建不会执行这些命令。
+
+## 差分发布
+
+```sh
+anvix package :portable --delta-from previous/demo --delta-algorithm bsdiff --checksums sha256,blake3
+anvix delta previous/app current/app --algorithm zstd --output update.avdelta
+```
+
+第一条命令要求恰好一个打包输出。假设文件名为 `demo`，它会同时导出完整文件、`demo.bsdiff.avdelta` 和两者的校验文件。两个差分选项必须一起使用。补丁在导出时生成，命中构建缓存也可以更换基线。客户端需要保留上一个包的原始字节。压缩过的安装包可能只能节省很少的流量。
+
+第二条命令直接比较两个文件或两个目录，输出路径必须尚不存在。目录模式按 BLAKE3 复用未变和改名文件，只对同路径变动文件计算差分。两个命令都必须显式选择 `bsdiff` 或 `zstd`。前者通常更小，后者生成更快。如果单文件差分比完整压缩更大，就存入完整压缩帧。
+
+客户端依赖仓库中的 `crates/anvix-delta`，使用默认功能。先根据可信签名清单验证补丁，再在应用私有目录内还原。
+
+```rust
+anvix_delta::apply("previous/app", "update.avdelta", "staged/app")?;
+```
+
+目标父目录必须存在，目标路径必须是新路径。客户端校验基线、补丁和还原内容。下载、验签、切换版本及失败时回退到完整包由应用负责。每个文件最多 256 MiB，每棵目录树最多 10 万个文件、8 GiB。目录模式仅支持具有可移植 UTF-8 路径的普通文件，忽略空目录，拒绝符号链接。含符号链接的应用可以比较打包后的文件。
