@@ -325,7 +325,7 @@ impl Job {
 }
 
 pub fn execute(options: cli::Service, action: Action) -> Result<()> {
-    options.analysis.selection.configure_progress(false)?;
+    let _input = options.analysis.selection.configure(false)?;
     let cli::Service {
         local,
         host,

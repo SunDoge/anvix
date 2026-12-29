@@ -202,3 +202,49 @@ anvix completion zsh --install
 The installer prints the file location and activation instructions. Enable bash-completion for Bash. Omit `--install` to print the script to stdout. List supported shells with `anvix completion --help` or export KDL with `anvix __usage_spec__`.
 
 Run `anvix check` in a new project. Successful graph analysis refreshes `.anvix/completions-v3` for loaded packages. Completion filters labels by command and suggests `:app`, `//pkg:target`, common target triples and trace IDs. Tab reads local data without running scripts. Rerun check after rule changes. Use `anvix run :app -- --help` to forward help to the program.
+
+## Pass JSON to build scripts
+
+Agents can stream one UTF-8 JSON object through standard input with `--input -`, pass inline JSON or use `@file`. In these equivalent examples, `input.json` contains the object from the first command.
+
+```sh
+anvix plan :version --input '{"release":{"version":"0.1.6"}}'
+anvix build :version --input @input.json
+anvix build :version --input - < input.json
+```
+
+### BUILD.tyl
+
+```tyle
+import "anvix/core";
+import "anvix/host";
+
+struct Release { version: str }
+struct Options { release: Release }
+
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    match json::decode(Options, host::input_json()) {
+        .Ok(cfg) => [core::write_file("version", "version.txt", cfg.release.version).rule],
+        .Err(_) => [.Fail("expected release.version in --input")],
+    }
+}
+```
+
+### BUILD.ts
+
+```ts
+import { inputJson } from "anvix/json";
+
+const version = inputJson((value) => {
+  if (typeof value === "object" && value && "release" in value) {
+    const release = value.release;
+    if (typeof release === "object" && release && "version" in release &&
+        typeof release.version === "string") {
+      return release.version;
+    }
+  }
+  throw new Error("expected release.version in --input");
+});
+```
+
+The limit is 1 MiB. Omitting the option supplies `{}`. Files resolve relative to the caller before the CLI switches project directories. Input is read once per invocation. Restart watch to pick up file edits. The daemon distinguishes graphs by input contents. All participating build scripts can read this data. Keep secrets out of it. The project validates fields. JSON keys do not set CLI options automatically. Without a decoder, TypeScript's `inputJson()` returns `unknown`.

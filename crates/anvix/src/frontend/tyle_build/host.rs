@@ -36,6 +36,10 @@ fn read(package: &Path, path: &str, toml: bool) -> Result<String> {
 pub(crate) fn link(module: &Module, vm: &mut Vm<'_, '_>, path: &Path) -> Result<Errors> {
     let package = path.parent().context("invalid build script path")?;
     let errors = Arc::new(OnceLock::new());
+    vm.runtime
+        .grant("anvix_input_json", &[], Type::Str, 4096, |heap, _| {
+            heap.take_text(crate::input::json())
+        });
     for (api, is_toml) in [("anvix_read_json", false), ("anvix_read_toml", true)] {
         let root = package.to_owned();
         let error = Errors(errors.clone());

@@ -11,6 +11,7 @@ mod engine;
 mod frontend;
 mod graph;
 mod incremental;
+mod input;
 mod inspect;
 mod js;
 mod native;
@@ -470,7 +471,7 @@ fn main() -> Result<()> {
             );
             ensure!(size || diff.is_none(), "--diff requires --size");
             analysis.selection.quiet |= json;
-            analysis.selection.configure_progress(false)?;
+            let _input = analysis.selection.configure(false)?;
             return packaging::inspect(analysis, json, libs, diff, why_live);
         }
         Deploy {
@@ -508,7 +509,7 @@ fn main() -> Result<()> {
             delta_algorithm,
             update,
         } => {
-            analysis.selection.configure_progress(false)?;
+            let _input = analysis.selection.configure(false)?;
             let start = Instant::now();
             let result = packaging::export(
                 analysis,
@@ -559,10 +560,10 @@ fn execute(
     tests: rule_tests::Options,
 ) -> Result<()> {
     let start = Instant::now();
-    options
+    let _input = options
         .local
         .selection
-        .configure_progress(op == "build" && options.json)?;
+        .configure(op == "build" && options.json)?;
     let result = execute_inner(op, options, program, report_options, tests);
     if op == "build" {
         progress::finish(start, &result);

@@ -462,6 +462,9 @@ pub struct Directory {
 #[derive(Args)]
 #[usage(unknown_flags = "error", args_override_self = false)]
 pub struct Selection {
+    /// JSON object for build scripts, @file or - for standard input
+    #[usage(long)]
+    pub input: Option<String>,
     /// Show each action and Cargo argument list
     #[usage(short = 'v', long, conflicts = "--quiet")]
     pub verbose: bool,
@@ -753,6 +756,7 @@ fn targets<T>(_: &T, ctx: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {
                         | "-n"
                         | "--host"
                         | "--checksums"
+                        | "--input"
                         | "--delta-from"
                         | "--delta-algorithm"
                         | "--update-app"
@@ -974,7 +978,8 @@ pub fn query(
 }
 
 impl Selection {
-    pub fn configure_progress(&self, json: bool) -> anyhow::Result<()> {
-        anvix_trace::progress::configure(self.verbose, self.quiet, self.color.as_deref(), json)
+    pub fn configure(&self, json: bool) -> anyhow::Result<crate::input::Scope> {
+        anvix_trace::progress::configure(self.verbose, self.quiet, self.color.as_deref(), json)?;
+        crate::input::load(self.input.as_deref())
     }
 }

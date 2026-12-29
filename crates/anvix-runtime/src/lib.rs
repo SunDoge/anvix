@@ -103,6 +103,7 @@ impl Resolver for Imports {
 
 pub struct Configuration<'a> {
     pub test_options: Option<&'a str>,
+    pub input_json: fn() -> String,
     pub track_read: fn(Option<&Path>),
     pub npm: Option<(&'a Modules, &'a Modules)>,
     pub target: Option<&'a str>,
@@ -301,7 +302,7 @@ pub fn evaluate(
         if graph {
             ctx.globals().set(
                 "__anvixNative",
-                native::bindings(&ctx, package, config.track_read)?,
+                native::bindings(&ctx, package, config.track_read, config.input_json)?,
             )?;
             let package_name = package
                 .to_string_lossy()
@@ -502,6 +503,7 @@ mod tests {
             false,
             Configuration {
                 test_options: None,
+                input_json: || "{}".to_string(),
                 track_read: |_| {},
                 npm: None,
                 target: None,

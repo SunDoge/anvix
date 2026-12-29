@@ -120,8 +120,19 @@ fn convert<'js>(ctx: &Ctx<'js>, v: toml::Value) -> JsResult<Value<'js>> {
     }
 }
 
-pub(super) fn bindings<'js>(ctx: &Ctx<'js>, package: &Path, track: Track) -> JsResult<Object<'js>> {
+pub(super) fn bindings<'js>(
+    ctx: &Ctx<'js>,
+    package: &Path,
+    track: Track,
+    input_json: fn() -> String,
+) -> JsResult<Object<'js>> {
     let obj = Object::new(ctx.clone())?;
+    obj.set(
+        "inputJson",
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+            ctx.json_parse(input_json())
+        })?,
+    )?;
     for api in ["readJson", "readToml"] {
         let package = package.to_owned();
         let reader = Function::new(ctx.clone(), move |ctx: Ctx<'js>, name: String| {

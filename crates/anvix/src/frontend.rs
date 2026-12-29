@@ -190,6 +190,7 @@ fn compile(
         graph,
         anvix_runtime::Configuration {
             test_options: None,
+            input_json: crate::input::json,
             track_read: |path| incremental::track(|state| state.file(path?)),
             npm: npm.map(|n| (&n.entries, &n.modules)),
             target: cross.map(|c| c.target.as_str()),

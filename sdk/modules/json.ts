@@ -7,3 +7,11 @@ export function readJson(path: string, decode?: (value: unknown) => unknown): un
   const value = native.readJson(path);
   return decode ? decode(value) : value;
 }
+
+/** Read this invocation's --input object. Validate it with a decoder before use. */
+export function inputJson(): unknown;
+export function inputJson<T>(decode: (value: unknown) => T): T;
+export function inputJson(decode?: (value: unknown) => unknown): unknown {
+  const value = native.inputJson();
+  return decode ? decode(value) : value;
+}

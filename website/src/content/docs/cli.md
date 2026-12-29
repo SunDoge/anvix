@@ -202,3 +202,49 @@ anvix completion zsh --install
 安装命令会显示文件位置和加载提示。Bash 需要启用 bash-completion。省略 `--install` 可将脚本打印到标准输出。运行 `anvix completion --help` 查看支持的 shell，或用 `anvix __usage_spec__` 导出 KDL。
 
 在新项目中先运行一次 `anvix check`。每次成功分析构建图都会刷新已加载包的目标索引 `.anvix/completions-v3`。补全根据 build、run、test 等命令筛选标签，支持 `:app`、`//pkg:target`、常用交叉编译三元组和 trace ID。按 Tab 只读取本地数据，不运行构建脚本。修改规则后可再次运行 check 刷新。用 `anvix run :app -- --help` 将帮助参数传给目标程序。
+
+## 给构建脚本传入 JSON
+
+Agent 可用 `--input -` 从标准输入传递一个 UTF-8 JSON 对象，也可以传入内联 JSON 或 `@文件`。这三个例子使用相同的输入，假设 `input.json` 保存了第一条命令中的对象。
+
+```sh
+anvix plan :version --input '{"release":{"version":"0.1.6"}}'
+anvix build :version --input @input.json
+anvix build :version --input - < input.json
+```
+
+### BUILD.tyl
+
+```tyle
+import "anvix/core";
+import "anvix/host";
+
+struct Release { version: str }
+struct Options { release: Release }
+
+pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
+    match json::decode(Options, host::input_json()) {
+        .Ok(cfg) => [core::write_file("version", "version.txt", cfg.release.version).rule],
+        .Err(_) => [.Fail("expected release.version in --input")],
+    }
+}
+```
+
+### BUILD.ts
+
+```ts
+import { inputJson } from "anvix/json";
+
+const version = inputJson((value) => {
+  if (typeof value === "object" && value && "release" in value) {
+    const release = value.release;
+    if (typeof release === "object" && release && "version" in release &&
+        typeof release.version === "string") {
+      return release.version;
+    }
+  }
+  throw new Error("expected release.version in --input");
+});
+```
+
+输入上限为 1 MiB，省略时为 `{}`。CLI 在切换项目目录前相对调用目录解析文件路径，每次调用读取一次。修改文件后需重新调用，watch 模式保留启动时的值。daemon 按输入内容区分构建图。所有参与分析的构建脚本都可以读取输入，请勿传入密钥。项目负责校验字段，JSON 不会自动设置同名 CLI 选项。TypeScript 的 `inputJson()` 无解码器时返回 `unknown`。

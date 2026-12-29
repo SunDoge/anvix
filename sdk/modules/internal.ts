@@ -156,6 +156,7 @@ export function batchTarget(
 }
 
 declare const __anvixNative: {
+  inputJson(): unknown;
   readJson(path: string): unknown;
   readToml(path: string): unknown;
   join(...parts: string[]): string;

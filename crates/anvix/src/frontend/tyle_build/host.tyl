@@ -1,3 +1,4 @@
+import fn anvix_input_json() -> str;
 import fn anvix_read_json(path: str) -> str;
 import fn anvix_read_toml(path: str) -> str;
 import fn anvix_glob(include: Vec<str>, exclude: Vec<str>) -> Vec<str>;
@@ -13,6 +14,7 @@ import fn anvix_relative(a: str, b: str) -> str;
 import fn anvix_compare(a: str, b: str) -> i64;
 import fn anvix_satisfies(version: str, requirement: str) -> bool;
 
+pub fn input_json() -> str { anvix_input_json() }
 pub fn read_json(path: str) -> str { anvix_read_json(path) }
 pub fn read_toml(path: str) -> str { anvix_read_toml(path) }
 pub fn glob(include: Vec<str>, exclude: Vec<str> = []) -> Vec<str> { anvix_glob(include, exclude) }
