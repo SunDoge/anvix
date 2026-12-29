@@ -111,7 +111,7 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "anvix"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "allocative",
  "anvix-cache",
@@ -170,7 +170,7 @@ dependencies = [
 
 [[package]]
 name = "anvix-cache"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anvix-platform",
  "anvix-remote",
@@ -190,7 +190,7 @@ dependencies = [
 
 [[package]]
 name = "anvix-delta"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
  "blake3",
@@ -204,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "anvix-package"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anvix-platform",
  "anyhow",
@@ -224,7 +224,7 @@ dependencies = [
 
 [[package]]
 name = "anvix-platform"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
  "dunce",
@@ -242,7 +242,7 @@ dependencies = [
 
 [[package]]
 name = "anvix-remote"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "allocative",
  "anvix-platform",
@@ -266,7 +266,7 @@ dependencies = [
 
 [[package]]
 name = "anvix-runtime"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anvix-platform",
  "anyhow",
@@ -284,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "anvix-sources"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anvix-platform",
  "anyhow",
@@ -297,7 +297,7 @@ dependencies = [
 
 [[package]]
 name = "anvix-trace"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
  "serde",
@@ -309,7 +309,7 @@ dependencies = [
 
 [[package]]
 name = "anvix-typescript"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
  "mzstd",
@@ -328,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "anvix-update"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
  "ed25519-dalek",
