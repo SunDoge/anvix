@@ -24,7 +24,7 @@ allocative = { git = "https://github.com/facebook/buck2", rev = "7e13feff11289c4
 tokio = { version = "1", features = ["rt", "sync", "time", "fs", "io-util", "net"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
-quick_cache = "0.8.0"
+quick_cache = "1.0.0"
 lasso = { version = "0.7", features = ["ahasher"] }
 sha2 = "0.11"
 hex = "0.4"
