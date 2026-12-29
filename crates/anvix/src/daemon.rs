@@ -29,6 +29,7 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(3 * 60 * 60);
 type Outputs = Vec<(String, engine::Product)>;
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Request {
+    frontend: Option<frontend::Language>,
     input: String,
     targets: Vec<String>,
     release: bool,
@@ -61,7 +62,7 @@ fn address() -> Result<SocketAddr> {
 // Restart when the executable, cwd or client environment changes.
 pub(crate) fn identity() -> Result<String> {
     let mut h = blake3::Hasher::new();
-    h.update(b"postcard-ipc-v2");
+    h.update(b"postcard-ipc-v3");
     h.update(&scheduler::jobs().to_le_bytes());
     let exe = env::current_exe()?;
     h.update(&fingerprint::stamp(&exe.metadata()?));
@@ -179,6 +180,7 @@ pub fn request(
     stream.write_all(&postcard::to_stdvec(&(
         progress::mode(),
         Request {
+            frontend: frontend::preference()?,
             input: crate::input::json(),
             targets,
             release,
@@ -251,13 +253,15 @@ async fn build(
     } else {
         let _input = crate::input::enter(Some(&req.input));
         incremental::start_analysis();
-        next = graph::Graph::selected(
-            &req.targets,
-            if req.run { "run" } else { "build" },
-            req.cross.as_ref(),
-            &req.scope,
-            req.release,
-        )?;
+        next = frontend::with_language(req.frontend, || {
+            graph::Graph::selected(
+                &req.targets,
+                if req.run { "run" } else { "build" },
+                req.cross.as_ref(),
+                &req.scope,
+                req.release,
+            )
+        })?;
         if req.native {
             next.direct_output()?;
         }

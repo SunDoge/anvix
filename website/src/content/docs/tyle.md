@@ -24,13 +24,15 @@ pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
 
 ## 选择入口
 
-Anvix 分别选择根工作区和每个包的入口。两种文件同时存在时默认选 TypeScript，设置 `ANVIX_FRONTEND=tyle` 可以优先选 Tyle。只有一个文件时直接使用它。选中的文件有错误时，分析会停止。
+Anvix 分别为根工作区和每个包选择入口。两种脚本同时存在时，优先使用 `--frontend ts` 或 `--frontend tyle` 指定的语言，其次读取 `ANVIX_FRONTEND`。两者都未设置时，安装版 CLI 默认选 TypeScript，Anvix 仓库自己的 `./anvix` 启动脚本默认选 Tyle。只有一种脚本时直接使用它。选中的脚本有错误时，分析会停止，避免掩盖迁移中的问题。
+
+`--fe` 是 `--frontend` 的简写，可放在子命令前后。每次调用只指定一次。
 
 ```sh
 anvix tyle check WORKSPACE.tyl
 anvix tyle check BUILD.tyl
-ANVIX_FRONTEND=tyle anvix plan //...
-ANVIX_FRONTEND=ts anvix plan //...
+anvix plan --fe tyle //...
+anvix plan --fe ts //...
 ```
 
 ## 配置工作区

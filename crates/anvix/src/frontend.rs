@@ -264,12 +264,43 @@ fn decode_rules(output: anvix_runtime::Output) -> Result<Vec<Rule>> {
 // reaches it. Share the checked evaluation within this one configuration.
 type ExternalLoader = dyn Fn(&str) -> Result<String>;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, usage_rs::ValueEnum)]
+pub enum Language {
+    Ts,
+    Tyle,
+}
+
+thread_local! {
+    static OVERRIDE: std::cell::Cell<Option<Language>> = const { std::cell::Cell::new(None) };
+}
+
+// Synchronous analysis can run repeatedly in one worker. Never change its environment.
+pub fn with_language<T>(language: Option<Language>, run: impl FnOnce() -> T) -> T {
+    struct Reset(Option<Language>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            OVERRIDE.set(self.0);
+        }
+    }
+    let _reset = Reset(OVERRIDE.replace(language));
+    run()
+}
+
+pub fn preference() -> Result<Option<Language>> {
+    if let Some(language) = OVERRIDE.get() {
+        return Ok(Some(language));
+    }
+    match env::var("ANVIX_FRONTEND") {
+        Ok(value) => <Language as usage_rs::spec::ValueEnum>::from_choice(&value)
+            .map(Some)
+            .context("ANVIX_FRONTEND must be ts or tyle"),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(_) => bail!("ANVIX_FRONTEND must be ts or tyle"),
+    }
+}
+
 fn prefer_tyle() -> Result<bool> {
-    Ok(match env::var("ANVIX_FRONTEND").as_deref() {
-        Ok("tyle") => true,
-        Ok("ts") | Err(env::VarError::NotPresent) => false,
-        _ => bail!("ANVIX_FRONTEND must be ts or tyle"),
-    })
+    Ok(preference()? == Some(Language::Tyle))
 }
 pub fn build_file(package: &Path) -> Result<&'static str> {
     let prefer_tyle = prefer_tyle()?;

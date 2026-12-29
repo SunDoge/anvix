@@ -291,11 +291,29 @@ genRule({name:"item", tool:"cp", args:["{src:0}","{out}"], srcs:["data"], out:"i
     assert_eq!(build(None), "ts");
     assert_eq!(build(Some("tyle")), "tyle");
     assert_eq!(build(Some("ts")), "ts");
+    // Keep the worker environment fixed while switching graph keys.
+    for (args, expected) in [
+        (vec!["build", ":item", "--frontend", "tyle"], "tyle"),
+        (vec!["--fe", "ts", "build", ":item"], "ts"),
+        (vec!["build", "--fe=tyle", ":item"], "tyle"),
+    ] {
+        let result = frontend(dir, &args, true, Some("ts"));
+        assert_eq!(
+            fs::read_to_string(result.trim().split_once(' ').unwrap().1).unwrap(),
+            expected
+        );
+    }
+    assert_eq!(build(Some("ts")), "ts");
     assert!(frontend(dir, &["check"], false, Some("bad")).contains("ANVIX_FRONTEND"));
     fs::write(&tyl, "invalid").unwrap();
+    assert!(
+        frontend(dir, &["--frontend", "tyle", "check"], false, Some("ts")).contains("BUILD.tyl")
+    );
+    frontend(dir, &["check", "--frontend=ts"], true, Some("tyle"));
     assert!(frontend(dir, &["check"], false, Some("tyle")).contains("BUILD.tyl"));
     cli(dir, &["check"], true);
     fs::remove_file(ts).unwrap();
+    assert!(cli(dir, &["check", "--frontend", "ts"], false).contains("BUILD.tyl"));
     assert!(cli(dir, &["check"], false).contains("BUILD.tyl"));
 }
 
@@ -781,6 +799,21 @@ git.repository({name:"demo",url:"https://example.org/demo.git",branch:"main"});"
     .unwrap();
     assert_eq!(cli(dir, &["plan", "//..."], true), plan);
     fs::write(&helper, r#"pub fn project_name() -> str { "not valid" }"#).unwrap();
+    frontend(
+        dir,
+        &["plan", "--frontend", "ts", "//..."],
+        true,
+        Some("tyle"),
+    );
+    assert!(
+        frontend(
+            dir,
+            &["plan", "--frontend", "tyle", "//..."],
+            false,
+            Some("ts")
+        )
+        .contains("invalid workspace name")
+    );
     assert!(
         frontend(dir, &["plan", "//..."], false, Some("tyle")).contains("invalid workspace name")
     );
@@ -1193,6 +1226,10 @@ fn explicit_ts_selects_the_legacy_example_without_hiding_tyle_errors() {
     )
     .unwrap();
     let ts = frontend(dir, &["plan"], true, Some("ts"));
+    assert_eq!(
+        frontend(dir, &["plan", "--frontend", "ts"], true, Some("tyle")),
+        ts
+    );
     let plan: serde_json::Value = serde_json::from_str(&ts).unwrap();
     assert_eq!(plan["bin"], "score");
     assert!(

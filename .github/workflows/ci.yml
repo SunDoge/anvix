@@ -83,27 +83,26 @@ jobs:
         run: |
           set -euo pipefail
           env -u ANVIX_FRONTEND ./anvix plan :rules | jq -e '.nodes["//:rules"].srcs == ["BUILD.tyl"]'
-          ANVIX_FRONTEND=ts ./anvix plan :rules | jq -e '.nodes["//:rules"].srcs == ["rules/distribution.test.ts"]'
+          ./anvix plan --frontend ts :rules | jq -e '.nodes["//:rules"].srcs == ["rules/distribution.test.ts"]'
           ./anvix check examples/tyle
           for frontend in tyle ts; do
-            export ANVIX_FRONTEND="$frontend"
-            ./anvix check
-            ./anvix test :rules
-            ./anvix check examples/player
-            ./anvix check examples/score
+            ./anvix --frontend "$frontend" check
+            ./anvix --frontend "$frontend" test :rules
+            ./anvix --frontend "$frontend" check examples/player
+            ./anvix --frontend "$frontend" check examples/score
             # The two frontends run their own rule test sources.
-            ./anvix plan //... | jq -S 'del(.nodes["//:rules"].srcs)' > "$RUNNER_TEMP/$frontend.json"
-            ./anvix plan examples/graph //... | jq -S . >> "$RUNNER_TEMP/$frontend.json"
-            ./anvix plan examples/graph --debug //... | jq -S . >> "$RUNNER_TEMP/$frontend.json"
+            ./anvix --frontend "$frontend" plan //... | jq -S 'del(.nodes["//:rules"].srcs)' > "$RUNNER_TEMP/$frontend.json"
+            ./anvix --frontend "$frontend" plan examples/graph //... | jq -S . >> "$RUNNER_TEMP/$frontend.json"
+            ./anvix --frontend "$frontend" plan examples/graph --debug //... | jq -S . >> "$RUNNER_TEMP/$frontend.json"
             for target in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc x86_64-apple-darwin aarch64-apple-darwin; do
               # Compare SDK payloads structurally, treating omitted optional fields as defaults.
-              ./anvix plan examples/prebuilt --target "$target" //... |
+              ./anvix --frontend "$frontend" plan examples/prebuilt --target "$target" //... |
                 jq -S '.nodes[].args[]? |= (if startswith("{\"") then fromjson |
                   walk(if type == "object" then with_entries(select(.value != null and .value != [])) else . end)
                   else . end)' >> "$RUNNER_TEMP/$frontend.json"
             done
             for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-gnu x86_64-apple-darwin aarch64-apple-darwin; do
-              ./anvix plan --target "$target" --zig //release:archive | jq -S . >> "$RUNNER_TEMP/$frontend.json"
+              ./anvix --frontend "$frontend" plan --target "$target" --zig //release:archive | jq -S . >> "$RUNNER_TEMP/$frontend.json"
             done
           done
           diff -u "$RUNNER_TEMP/ts.json" "$RUNNER_TEMP/tyle.json"

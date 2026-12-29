@@ -22,6 +22,9 @@ fn help_spec_and_completions_are_self_contained() {
     let d = tmp.path();
     let help = invoke(d, &["help", "build"], true);
     assert!(help.contains("--cargo-native") && help.contains("--target"));
+    assert!(help.contains("--frontend"));
+    invoke(d, &["build", "--frontend", "unknown"], false);
+    invoke(d, &["--frontend", "ts", "build", "--fe", "tyle"], false);
     assert!(!invoke(d, &["--help"], true).contains("__daemon"));
     assert!(invoke(d, &["--version"], true).contains(env!("CARGO_PKG_VERSION")));
     assert!(invoke(d, &["__usage_spec__"], true).contains("cmd build"));
@@ -50,6 +53,13 @@ fn completion_uses_the_index_without_running_the_project() {
     assert!(complete("anvix bu").contains("build"));
     assert!(complete("anvix build --ca").contains("--cargo-native"));
     assert!(complete("anvix build --target aar").contains("aarch64-unknown-linux-gnu"));
+    for flag in ["--frontend", "--fe"] {
+        let frontends = complete(&format!("anvix build {flag} t"));
+        assert!(
+            frontends.contains("ts") && frontends.contains("tyle"),
+            "{flag}: {frontends}"
+        );
+    }
     assert!(complete("anvix trace d").contains("diff"));
     assert!(complete("anvix repo st").contains("status"));
     assert!(!complete("anvix run :app -- --").contains("--debug"));

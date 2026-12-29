@@ -299,11 +299,20 @@ fn create_files<const N: usize>(files: [(&str, &str); N]) -> Result<()> {
     Ok(())
 }
 fn main() -> Result<()> {
-    use cli::Commands::*;
     trace::init();
+    let cli = cli::Anvix::parse();
+    ensure!(
+        cli.frontend.len() <= 1,
+        "specify --frontend or --fe only once"
+    );
+    frontend::with_language(cli.frontend.first().copied(), || dispatch(cli.command))
+}
+
+fn dispatch(command: cli::Commands) -> Result<()> {
+    use cli::Commands::*;
     let mut tests = rule_tests::Options::default();
     let mut report_options = cli::ReportOptions::default();
-    let (op, options) = match cli::Anvix::parse().command {
+    let (op, options) = match command {
         Completion(c) => {
             return Ok(c.run_split("anvix", &mut std::io::stdout(), &mut std::io::stderr())?);
         }
@@ -624,7 +633,7 @@ fn execute_inner(
     fs::create_dir_all(".anvix")?;
     // A legacy build.ts may coexist with its migrated Tyle graph.
     // Explicit TS selection still runs the legacy entry for unlabelled commands.
-    let legacy_ts = env::var("ANVIX_FRONTEND").as_deref() == Ok("ts")
+    let legacy_ts = frontend::preference()? == Some(frontend::Language::Ts)
         && Path::new("build.ts").is_file()
         && !files::has_ts_graph(Path::new("."));
     if implicit

@@ -24,13 +24,15 @@ pub fn build(ctx: core::BuildContext) -> Vec<core::Rule> {
 
 ## Choose an entry point
 
-Anvix selects the root workspace and each package independently. If both files exist, TypeScript wins by default. Set `ANVIX_FRONTEND=tyle` to prefer Tyle. A single file is used regardless of preference. Errors in the selected file stop analysis.
+Anvix selects the root workspace and each package independently. When both scripts exist, `--frontend ts` or `--frontend tyle` takes precedence over `ANVIX_FRONTEND`. With neither set, the installed CLI prefers TypeScript and this repository's `./anvix` launcher prefers Tyle. A single script is used regardless of preference. Errors in the selected script stop analysis.
+
+Use `--fe` as a shorthand for `--frontend`. Specify it once, before or after the subcommand.
 
 ```sh
 anvix tyle check WORKSPACE.tyl
 anvix tyle check BUILD.tyl
-ANVIX_FRONTEND=tyle anvix plan //...
-ANVIX_FRONTEND=ts anvix plan //...
+anvix plan --fe tyle //...
+anvix plan --fe ts //...
 ```
 
 ## Configure a workspace

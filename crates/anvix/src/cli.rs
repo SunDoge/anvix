@@ -12,6 +12,9 @@ use usage_rs::{Args, Cli, Subcommands, completion::Completion};
 #[derive(Cli)]
 #[usage(bin="anvix",version=env!("CARGO_PKG_VERSION"),completion,unknown_flags="error",args_override_self=false)]
 pub struct Anvix {
+    /// Prefer ts or tyle when both scripts exist (alias --fe, overrides ANVIX_FRONTEND)
+    #[usage(long, visible_alias = "fe", global, value_enum)]
+    pub frontend: Vec<crate::frontend::Language>,
     #[usage(subcommand)]
     pub command: Commands,
 }
@@ -752,6 +755,8 @@ fn targets<T>(_: &T, ctx: &CompleteCtx<'_>) -> Vec<Candidate<'static>> {
                 if matches!(
                     s.as_str(),
                     "--target"
+                        | "--frontend"
+                        | "--fe"
                         | "--lines"
                         | "-n"
                         | "--host"
