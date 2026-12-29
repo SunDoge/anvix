@@ -13,7 +13,7 @@
         "@astrojs/check": "0.9.12",
         "@astrojs/starlight-tailwind": "5.0.0",
         "@fontsource-variable/jetbrains-mono": "5.3.1",
-        "@fontsource-variable/space-grotesk": "5.3.1",
+        "@fontsource-variable/space-grotesk": "6.0.0",
         "@iconify-json/logos": "1.2.21",
         "@iconify-json/lucide": "1.2.168",
         "@iconify/utils": "3.1.8",
@@ -221,7 +221,7 @@
 
     "@fontsource-variable/jetbrains-mono": ["@fontsource-variable/jetbrains-mono@5.3.1", "", {}, "sha512-vMT6GZLekHGSS+WxmiIcIiA7rStudDPKVMNezDVonS/8cVB12vyF0bhGAHWWBJuTq4c8VYf36/N+eMLhlPsQBg=="],
 
-    "@fontsource-variable/space-grotesk": ["@fontsource-variable/space-grotesk@5.3.1", "", {}, "sha512-GhwnT6YFaclGwj/9pICM7l1TIXxlV1SH4m2hc0dFkkrmonervA/Hl88sMblYVYMFxfDVLaUQ7Hr4xw8lqM4+Dg=="],
+    "@fontsource-variable/space-grotesk": ["@fontsource-variable/space-grotesk@6.0.0", "", {}, "sha512-yG/uFNahCBQBuT+j34AqiuaOk5IJvxO50+SILQeRfqmhYdWlUGsrbDBLv2//xRckBNsjYnVAZV7PVGrulejcmA=="],
 
     "@iconify-json/logos": ["@iconify-json/logos@1.2.21", "", { "dependencies": { "@iconify/types": "*" } }, "sha512-iGTg0qaVfEvrmz7Cml9zDlv8S5wSOjn9Jg4MoTml9o/GKpMDbeF/tgtbPfR7/0UhzMnBfmmiKeyG6hlR3KpaaA=="],
 
