@@ -10,7 +10,7 @@ pub fn workspace() -> Vec<core::WorkspaceRule> {
             source: .Git(.{
                 url: "https://github.com/SunDoge/tyle.git",
                 push_url: .Some("ssh://git@github.com/SunDoge/tyle.git"),
-                revision: .Branch("feat/explicit-sdk-modules"),
+                revision: .Branch("main"),
             }),
         }),
     ]

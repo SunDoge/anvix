@@ -17,5 +17,5 @@ git.repository({
   name: "tyle",
   url: "https://github.com/SunDoge/tyle.git",
   pushUrl: "ssh://git@github.com/SunDoge/tyle.git",
-  branch: "feat/explicit-sdk-modules",
+  branch: "main",
 });
